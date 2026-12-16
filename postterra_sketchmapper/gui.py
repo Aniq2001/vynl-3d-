@@ -3197,6 +3197,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         grid.ForceOpaqueOn()
         if getattr(self, "_map_drawn", None) is not None and self.map_showing():
             grid.SetVisibility(False)  # the street map shows the ground instead
+            self._ground_under_map()
         if render:
             self.plotter.render()
 

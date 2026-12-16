@@ -9,6 +9,7 @@
 * **Stamp**: click a building (or model) standing on a terrain: the ground under it becomes a level pad at its foot,
   sloping smoothly to the old ground within the offset (type it first, 2 m to start).
 * **Drape**: the selected buildings and models sit down (or come up) onto the terrain under them.
+* **Add Detail** and **Flip Edge**: the terrain's own triangles (ui/terrain_tools.py).
 """
 from __future__ import annotations
 
@@ -17,10 +18,11 @@ import math
 import numpy as np
 
 from .. import sandbox as sb
+from .terrain_tools import EDIT_HINTS, EDIT_INSTRUCTOR, EDIT_LABELS, TerrainEditTools
 
 TERRAIN_SOURCE = "sandbox:terrain"
 TERRAIN_COLOUR = (150, 160, 120)
-SANDBOX_LABELS = {"sbscratch": "From Scratch", "smoove": "Smoove", "stamp": "Stamp"}
+SANDBOX_LABELS = {"sbscratch": "From Scratch", "smoove": "Smoove", "stamp": "Stamp", **EDIT_LABELS}
 SANDBOX_HINTS = {
     "sbscratch": "From Scratch: click two corners on the ground for a terrain grid · type the grid spacing first "
                  "(now {spacing:g} m)",
@@ -28,6 +30,7 @@ SANDBOX_HINTS = {
               "{radius:g} m)",
     "stamp": "Stamp: click a building standing on a terrain: a level pad under it, sloping to the ground within "
              "{offset:g} m · type the offset first",
+    **EDIT_HINTS,
 }
 SANDBOX_INSTRUCTOR = {
     "sbscratch": ("A terrain grid to shape (SketchUp's Sandbox From Scratch).",
@@ -41,6 +44,7 @@ SANDBOX_INSTRUCTOR = {
     "stamp": ("Sink a building into a terrain (SketchUp's Stamp).",
               ["Type the offset if you want another (2 m to start).",
                "Click a building or model standing on the terrain."], ["Drape (☰ Tools > Sandbox) sits things on it"]),
+    **EDIT_INSTRUCTOR,
 }
 
 
@@ -49,7 +53,7 @@ def is_terrain(m) -> bool:
     return src.startswith("sandbox:") or src == "auto:terrain"
 
 
-class SandboxTools:
+class SandboxTools(TerrainEditTools):
     def _init_sandbox(self):
         self.sb_spacing, self.sb_radius, self.sb_offset = 1.0, 5.0, 2.0
         self._sb_drag = None
@@ -68,6 +72,9 @@ class SandboxTools:
         m.addAction(self.tool_actions["stamp"])
         m.addAction("Drape (sit on the terrain)", lambda: self.drape_selection()).setToolTip(
             "The selected buildings and models go down (or up) onto the terrain under them")
+        m.addSeparator()
+        m.addAction(self.tool_actions["adddetail"])
+        m.addAction(self.tool_actions["flipedge"])
         return m
 
     def _sandbox_hint(self, mode):

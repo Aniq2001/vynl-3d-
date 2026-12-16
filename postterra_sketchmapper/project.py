@@ -48,7 +48,7 @@ PROJECT_VERSION = 3
 # top-level key must add it here, or it would be kept AND written by that feature.
 KNOWN_KEYS = frozenset({
     "version", "source", "title", "description", "up_axis", "bin_layout", "offset", "location", "earth_dz",
-    "map_size", "axes", "outline_params", "buildings", "built_3d", "colors", "textures", "building_textures",
+    "map_size", "map_terrain", "axes", "outline_params", "buildings", "built_3d", "colors", "textures", "building_textures",
     "stickers", "layers", "current_layer", "tag_folders", "fog", "annotations", "scenes", "models", "groups",
     "definitions", "dimensions", "scan_turn", "attached", "compact", "sheets", "survey_points", "contours",
     "profiles", "rooms",
@@ -467,6 +467,7 @@ class Project(GroupOps):
         self.offset = np.zeros(3)
         self.location = Location()  # where it is on Earth (map formats)
         self.map_size = 0.0  # metres across the satellite map under the design (Location window); 0: round the design
+        self.map_terrain = False  # Toggle Terrain: that map with the place's real hills (else flat)
         self.location_note = ""  # what was found about the place in a file, for the window to say
         self.location_guess = None  # a file with real-world coordinates but no system named: the window asks
         self.location_offer = None  # a new place from a file (a KML pin) for a placed design: the window asks
@@ -662,6 +663,7 @@ class Project(GroupOps):
         epsg = getattr(data, "epsg", None) or getattr(getattr(data, "cloud", None), "epsg", None)
         self.location = Location(epsg=epsg) if epsg else Location()  # a LAS file that names its system
         self.map_size = 0.0  # a new design: the map is just round it again
+        self.map_terrain = False
         self.earth_dz = None
         self.axes = None
         self.buildings = []
@@ -693,6 +695,7 @@ class Project(GroupOps):
         self.location = Location()
         self.location_note, self.location_guess, self.location_offer = "", None, None
         self.map_size = 0.0  # a new design: the map is just round it again
+        self.map_terrain = False
         self.earth_dz = None
         self.axes = None
         self.buildings = []
@@ -3298,6 +3301,7 @@ class Project(GroupOps):
             "location": self.location.to_dict(),
             "earth_dz": self.earth_dz,
             **({"map_size": float(self.map_size)} if self.map_size > 0 else {}),
+            **({"map_terrain": True} if self.map_terrain else {}),
             **({"axes": {"angle": float(self.axes["angle"]), "origin": [float(c) for c in self.axes["origin"]]}}
                if self.axes else {}),
             "outline_params": asdict(self.outline_params),
@@ -3360,6 +3364,7 @@ class Project(GroupOps):
         dz = doc.get("earth_dz")
         prj.earth_dz = float(dz) if isinstance(dz, (int, float)) and math.isfinite(dz) else None
         prj.axes = _axes_from(doc.get("axes"))
+        prj.map_terrain = doc.get("map_terrain") is True
         size = doc.get("map_size")
         prj.map_size = (min(float(size), MAX_MAP_SIZE)
                         if isinstance(size, (int, float)) and math.isfinite(size) and size > 0 else 0.0)
@@ -3470,6 +3475,7 @@ class Project(GroupOps):
             dz = doc.get("earth_dz")
             prj.earth_dz = float(dz) if isinstance(dz, (int, float)) and math.isfinite(dz) else None
             prj.axes = _axes_from(doc.get("axes"))  # turned drawing axes (ui/rectaxes.py)
+            prj.map_terrain = doc.get("map_terrain") is True
             size = doc.get("map_size")
             prj.map_size = (min(float(size), MAX_MAP_SIZE)  # as the Location window's box allows
                             if isinstance(size, (int, float)) and math.isfinite(size) and size > 0 else 0.0)

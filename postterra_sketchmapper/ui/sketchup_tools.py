@@ -34,7 +34,8 @@ from .followme_own import OWN, OWN_LABEL, FollowMeOwn
 from .sandbox_tools import SANDBOX_HINTS, SANDBOX_INSTRUCTOR, SANDBOX_LABELS, SandboxTools
 
 EYE_HEIGHT = 1.676  # m: SketchUp's 5' 6"
-CLICK_TOOLS = ("followme", "text3d", "protractor", "rrect", "poscam", "sbscratch", "stamp")
+CLICK_TOOLS = ("followme", "text3d", "protractor", "rrect", "poscam", "sbscratch", "stamp",
+               "adddetail", "flipedge")
 DRAG_CAMERA_TOOLS = ("walk", "look")
 TOOL_LABELS = {"followme": "Follow Me", "text3d": "3D Text", "protractor": "Protractor", "rrect": "Rotated Rectangle",
                "poscam": "Position Camera", "walk": "Walk", "look": "Look Around"}
@@ -404,6 +405,10 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
             return self._sbscratch_click(x, y)
         if mode == "stamp":
             return self._stamp_click(x, y)
+        if mode == "adddetail":
+            return self._adddetail_click(x, y)
+        if mode == "flipedge":
+            return self._flipedge_click(x, y)
         return False
 
     def _su_tools_move(self, x, y):
@@ -411,6 +416,10 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
             return
         if hasattr(self, "_ext_tools_move") and self._ext_tools_move(x, y):
             return
+        if self.click_mode == "adddetail":
+            return self._adddetail_move(x, y)
+        if self.click_mode == "flipedge":
+            return self._flipedge_move(x, y)
         st = self._su_state
         if st is None or st.get("mode") != self.click_mode:
             return
@@ -443,6 +452,8 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
         if mode == "smoove" and self._smoove_typed(text):
             return True
         if mode == "stamp" and self._stamp_typed(text):
+            return True
+        if mode == "adddetail" and self._adddetail_typed(text):
             return True
         if mode == "tape" and self._rescale_typed(text):  # SketchUp: type the real length after measuring
             return True

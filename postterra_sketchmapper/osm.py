@@ -197,13 +197,14 @@ def is_picture(data: bytes) -> bool:
 
 
 
-def fetch_tile(z: int, x: int, y: int, cache: TileCache, opener=urllib.request.urlopen, timeout: float = 10) -> bytes:
+def fetch_tile(z: int, x: int, y: int, cache: TileCache, opener=urllib.request.urlopen, timeout: float = 10,
+               url: str = TILE_URL) -> bytes:
     """The tile's picture: from the cache, else from the map service (then kept). Raises MapOffline when it can't be
     had, or when what came back is not a picture (a wifi login page, say: nothing is kept then)."""
     data = cache.get(z, x, y)
     if data is not None:
         return data
-    req = urllib.request.Request(TILE_URL.format(z=int(z), x=int(x), y=int(y)), headers={"User-Agent": USER_AGENT})
+    req = urllib.request.Request(url.format(z=int(z), x=int(x), y=int(y)), headers={"User-Agent": USER_AGENT})
     try:
         with opener(req, timeout=timeout) as reply:
             data = reply.read()
@@ -276,9 +277,10 @@ def map_image(frame, area_xy, cache: TileCache, opener=urllib.request.urlopen, c
     return MapImage(out, (float(tx0 * TILE), float(ty0 * TILE)), int(z), missing, offline, len(wanted))
 
 
-def drape_mesh(frame, area_xy, m: MapImage, z_height: float, n: int = 33):
+def drape_mesh(frame, area_xy, m: MapImage, z_height: float, n: int = 33, rise=None):
     """A flat n x n grid over *area_xy* at height *z_height*, with each point's texture position on *m* computed
-    from its own latitude and longitude (rows go north, each row east)."""
+    from its own latitude and longitude (rows go north, each row east). *rise*(xy), when given, is how much higher
+    each point is (the hills of Toggle Terrain)."""
     import pyvista as pv
 
     x0, y0, x1, y1 = area_xy
@@ -286,6 +288,8 @@ def drape_mesh(frame, area_xy, m: MapImage, z_height: float, n: int = 33):
     gx, gy = np.meshgrid(xs, ys)
     pts = np.column_stack([gx.ravel(), gy.ravel(), np.full(n * n, float(z_height))])
     ll = frame.lonlat(pts)
+    if rise is not None:
+        pts[:, 2] += rise(pts[:, :2])
     w, h = m.image.size
     k = TILE * 2 ** int(m.z)
     lat = np.clip(ll[:, 1], -_MAX_LAT, _MAX_LAT)

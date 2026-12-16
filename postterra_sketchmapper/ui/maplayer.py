@@ -25,7 +25,7 @@ import pyvista as pv
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import _vtk as vtk
-from .. import osm
+from .. import mapheights, osm
 from ..photo_ground import MAX_SIDE, PHOTO_FILTER, load_photo, photo_place, side_for_many, world_corners
 from . import graphics, store
 
@@ -37,6 +37,7 @@ MAP_LIFT = -0.008
 LOADING = "Getting the map"
 BIG_MAP = 1000.0  # metres across: from this size on, the status bar says the map is coming until it is in
 NO_MAP = "Couldn't reach the satellite map, and no map of this place is saved yet."
+NO_HEIGHTS = "Couldn't get the heights of this place: the map stays flat."
 OLD_TILES = "Couldn't reach the satellite map: showing the map pieces saved earlier."
 
 
@@ -68,6 +69,7 @@ class MapLayer:
         self._map_opener = urllib.request.urlopen  # the self-test puts a fake here: it never reaches the network
         self._map_key = None  # what the drawn map was made for: (Location, offset, ground height)
         self._map_area = None  # the area it covers (local xmin, ymin, xmax, ymax)
+        self._map_hills = False  # the drawn map has the place's real heights (Toggle Terrain)
         self._map_drawn = None  # (mesh, texture): put back when the view was cleared
         self._map_job = None
         self._map_again = False
@@ -105,7 +107,12 @@ class MapLayer:
                                                    ".pgw, .tfw, .wld), else under the design to line up. Ctrl+A "
                                                    "picks every tile of a map at once")
             self.photo_act.triggered.connect(lambda *_: self.add_photo_ground_dialog())
-        return [self.map_act, self.photo_act]
+            self.terrain_act = QtGui.QAction("Toggle Terrain (real hills)", self, checkable=True,
+                                             checked=self.project.map_terrain,
+                                             toolTip="SketchUp's Toggle Terrain: the map under the design flat, or "
+                                                     "with the place's real hills and valleys")
+            self.terrain_act.toggled.connect(lambda on: self.set_map_terrain(on))
+        return [self.map_act, self.terrain_act, self.photo_act]
 
     def _colour_credit(self):
         vs = self.view_style
@@ -146,6 +153,38 @@ class MapLayer:
             return
         self.map_follow(now=True)
 
+    def set_map_terrain(self, on: bool):
+        """Toggle Terrain: the map with the place's real hills, or flat (kept with the design). Turns the map on."""
+        on = bool(on)
+        self.project.map_terrain = on
+        self._terrain_tick()
+        if on and not self.map_wanted:
+            return self.set_map_wanted(True)
+        if on and not self.project.location.is_set:
+            if not self.synchronous:
+                self._ask_for_place()
+            return
+        self.map_follow(now=True)
+
+    def _terrain_tick(self):
+        act = getattr(self, "terrain_act", None)
+        if act is not None and act.isChecked() != self.project.map_terrain:
+            act.blockSignals(True)
+            act.setChecked(self.project.map_terrain)
+            act.blockSignals(False)
+
+    def _cmd_toggleterrain(self):
+        self.set_map_terrain(not self.project.map_terrain)
+        self.cmd_bar.log("Toggle Terrain: the map has the place's real hills" if self.project.map_terrain
+                         else "Toggle Terrain: the map is flat")
+
+    def _ground_under_map(self):
+        """The flat ground plane steps aside while the map has hills: it would hide the valleys."""
+        ground = self.plotter.actors.get("ground")
+        if ground is not None:
+            hills = self._map_drawn is not None and self._map_hills and self.plotter.actors.get(MAP_NAME) is not None
+            ground.SetVisibility(not hills)
+
     def _ask_for_place(self):
         box = QtWidgets.QMessageBox(self)
         box.setWindowTitle("Map under the design")
@@ -164,6 +203,7 @@ class MapLayer:
     # ------------------------------------------------------------------ following the design
     def map_follow(self, now: bool = False):
         """After a change: in a second, fetch the map if the design left the mapped area or its place changed."""
+        self._terrain_tick()  # another design was opened, perhaps
         if not getattr(self, "map_wanted", False):
             return
         if not self.project.location.is_set:
@@ -206,7 +246,8 @@ class MapLayer:
     def _map_key_now(self) -> tuple:
         prj = self.project
         return (repr(prj.location.to_dict()), tuple(np.round(np.asarray(prj.offset, float), 3).tolist()),
-                round(float(prj.ground_z()), 3), round(float(getattr(prj, "map_size", 0.0) or 0.0), 1))
+                round(float(prj.ground_z()), 3), round(float(getattr(prj, "map_size", 0.0) or 0.0), 1),
+                bool(prj.map_terrain))
 
     def _map_plate_here(self) -> bool:
         """True when Roofs from the map has laid the map photo on the ground as a model (ui/mappaint.py): that
@@ -260,6 +301,7 @@ class MapLayer:
         area = osm.map_area(design, getattr(prj, "map_size", 0.0))  # the Map size chosen in the Location window
         z = prj.ground_z() + MAP_LIFT
         cache = osm.TileCache(store.app_data_dir() / "satellite_tiles")
+        hills, height_cache = bool(prj.map_terrain), osm.TileCache(store.app_data_dir() / "height_tiles")
         opener = self._map_opener
         stop = self._map_stop = threading.Event()
         self._map_job_key = key
@@ -267,12 +309,21 @@ class MapLayer:
         def work():
             try:
                 m = osm.map_image(frame, area, cache, opener, cancelled=stop.is_set)
+                whole = m.needed or (m.image.width // osm.TILE) * (m.image.height // osm.TILE)
+                if m.missing >= whole:
+                    return m, None, None, False
+                heights = None
+                if hills:
+                    try:
+                        heights = mapheights.height_map(frame, area, height_cache, opener, cancelled=stop.is_set)
+                    except osm.MapOffline:
+                        pass  # flat then, and _map_made says so
             except osm.MapCancelled:
                 return None  # a newer map is wanted: done() looks again
-            whole = m.needed or (m.image.width // osm.TILE) * (m.image.height // osm.TILE)
-            if m.missing >= whole:
-                return m, None, None
-            return m, osm.drape_mesh(frame, area, m, z), np.asarray(m.image)
+            if heights is None:
+                return m, osm.drape_mesh(frame, area, m, z), np.asarray(m.image), False
+            mesh = osm.drape_mesh(frame, area, m, z, mapheights.grid_points(area), heights.above_origin)
+            return m, mesh, np.asarray(m.image), True
 
         def loaded():
             if self.statusBar().currentMessage().startswith(LOADING):
@@ -318,7 +369,7 @@ class MapLayer:
             return
         if self._map_plate_here():  # the map photo's plate came while ours was on its way
             return
-        m, mesh, picture = result
+        m, mesh, picture, hills = result
         if mesh is None:
             self._remove_map()
             self.set_map_wanted(False, save=False)
@@ -329,7 +380,13 @@ class MapLayer:
         tex.InterpolateOn()
         tex.MipmapOn()  # no shimmer when seen from far
         self._map_drawn = (mesh, tex)
-        self._map_key, self._map_area = key, area
+        self._map_key, self._map_area, self._map_hills = key, area, hills
+        if self.project.map_terrain and not hills:  # no heights to be had: flat, and the switch says so
+            self.project.map_terrain = False
+            self._map_key = self._map_key_now()
+            self._terrain_tick()
+            self.statusBar().showMessage(NO_HEIGHTS, 10000)
+            self.cmd_bar.log(NO_HEIGHTS)
         self._draw_map()
         if m.offline and m.missing:
             self.statusBar().showMessage(OLD_TILES, 10000)
@@ -341,6 +398,8 @@ class MapLayer:
         grid = self.plotter.actors.get("grid")
         if grid is not None:
             grid.SetVisibility(False)
+        self._ground_under_map()
+        self.map_credit.SetInput(osm.CREDIT + (f"\n{mapheights.CREDIT}" if self._map_hills else ""))
         self.map_credit.SetVisibility(True)
         self.plotter.render()
 
@@ -352,6 +411,8 @@ class MapLayer:
         had = self.plotter.actors.get(MAP_NAME) is not None
         self.plotter.remove_actor(MAP_NAME, render=False)
         self._map_drawn = self._map_key = self._map_area = None
+        self._map_hills = False
+        self._ground_under_map()
         self.map_credit.SetVisibility(False)
         grid = self.plotter.actors.get("grid")
         if grid is not None:

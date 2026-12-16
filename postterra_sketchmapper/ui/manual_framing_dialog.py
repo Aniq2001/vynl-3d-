@@ -29,31 +29,8 @@ FRAME_DRAW_MODE = "frame_draw"
 
 def _selected_ids(win: Any) -> tuple[list[int], list[int]]:
     """Return ``(building_ids, model_ids)`` currently selected in *win*."""
-    b_ids: list[int] = []
-    m_ids: list[int] = []
-    if hasattr(win, "_selected_building_ids"):
-        try:
-            b_ids = [int(i) for i in win._selected_building_ids()]
-        except Exception:
-            b_ids = []
-    elif hasattr(win, "selected_ids"):
-        try:
-            b_ids = [int(i) for i in win.selected_ids()]
-        except Exception:
-            b_ids = []
-    if hasattr(win, "selected_model_ids"):
-        try:
-            m_ids = [int(i) for i in win.selected_model_ids()]
-        except Exception:
-            m_ids = []
-    elif hasattr(win, "current_model_id"):
-        try:
-            mid = win.current_model_id()
-            if mid is not None:
-                m_ids = [int(mid)]
-        except Exception:
-            m_ids = []
-    return b_ids, m_ids
+    bids, mids = win._selection()
+    return sorted(int(i) for i in bids), sorted(int(i) for i in mids)
 
 
 def _refresh_after_edit(win: Any, *, select_models: list[int] | None = None, msg: str = "") -> None:

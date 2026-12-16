@@ -50,7 +50,7 @@ KNOWN_KEYS = frozenset({
     "version", "source", "title", "description", "up_axis", "bin_layout", "offset", "location", "earth_dz",
     "map_size", "map_terrain", "axes", "outline_params", "buildings", "built_3d", "colors", "textures", "building_textures",
     "stickers", "layers", "current_layer", "tag_folders", "fog", "annotations", "scenes", "models", "groups",
-    "definitions", "dimensions", "scan_turn", "attached", "compact", "sheets", "survey_points", "contours",
+    "definitions", "dimensions", "guides", "scan_turn", "attached", "compact", "sheets", "survey_points", "contours",
     "profiles", "rooms",
 })
 DEFAULT_LAYER = "0"
@@ -276,8 +276,72 @@ def _similarity(m) -> bool:
 
 
 def _copy_guides(guides) -> list[dict]:
-    """Copies of Tape Measure guide lines {"p", "u", "z"} (for undo)."""
-    return [{"p": np.array(g["p"], float), "u": np.array(g["u"], float), "z": float(g["z"])} for g in guides]
+    """Copies of Tape Measure / Protractor guide lines {"p", "u", "z"} (plus optional 3D "p3", "u3") for undo."""
+    out = []
+    for g in guides:
+        row = {"p": np.array(g["p"], float)[:2], "u": np.array(g["u"], float)[:2], "z": float(g["z"])}
+        if g.get("p3") is not None:
+            row["p3"] = np.array(g["p3"], float)[:3]
+        if g.get("u3") is not None:
+            row["u3"] = np.array(g["u3"], float)[:3]
+        out.append(row)
+    return out
+
+
+def _guide_to_doc(g: dict) -> dict:
+    """Serialize a 2D or 3D guide line to a plain JSON-friendly dict."""
+    row = {
+        "p": [float(c) for c in np.asarray(g["p"], float)[:2]],
+        "u": [float(c) for c in np.asarray(g["u"], float)[:2]],
+        "z": float(g["z"]),
+    }
+    if g.get("p3") is not None and g.get("u3") is not None:
+        row["p3"] = [float(c) for c in np.asarray(g["p3"], float)[:3]]
+        row["u3"] = [float(c) for c in np.asarray(g["u3"], float)[:3]]
+    return row
+
+
+def _guide_from_doc(d) -> dict | None:
+    """Deserialize a 2D or 3D guide line from project.json."""
+    if not isinstance(d, dict):
+        return None
+    try:
+        if d.get("p3") is not None and d.get("u3") is not None:
+            p3 = np.asarray(d["p3"], float)[:3]
+            u3 = np.asarray(d["u3"], float)[:3]
+            un = float(np.linalg.norm(u3))
+            if (len(p3) != 3 or len(u3) != 3 or un < 1e-12
+                    or not np.all(np.isfinite(p3)) or not np.all(np.isfinite(u3))):
+                return None
+            u3 = u3 / un
+            u2 = u3[:2].copy()
+            u2n = float(np.linalg.norm(u2))
+            u2 = (u2 / u2n) if u2n > 1e-9 else np.array([1.0, 0.0])
+            return {"p": p3[:2].copy(), "u": u2, "z": float(p3[2]), "p3": p3, "u3": u3}
+        p = np.asarray(d["p"], float)[:2]
+        u = np.asarray(d["u"], float)[:2]
+        z = float(d.get("z", 0.0))
+        un = float(np.linalg.norm(u))
+        if len(p) != 2 or len(u) != 2 or un < 1e-12 or not all(math.isfinite(c) for c in (*p, *u, z)):
+            return None
+        return {"p": p, "u": u / un, "z": z}
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def guide_endpoints_3d(guide: dict, reach: float = 100.0, z_lift: float = 0.03) -> tuple[np.ndarray, np.ndarray]:
+    """3D endpoints (a, b) for either a 3D on-face guide (p3/u3) or a legacy 2D guide (p/u/z)."""
+    r = float(reach)
+    if guide.get("p3") is not None and guide.get("u3") is not None:
+        p = np.asarray(guide["p3"], float)[:3]
+        u = np.asarray(guide["u3"], float)[:3]
+        un = float(np.linalg.norm(u))
+        u = (u / un) if un > 1e-12 else np.array([1.0, 0.0, 0.0])
+        return p - u * r, p + u * r
+    p2 = np.asarray(guide["p"], float)[:2]
+    u2 = np.asarray(guide["u"], float)[:2]
+    z = float(guide.get("z", 0.0)) + float(z_lift)
+    return np.array([*(p2 - u2 * r), z]), np.array([*(p2 + u2 * r), z])
 
 
 def _copy_sticker(st: Sticker) -> Sticker:
@@ -801,10 +865,32 @@ class Project(GroupOps):
         self.measurements = []
         return True
 
-    def add_guide(self, p, u, z) -> int:
-        """A Tape Measure guide line through plan point *p* along *u* at height *z* (one undo step)."""
+    def add_guide(self, p, u, z: float = 0.0) -> int:
+        """A Tape Measure / Protractor guide line (one undo step).
+
+        Accepts either legacy 2D ``(p2, u2, z)`` or 3D ``(p3, u3)`` (storing ``p3``/``u3``
+        alongside safe 2D ``p``/``u``/``z`` fields for backwards compatibility).
+        """
         self._view_checkpoint()
-        self.guides.append({"p": np.array(p, float)[:2], "u": np.array(u, float)[:2], "z": float(z)})
+        p_arr = np.asarray(p, float).ravel()
+        u_arr = np.asarray(u, float).ravel()
+        if len(p_arr) >= 3 or len(u_arr) >= 3:
+            p3 = p_arr[:3].copy() if len(p_arr) >= 3 else np.array([p_arr[0], p_arr[1], float(z)], float)
+            u3 = u_arr[:3].copy() if len(u_arr) >= 3 else np.array([u_arr[0], u_arr[1], 0.0], float)
+            un = float(np.linalg.norm(u3))
+            u3 = (u3 / un) if un > 1e-12 else np.array([1.0, 0.0, 0.0])
+            u2 = u3[:2].copy()
+            u2n = float(np.linalg.norm(u2))
+            u2 = (u2 / u2n) if u2n > 1e-9 else np.array([1.0, 0.0])
+            self.guides.append({
+                "p": p3[:2].copy(),
+                "u": u2,
+                "z": float(p3[2]),
+                "p3": p3,
+                "u3": u3,
+            })
+        else:
+            self.guides.append({"p": p_arr[:2].copy(), "u": u_arr[:2].copy(), "z": float(z)})
         return len(self.guides) - 1
 
     def add_guide_point(self, q) -> int:
@@ -3325,6 +3411,8 @@ class Project(GroupOps):
             doc["fog"] = copy.deepcopy(self.fog)
         if self.dimensions:  # only when there are some: files without dimensions stay as they were
             doc["dimensions"] = copy.deepcopy(self.dimensions)
+        if self.guides:
+            doc["guides"] = [_guide_to_doc(g) for g in self.guides]
         turned = getattr(self.data, "turned", None)
         if turned is not None:  # Turn the scan: the scan is read again from its file and turned as it was
             doc["scan_turn"] = np.asarray(turned, float).tolist()
@@ -3382,6 +3470,9 @@ class Project(GroupOps):
                             **({"owner": [str(a["owner"][0]), int(a["owner"][1])]} if a.get("owner") else {})}
                            for a in doc.get("annotations", [])]
         prj.dimensions = [dims.copy_dimension(d) for d in doc.get("dimensions", [])]
+        raw_guides = doc.get("guides")
+        prj.guides = [g for row in (raw_guides if isinstance(raw_guides, list) else ())
+                      if (g := _guide_from_doc(row)) is not None]
         prj.attached = {int(m): int(b) for m, b in doc.get("attached", [])}
         prj.scenes = [{"name": str(s["name"]), "camera": _plain(s.get("camera", {}))}
                       for s in doc.get("scenes", [])]
@@ -3502,6 +3593,9 @@ class Project(GroupOps):
                                 **({"owner": [str(a["owner"][0]), int(a["owner"][1])]} if a.get("owner") else {})}
                                for a in doc.get("annotations", [])]
             prj.dimensions = [dims.copy_dimension(d) for d in doc.get("dimensions", [])]
+            raw_guides = doc.get("guides")
+            prj.guides = [g for row in (raw_guides if isinstance(raw_guides, list) else ())
+                          if (g := _guide_from_doc(row)) is not None]
             prj.attached = {int(m): int(b) for m, b in doc.get("attached", [])}
             prj.scenes = [{"name": str(s["name"]), "camera": _plain(s.get("camera", {}))}
                           for s in doc.get("scenes", [])]

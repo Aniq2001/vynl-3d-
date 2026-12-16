@@ -578,6 +578,8 @@ import postterra_sketchmapper.ui.texture_position
 import postterra_sketchmapper.ui.image_place_tools
 import postterra_sketchmapper.pinpoint3d
 import postterra_sketchmapper.ui.pinpoint_tools
+import postterra_sketchmapper.ui.smooth_drag
+import postterra_sketchmapper.ui.edge_blocks
 import postterra_sketchmapper._dev_credits
 print(f"imports {time.perf_counter() - t:.1f} s")
 top = os.path.dirname(sys.executable).lower()

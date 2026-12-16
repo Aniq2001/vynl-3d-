@@ -2944,7 +2944,7 @@ class Project(GroupOps):
     # ------------------------------------------------------------------ 3D model
     def _building_mesh_now(self) -> BuildingMesh:
         """The 3D blocks of the buildings, with the openings that components cut in them."""
-        mesh = extrude_buildings(self.buildings)
+        mesh = extrude_buildings(self.buildings, self.__dict__.setdefault("_building_blocks", {}))
         openings = self.component_openings() if self.groups else []
         if openings:
             from .openings import cut_openings

@@ -26,6 +26,15 @@ Freehand, Arc, Pie, Outliner, Two-Point Perspective, Hidden Objects and the Fog 
 - `terrain_edit.py` + `ui/terrain_tools.py` (modes `adddetail`, `flipedge`); `mapheights.py` + `ui/maplayer.py`
   (`project.map_terrain`, action `terrain_act`). Tests: `tests/test_terrain_edit.py`.
 
+## Done, 2026-12-16, by Claude: faster clicks and edits in big designs (for Antigravity to know)
+- 2,000 buildings: a click 0.29 -> 0.10 s, an edit with its undo 0.86 -> 0.38 s. Tests: `tests/test_edge_blocks.py`.
+- `ui/edge_blocks.py` (edges) and `outlines.extrude_buildings(..., kept)` (walls and roofs) keep one piece for each
+  building and know a change by the OBJECT: never change a polygon, Solid or RoofPiece in place, always put a new one
+  on the building (as all the code does now), or the old shape stays on the screen.
+- The Outliner is made again only when it shows (`_outliner_follow`). After a change call `_tree_timer.start()` or
+  `_outliner_follow()`, not `refresh_outliner()`.
+- Your tools of 10:23 (4-pin texture, image on a face, protractor dial): mouse moves 14 to 17 ms at 2,000 buildings, fine.
+
 ## Pushing: to `origin` only (asked for by Aniq's session, 2026-12-16)
 - Push to `origin` (Anthony03s/postterra-sketchmapper) only. Aniq's auto-sync copies it to Aniq's own copy.
 - Do not push the same work to Aniq's copy separately: it arrives there as a second commit and that sync gets stuck.

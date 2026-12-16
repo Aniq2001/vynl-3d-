@@ -129,3 +129,59 @@ def test_the_outliner_is_only_rebuilt_when_it_shows(win, monkeypatch):
     win._after_model_change()
     win._refresh_scene_tree()
     assert len(calls) == 2, "once for an edit, not twice"
+
+
+# ------------------------------------------------------------------ the walls and roofs (outlines.extrude_buildings)
+def _meshes_equal(a, b):
+    return all(np.array_equal(getattr(a, k), getattr(b, k)) and getattr(a, k).dtype == getattr(b, k).dtype
+               for k in ("vertices", "faces", "kinds", "building_ids", "parts"))
+
+
+def test_kept_building_pieces_give_the_same_mesh(win, monkeypatch):
+    from postterra_sketchmapper import outlines
+
+    prj = win.project
+    a, b, c = (x.id for x in prj.buildings)
+    made = []
+    real = outlines._building_block
+    monkeypatch.setattr(outlines, "_building_block", lambda x: made.append(x.id) or real(x))
+
+    def check():
+        prj._rebuild()  # (a move shifts the drawn mesh and works its building out at the next rebuild)
+        made.clear()
+        got = prj._building_mesh_now()
+        assert made == [], "something was worked out twice"
+        assert _meshes_equal(got, outlines.extrude_buildings(prj.buildings))
+        made.clear()
+
+    prj._rebuild()
+    check()
+    prj.set_building_height(b, 9.0)
+    assert made == [b], "one edit worked out more than its building"
+    check()
+    prj.set_roof(c, RoofSpec(kind="gable"))
+    assert set(made) == {c}
+    check()
+    prj.move_items([a], [], 2.0, 0.0, 0.0)
+    check()
+    prj.undo()
+    check()
+    prj.buildings.pop(1)
+    prj._rebuild()
+    check()
+
+
+def test_openings_do_not_spoil_the_kept_pieces():
+    from postterra_sketchmapper import outlines
+    from postterra_sketchmapper.outlines import Building
+
+    blds = [Building(box(0, 0, 4, 4), 0.0, 3.0, id=1), Building(box(6, 0, 9, 4), 0.0, 5.0, id=7)]
+    kept = {}
+    first = outlines.extrude_buildings(blds, kept)
+    want = [np.array(x) for x in (first.vertices, first.faces)]
+    first.vertices += 100.0
+    first.faces += 5
+    again = outlines.extrude_buildings(blds, kept)
+    assert np.array_equal(again.vertices, want[0]) and np.array_equal(again.faces, want[1])
+    assert set(again.building_ids.tolist()) == {1, 7}
+    assert len(outlines.extrude_buildings([], kept).faces) == 0

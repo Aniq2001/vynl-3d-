@@ -724,34 +724,24 @@ def solid_mesh(s) -> tuple:
     return v, f, solid_kinds(s)[owner]
 
 
-def extrude_buildings(buildings) -> BuildingMesh:
-    """LOD1 block model: walls + flat roof + floor for every building."""
-    V, F, K, B, P = [], [], [], [], []
+def _building_block(b) -> tuple:
+    """(vertices, triangles, kinds, parts) of one building."""
+    V, F, K, P = [], [], [], []
     base = 0
 
-    def add(verts, faces, kind, bid, part=0):
+    def add(verts, faces, kind, part=0):
         nonlocal base
         V.append(verts)
         F.append(faces + base)
         K.append(np.full(len(faces), kind, np.uint8) if np.isscalar(kind) else np.asarray(kind, np.uint8))
-        B.append(np.full(len(faces), bid, np.int32))
         P.append(np.full(len(faces), part, np.uint8))
         base += len(verts)
 
-    def add_roof(b):  # the roof piece on top of the walls, after them
-        roof = getattr(b, "roof", None)
-        if roof is not None:
-            v, f, owner = roof.solid.triangles()
-            if len(f):
-                add(v, f, roof.kinds()[owner], b.id, 1)
-
-    for b in buildings:
-        if b.solid is not None:
-            v, f, kind = solid_mesh(b.solid)
-            if len(f):
-                add(v, f, kind, b.id)
-            add_roof(b)
-            continue
+    if b.solid is not None:
+        v, f, kind = solid_mesh(b.solid)
+        if len(f):
+            add(v, f, kind)
+    else:
         poly = orient(b.polygon, 1.0)
         z0, z1 = float(b.base_z), float(b.roof_z)
         for ring in [poly.exterior, *poly.interiors]:
@@ -764,20 +754,50 @@ def extrude_buildings(buildings) -> BuildingMesh:
             ], axis=1).reshape(-1, 3)
             i = 4 * np.arange(n)
             faces = np.vstack([np.column_stack([i, i + 1, i + 2]), np.column_stack([i, i + 2, i + 3])])
-            add(quads, faces, WALL, b.id)
+            add(quads, faces, WALL)
         tri = _triangulate(poly)
         if len(tri):
             nt = len(tri)
             idx = np.arange(nt * 3).reshape(nt, 3)
             roof = np.column_stack([tri.reshape(-1, 2), np.full(nt * 3, z1)])
-            add(roof, idx, ROOF, b.id)
+            add(roof, idx, ROOF)
             floor = np.column_stack([tri.reshape(-1, 2), np.full(nt * 3, z0)])
-            add(floor, idx[:, ::-1].copy(), FLOOR, b.id)
-        add_roof(b)
-
+            add(floor, idx[:, ::-1].copy(), FLOOR)
+    roof = getattr(b, "roof", None)
+    if roof is not None:  # the roof piece on top of the walls, after them
+        v, f, owner = roof.solid.triangles()
+        if len(f):
+            add(v, f, roof.kinds()[owner], 1)
     if not V:
+        return np.zeros((0, 3)), np.zeros((0, 3), np.int64), np.zeros(0, np.uint8), np.zeros(0, np.uint8)
+    return np.vstack(V), np.vstack(F).astype(np.int64), np.concatenate(K), np.concatenate(P)
+
+
+def extrude_buildings(buildings, kept: dict | None = None) -> BuildingMesh:
+    """LOD1 block model: walls + flat roof + floor for every building. *kept* (a dict the caller holds on to): each
+    building's piece from the last time, used again while its outline, solid, roof and heights are the same (those
+    never change in place: an edit makes new ones), so one edit in a big design works out one building."""
+    blocks, ids = [], []
+    for b in buildings:
+        roof = getattr(b, "roof", None)
+        made_of = (b.polygon, b.solid, roof, None if roof is None else roof.solid)
+        heights = (float(b.base_z), float(b.roof_z))
+        hit = None if kept is None else kept.get(b.id)
+        if hit is None or hit[1] != heights or not all(x is y for x, y in zip(hit[0], made_of)):
+            hit = (made_of, heights, _building_block(b))
+            if kept is not None:
+                kept[b.id] = hit
+        blocks.append(hit[2])
+        ids.append(b.id)
+    if kept is not None and len(kept) > 2 * len(blocks) + 100:  # forget the buildings that are gone
+        here = set(ids)
+        for i in [i for i in kept if i not in here]:
+            del kept[i]
+    if not any(len(v) for v, *_ in blocks):
         z = np.zeros((0, 3))
         return BuildingMesh(z, np.zeros((0, 3), np.int64), np.zeros(0, np.uint8), np.zeros(0, np.int32),
                             np.zeros(0, np.uint8))
-    return BuildingMesh(np.vstack(V), np.vstack(F).astype(np.int64), np.concatenate(K), np.concatenate(B),
-                        np.concatenate(P))
+    V, F, K, P = (np.concatenate(part) for part in zip(*blocks))
+    nv, nf = (np.array([len(block[k]) for block in blocks], np.int64) for k in (0, 1))
+    F += np.repeat(np.cumsum(nv) - nv, nf)[:, None]
+    return BuildingMesh(V, F, K, np.repeat(np.array(ids, np.int32), nf), P)

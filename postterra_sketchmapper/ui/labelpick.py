@@ -153,7 +153,9 @@ class LabelPick:
                 items.append(("dimension", i, np.asarray(dims.label_point(d), float), dims.dimension_text(d),
                               DIMENSION_FONT, None))
         for i, a in enumerate(getattr(prj, "annotations", [])):
-            items.append(("text", i, np.asarray(a["point"], float), str(a["text"]), TEXT_FONT, None))
+            pt = np.asarray(a.get("leader_end", a["point"]), float)
+            line = (np.asarray(a["anchor"], float), pt) if a.get("anchor") is not None else None
+            items.append(("text", i, pt, str(a["text"]), TEXT_FONT, line))
         return items
 
     def label_at(self, x, y):
@@ -480,12 +482,22 @@ class LabelPick:
             q = np.asarray(prj.guide_points[i], float)
             form.addRow("Point", QtWidgets.QLabel(f"{q[0]:.2f}, {q[1]:.2f}, {q[2]:.2f} m"))
         else:
-            form.addRow("Text", QtWidgets.QLabel(str(prj.annotations[i]["text"])))
+            ann = prj.annotations[i]
+            form.addRow("Text", QtWidgets.QLabel(str(ann["text"])))
+            ak = ann.get("auto_kind")
+            if ak:
+                kind_lbl = {"face": "Face area", "edge": "Edge length", "vertex": "3D coordinates",
+                            "note": "Note"}.get(ak, str(ak))
+                form.addRow("Kind", QtWidgets.QLabel(kind_lbl))
         note = QtWidgets.QLabel("Delete or the Eraser removes it · Ctrl+Z brings it back")
         note.setWordWrap(True)
         note.setProperty("muted", True)
         box.addWidget(note)
         row = QtWidgets.QHBoxLayout()
+        if kind == "text" and hasattr(self, "edit_annotation"):
+            edit_btn = QtWidgets.QPushButton("Edit Text…")
+            edit_btn.clicked.connect(lambda _=False, idx=i: self.edit_annotation(idx))
+            row.addWidget(edit_btn)
         delete = QtWidgets.QPushButton("Delete")
         delete.clicked.connect(lambda *_: self.delete_selected_label())
         row.addWidget(delete)

@@ -956,6 +956,30 @@ class SketchUpExtras:
             bids, mids = self._selection()
             self.plotter.render()
         menu = QtWidgets.QMenu(self)
+        # Right-click directly on a visible section plane: SketchUp section plane context menu
+        sec_sid = self._section_plane_at(x, y) if hasattr(self, "_section_plane_at") else None
+        if sec_sid is not None:
+            sp = self.project.section_plane_by_id(sec_sid)
+            if sp is not None:
+                self._selected_section_id = int(sec_sid)
+                act_active = menu.addAction(f"Active Cut ({sp['name']})")
+                act_active.setCheckable(True)
+                act_active.setChecked(bool(sp.get("active", True)))
+                act_active.triggered.connect(lambda on, s=sec_sid: self.set_section_plane_active(s, on))
+                act_vis = menu.addAction("Show Section Plane")
+                act_vis.setCheckable(True)
+                act_vis.setChecked(bool(sp.get("visible", True)))
+                act_vis.triggered.connect(lambda on, s=sec_sid: self.set_section_plane_visible(s, on))
+                menu.addAction("Reverse Cut", lambda s=sec_sid: self.reverse_section_plane(s))
+                menu.addAction("Align View to Section", lambda s=sec_sid: self.align_view_to_section(s))
+                act_fill = menu.addAction("Section Fill")
+                act_fill.setCheckable(True)
+                act_fill.setChecked(bool(getattr(self.project, "section_fill_enabled", True)))
+                act_fill.triggered.connect(self.set_section_fill_enabled)
+                menu.addAction("Section Fill Color…", self.pick_section_fill_color)
+                menu.addAction("Rename Section Plane…", lambda s=sec_sid: self.rename_section_plane(s))
+                menu.addAction("Delete Section Plane", lambda s=sec_sid: self.delete_section_plane(s))
+                menu.addSeparator()
         if roof is not None:  # the roof alone: take it off (its walls stay), or change it (ui/roofsel.py, rooftools.py)
             menu.addAction("Delete roof", self.delete_selected_roof)
             menu.addAction("Roof tool…", lambda bid=roof.id: self.edit_roof_with_tool(bid))
@@ -1006,8 +1030,15 @@ class SketchUpExtras:
             unhide = menu.addMenu("Unhide")
             unhide.addAction(self.unhide_last_act)
             unhide.addAction(self.unhide_all_act)
-        if (hasattr(self, "selected_label_now") and self.selected_label_now() is not None) or (
-                hasattr(self, "selected_guides_now") and any(self.selected_guides_now())):
+        sel_lbl = self.selected_label_now() if hasattr(self, "selected_label_now") else None
+        if sel_lbl is None and hasattr(self, "label_at"):
+            lhit = self.label_at(x, y)
+            if lhit is not None and lhit[0] == "text":
+                self.select_label(*lhit)
+                sel_lbl = self.selected_label_now()
+        if sel_lbl is not None and sel_lbl[0] == "text" and hasattr(self, "edit_annotation"):
+            menu.addAction("Edit Text…", lambda idx=sel_lbl[1]: self.edit_annotation(idx))
+        if sel_lbl is not None or (hasattr(self, "selected_guides_now") and any(self.selected_guides_now())):
             menu.addAction("Erase", self.delete_selected_label)
         if self.guides or self.guide_points:
             menu.addAction(self.delete_guides_act)

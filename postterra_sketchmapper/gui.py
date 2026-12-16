@@ -5690,6 +5690,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             return True
         if hasattr(self, "_ext_finish") and self._ext_finish():  # ends a Pipe / Copy Along Path path
             return True
+        if self.click_mode == "text" and getattr(self, "_text_callout_pending", None) is not None:
+            return self._text_callout_commit()
         if self.click_mode == "freehand" and self._su_draw_finish():  # closes a Freehand outline
             return True
         if self.click_mode != "poly" and not self._draw_pts and self._single_group() is not None:
@@ -5745,6 +5747,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._poly_arc, self._poly_tangent = False, None  # the next Polygon starts with straight sides
         self._poly_closing = False
         self._face_draw = None
+        if hasattr(self, "_text_callout_pending"):
+            self._text_callout_pending = None
         if hasattr(self, "_clear_poly_start_marker"):
             self._clear_poly_start_marker()
         if hasattr(self, "_clear_marker"):

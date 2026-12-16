@@ -163,7 +163,8 @@ class LiveBuilding:
         if live is not None and live.get("solid") is not None and live["bid"] == b.id:
             return live["solid"]
         if getattr(b, "roof", None) is not None:  # its walls and its roof piece (roofs.py)
-            return self.project.view_solid(b.id)
+            if b.id not in getattr(self, "hidden_roof_ids", ()):
+                return self.project.view_solid(b.id)
         return getattr(b, "solid", None)
 
     def _live_clear(self) -> None:

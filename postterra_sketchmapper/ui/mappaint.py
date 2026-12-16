@@ -327,9 +327,6 @@ class MapPaintTools:
     def _alt_held(self) -> bool:
         return bool(QtWidgets.QApplication.keyboardModifiers() & Qt.AltModifier)
 
-    def _shift_held(self) -> bool:
-        return bool(QtWidgets.QApplication.keyboardModifiers() & Qt.ShiftModifier)
-
     def map_material_chosen(self) -> str | None:
         """'satellite' / 'streets' when the current material is a map, else None."""
         return MAP_MATERIALS.get(self.t_source.currentText())

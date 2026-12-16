@@ -168,6 +168,8 @@ class SuKeys:
         """cadtools._cmd_submit: True when *text* was one of the typed values above."""
         if hasattr(self, "_arc3_typed") and self._arc3_typed(text):  # 3 Point Arc: 12s, a length (ui/arc3.py)
             return True
+        if hasattr(self, "_su_draw_typed") and self._su_draw_typed(text):  # Freehand, Arc, Pie
+            return True
         if self.click_mode == "zoom":
             try:
                 self.set_field_of_view(cad.parse_angle(text))

@@ -78,6 +78,8 @@ from .ui.inference_tools import InferenceTools
 from .ui.turntools import TurnTools
 from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other tools don't cover
 from .ui.arc3 import ThreePointArc  # SketchUp's 3 Point Arc
+from .ui.sketchup_draw_tools import SU_DRAW_MODES, SketchUpDrawTools  # Freehand, Arc (from its centre), Pie
+from .ui.sketchup_pro_panels import SketchUpProPanels  # Outliner, Fog, Two-Point Perspective, Hidden Objects
 from .ui.facetools import FaceTools
 from .ui.freerect import SHAPE_KINDS, FreeRectangles
 from .ui.clipboard_tools import ClipboardTools
@@ -468,7 +470,8 @@ class TextStickerDialog(QtWidgets.QDialog):
 class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
-                 SkylineTools, ThreePointArc, StickerTools, QtWidgets.QMainWindow):
+                 SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
+                 QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
         p = QtGui.QPainter(self)
@@ -628,6 +631,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         self._init_extension_tools()  # Lasso, Dimension, Solid Tools, Extensions menu ... (ui/extension_tools.py)
         self._init_su_keys()  # Shift / Alt held: an axis lock; the Zoom and Orbit keys (ui/su_keys.py)
         self._init_arc3()  # 3 Point Arc, in Tools by Rotated Rectangle (ui/arc3.py)
+        self._init_su_draw_tools()  # Freehand, Arc and Pie (ui/sketchup_draw_tools.py)
+        self._init_su_pro_panels()  # Outliner, Fog, Two-Point Perspective, Hidden Objects
         self._init_cut_tools()  # Cut: a square, circle, curve or free shape pushed into a wall (ui/cuttools.py)
         self._init_rect_axes()  # Rectangle | Any angle | Turn axes chips, turned drawing axes (ui/rectaxes.py)
         self._init_roof_select()  # Select: a click on a roof piece picks just the roof (ui/roofsel.py)
@@ -4211,6 +4216,9 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         return tuple(data) if data else (None, None)
 
     def _refresh_scene_tree(self):
+        if getattr(self, "_show_hidden_objects", False):  # View > Hidden Objects follows every change
+            self._supro_render_hidden_ghosts()
+            self.plotter.render()
         tree = self.scene_tree
         out = self.project.scene_outline()
         expanded = {self._tree_key(it)[1] for it in self._tree_items()
@@ -4680,6 +4688,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
             self._hint(mode)
         self._refresh_sections()
         self._su_tools_mode_changed(mode)  # ui/sketchup_tools.py
+        self._su_freehand_pts = None  # a Freehand stroke under way goes with it (ui/sketchup_draw_tools.py)
         self._cut_mode_changed(mode)  # ui/cuttools.py
         self._room_mode_changed(mode)  # ui/roomtool.py
         self._roof_mode_changed(mode)  # ui/rooftools.py
@@ -4819,6 +4828,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
             self._abort("press")
         elif self.click_mode == "eraser" and self._begin_eraser_drag(x, y):  # click or drag-erase guides/labels
             self._abort("press")
+        elif self.click_mode == "freehand" and self._su_draw_press(x, y):  # the stroke under way
+            self._abort("press")
         elif self._size_box_press(x, y):  # Move / Rotate / Scale: a size label, typed into (ui/sizeboxes.py)
             self._abort("press")
         elif self.click_mode in DRAG_TOOLS and self._begin_drag(x, y):
@@ -4870,6 +4881,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
             self._ornament_mouse_move(x, y)
             self._su_tools_move(x, y)
             self._arc3_move(x, y)  # 3 Point Arc (ui/arc3.py)
+            self._su_draw_move(x, y)  # Freehand, Arc and Pie (ui/sketchup_draw_tools.py)
             self._cut_move(x, y)
             self._room_move(x, y)  # the Room tool's second corner (ui/roomtool.py)
             self._mf_mouse_move(x, y)  # Manual 3D Framing stick preview (ui/manual_framing_dialog.py)
@@ -4881,6 +4893,10 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
             return
         if self._drag is not None:
             self._end_drag()
+            self._abort("release")
+            return
+        if self.click_mode == "freehand" and self._su_draw_release(*obj.GetEventPosition()):
+            self._press_pos = None  # the stroke's end, not a click
             self._abort("release")
             return
         self._release_click()
@@ -5066,6 +5082,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
             return self._draw_axes_click(x, y)
         if mode == "arc3":  # 3 Point Arc: start, a point it passes through, end (ui/arc3.py)
             return self._arc3_click(x, y)
+        if mode in SU_DRAW_MODES:  # Freehand, Arc and Pie (ui/sketchup_draw_tools.py)
+            return self._su_draw_click(x, y)
         if mode in SU_CLICK_TOOLS or mode in EXT_CLICK_TOOLS:  # Follow Me, 3D Text, Protractor ... (ui/sketchup_tools.py,
             # ui/extension_tools.py)
             return self._su_tools_click(mode, x, y, ctrl)
@@ -5224,6 +5242,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         if self.click_mode == "roof" and self._roof_typed(""):  # Enter ends a drawn ridge's points (ui/rooftools.py)
             return True
         if hasattr(self, "_ext_finish") and self._ext_finish():  # ends a Pipe / Copy Along Path path
+            return True
+        if self.click_mode == "freehand" and self._su_draw_finish():  # closes a Freehand outline
             return True
         if self.click_mode != "poly" and not self._draw_pts and self._single_group() is not None:
             return self.open_selected_group()  # Enter opens the selected group, as in SketchUp
@@ -5902,6 +5922,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
             return
         row = self.placed_list.currentRow()
         scan = getattr(self.project.data, "turned", None)  # Turn the scan is undone too (turning.py)
+        fog = dict(self.project.fog)  # so is a fog change (ui/sketchup_pro_panels.py)
         if not fn():
             self.statusBar().showMessage(nothing)
             return
@@ -5920,6 +5941,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         self._refresh_layers()
         self._model_selection_changed()
         self._update_info()
+        if self.project.fog != fog:
+            self.sync_fog_from_project()
         self.statusBar().showMessage(done)
 
     # ------------------------------------------------------------------ surface materials
@@ -6100,6 +6123,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Man
         self._sync_model_box()
         self._sync_enabled()
         self.reset_view()
+        self._hide_history.clear()  # it names the old project's things
+        self.sync_fog_from_project()
         self._suggest_compact()  # a heavy model: say how to make it lighter
         if prj.data is None and prj.source and Path(prj.source).suffix.lower() in MODEL_EXTS:
             self.statusBar().showMessage(f"Source file not found: {prj.source} (outlines and stickers kept)")

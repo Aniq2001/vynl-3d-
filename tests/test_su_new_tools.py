@@ -55,9 +55,8 @@ def _two_buildings(win):
 def test_each_large_tool_set_button_picks_its_tool(win, slug, mode):
     from postterra_sketchmapper.ui import large_toolset as lts
 
-    label, how = next((label, how) for group in lts.GROUPS for s, label, how in group if s == slug) \
-        if hasattr(lts, "GROUPS") else (slug, f"tool:{mode}")
-    win._lts_action(slug, label, how).trigger()
+    how = next(how for group in lts.LARGE_TOOL_SET for s, _label, how in group if s == slug)
+    win._lts_action(slug, slug, how).trigger()
     assert win.click_mode == mode
 
 

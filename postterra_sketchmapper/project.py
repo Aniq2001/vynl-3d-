@@ -50,7 +50,8 @@ PROJECT_VERSION = 3
 # top-level key must add it here, or it would be kept AND written by that feature.
 KNOWN_KEYS = frozenset({
     "version", "source", "title", "description", "up_axis", "bin_layout", "offset", "location", "earth_dz",
-    "map_size", "map_terrain", "axes", "outline_params", "buildings", "built_3d", "colors", "textures", "building_textures",
+    "map_size", "map_terrain", "axes", "outline_params", "buildings", "built_3d", "colors", "textures",
+    "building_textures", "building_face_textures",
     "stickers", "layers", "current_layer", "tag_folders", "fog", "annotations", "scenes", "models", "groups",
     "definitions", "dimensions", "guides", "guide_points", "scan_turn", "attached", "compact", "sheets", "survey_points", "contours",
     "profiles", "rooms",
@@ -580,6 +581,7 @@ class Project(GroupOps):
         self.fog: dict = {}  # SketchUp Fog settings {"enabled", "start", "end", "use_bg", "color"}
         self.textures: dict[str, SurfaceTexture] = {}  # surface name -> texture, all buildings
         self.building_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> overrides
+        self.building_face_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> {face_key: tex}
         self.stickers: list[Sticker] = []
         self.annotations: list[dict] = []  # text labels: {"text", "point": [x, y, z]}
         self.dimensions: list[dict] = []  # dimensions that stay in the model (dimensions.py)
@@ -639,6 +641,7 @@ class Project(GroupOps):
             "building_mesh": self.building_mesh,
             "textures": dict(self.textures),
             "building_textures": {bid: dict(d) for bid, d in self.building_textures.items()},
+            "building_face_textures": {bid: dict(d) for bid, d in self.building_face_textures.items()},
             "stickers": [_copy_sticker(st) for st in self.stickers],
             "colors": dict(self.colors),
             "models": [_copy_model(m) for m in self.models],
@@ -668,6 +671,7 @@ class Project(GroupOps):
         self.building_mesh = s["building_mesh"]
         self.textures = dict(s["textures"])
         self.building_textures = {bid: dict(d) for bid, d in s["building_textures"].items()}
+        self.building_face_textures = {bid: dict(d) for bid, d in s.get("building_face_textures", {}).items()}
         self.stickers = [_copy_sticker(st) for st in s["stickers"]]
         self.colors = dict(s["colors"])
         self.models = [_copy_model(m) for m in s.get("models", [])]
@@ -793,6 +797,7 @@ class Project(GroupOps):
         self.stickers = []
         self.textures = {}
         self.building_textures = {}
+        self.building_face_textures = {}
         self._ground = None
         self._undo.clear()
         self._redo.clear()
@@ -825,6 +830,7 @@ class Project(GroupOps):
         self.stickers = []
         self.textures = {}
         self.building_textures = {}
+        self.building_face_textures = {}
         self._ground = None
         self._undo.clear()
         self._redo.clear()
@@ -1078,6 +1084,7 @@ class Project(GroupOps):
                                                 regularize=mesh_regularize, angle_tol=p.angle_tol)
         self._forget_grouped_buildings()
         self.building_textures = {}
+        self.building_face_textures = {}
         for st in self.stickers:
             if st.model_id is None:
                 st.building_id = self._building_near(st.center)
@@ -1102,6 +1109,7 @@ class Project(GroupOps):
         self.buildings = res.buildings
         self._forget_grouped_buildings()
         self.building_textures = {}
+        self.building_face_textures = {}
         for bid, (img, w, h) in res.roof_images.items():
             self.building_textures.setdefault(bid, {})["roof"] = SurfaceTexture(img, w, h, "Scan colours")
         for bid, rgb in res.wall_colours.items():
@@ -1195,7 +1203,9 @@ class Project(GroupOps):
         ids = {int(i) for i in ids}
         return {"buildings": {b.id: replace(b) for b in self.buildings if b.id in ids},
                 "stickers": {i: (np.array(st.center, float), np.array(st.normal, float))
-                             for i, st in enumerate(self.stickers) if st.building_id in ids}}
+                             for i, st in enumerate(self.stickers) if st.building_id in ids},
+                "face_textures": {bid: dict(self.building_face_textures[bid])
+                                  for bid in ids if bid in self.building_face_textures}}
 
     def _apply_pose(self, base, poly_fn, sticker_fn, solid_fn=None, matrix=None):
         """*matrix*: the 4x4 move the buildings make (a roof piece goes with them); without it a roof piece locked
@@ -1432,6 +1442,8 @@ class Project(GroupOps):
         if checkpoint:
             self.checkpoint()
         self.buildings = [nb if b.id == bid else b for b in self.buildings]
+        src_ft = base.get("face_textures", {}).get(bid) if base else None
+        self._migrate_face_textures(b0, nb, source_textures=src_ft)
         self._rebuild()
         return self.building(bid)  # as rebuilt: its roof piece fitted to the walls again
 
@@ -1464,6 +1476,7 @@ class Project(GroupOps):
         if checkpoint:
             self.checkpoint()
         self.buildings = [nb if b.id == b0.id else b for b in self.buildings]
+        self._migrate_face_textures(b0, nb)
         self._rebuild()
         if note:
             self.last_roof_note = note
@@ -2485,6 +2498,7 @@ class Project(GroupOps):
         self.stickers = [st for st in self.stickers if st.building_id not in bids and st.model_id not in mids]
         for bid in bids:
             self.building_textures.pop(bid, None)
+            self.building_face_textures.pop(bid, None)
         owned = set(self._owned_dimensions(bids, mids))
         self.dimensions = [d for i, d in enumerate(self.dimensions) if i not in owned]
         self._tidy_groups()
@@ -2948,6 +2962,8 @@ class Project(GroupOps):
                 new_b.append(nb.id)
                 if b.id in self.building_textures:
                     self.building_textures[nb.id] = dict(self.building_textures[b.id])
+                if b.id in self.building_face_textures:
+                    self.building_face_textures[nb.id] = dict(self.building_face_textures[b.id])
             for m in src_m:
                 nm = ModelObject(id=next_m, name=self._unique_model_name(f"{m.name} copy"), parts=list(m.parts),
                                  matrix=a @ m.matrix, layer=m.layer, source=m.source, color=m.color)
@@ -3168,6 +3184,294 @@ class Project(GroupOps):
                 st.decal = None if tm is None else self._decal_for(st, tm)
 
     # ------------------------------------------------------------------ surface materials
+    @staticmethod
+    def _face_records(b: Building) -> list[tuple]:
+        """[(face_key, kind_name, normal, centroid, lo, hi, is_roof_part)] for every face of *b*."""
+        from .outlines import solid_kinds
+
+        out = []
+        if b is None:
+            return out
+        if b.solid is not None:
+            s = b.solid
+            norms = s.normals()
+            sk = solid_kinds(s)
+            for fi, face in enumerate(s.faces):
+                pts = s.vertices[face[0]]
+                out.append((f"solid:{fi}", KIND_NAMES[int(sk[fi])], norms[fi], pts.mean(axis=0),
+                            pts.min(axis=0), pts.max(axis=0), False))
+        else:
+            poly = orient(b.polygon, 1.0)
+            z0, z1 = float(b.base_z), float(b.roof_z)
+            for ring_idx, ring in enumerate([poly.exterior, *poly.interiors]):
+                coords = np.asarray(ring.coords)[:, :2]
+                for e in range(len(coords) - 1):
+                    a, c = coords[e], coords[e + 1]
+                    dc = c - a
+                    length = float(np.hypot(dc[0], dc[1]))
+                    n = np.array([dc[1] / length, -dc[0] / length, 0.0], float) if length > 1e-12 else np.zeros(3)
+                    pts = np.array([[a[0], a[1], z0], [c[0], c[1], z0], [c[0], c[1], z1], [a[0], a[1], z1]], float)
+                    out.append((f"wall:{ring_idx}:{e}", "walls", n, pts.mean(axis=0),
+                                pts.min(axis=0), pts.max(axis=0), False))
+            if not poly.is_empty:
+                x0, y0, x1, y1 = poly.bounds
+                rp = poly.representative_point()
+                out.append(("roof:0", "roof", np.array([0.0, 0.0, 1.0], float), np.array([rp.x, rp.y, z1], float),
+                            np.array([x0, y0, z1], float), np.array([x1, y1, z1], float), False))
+                out.append(("floor:0", "floor", np.array([0.0, 0.0, -1.0], float), np.array([rp.x, rp.y, z0], float),
+                            np.array([x0, y0, z0], float), np.array([x1, y1, z0], float), False))
+        roof = getattr(b, "roof", None)
+        if roof is not None:
+            rs = roof.solid
+            rnorms = rs.normals()
+            rk = roof.kinds()
+            for fi, face in enumerate(rs.faces):
+                pts = rs.vertices[face[0]]
+                out.append((f"roof_solid:{fi}", KIND_NAMES[int(rk[fi])], rnorms[fi], pts.mean(axis=0),
+                            pts.min(axis=0), pts.max(axis=0), True))
+        return out
+
+    def _face_key_kind(self, b: Building | int | None, face_key: str | None) -> str:
+        """Surface kind ("walls", "roof", or "floor") for *face_key* on building *b* (or building id)."""
+        from .outlines import solid_kinds
+
+        if isinstance(b, (int, np.integer)):
+            b = self.building(int(b))
+        if not face_key:
+            return "walls"
+        fk = str(face_key)
+        if fk.startswith("wall:"):
+            return "walls"
+        if fk.startswith("roof:"):
+            return "roof"
+        if fk.startswith("floor:"):
+            return "floor"
+        if fk.startswith("solid:") and b is not None and b.solid is not None:
+            try:
+                fi = int(fk.split(":", 1)[1])
+                sk = solid_kinds(b.solid)
+                if 0 <= fi < len(sk):
+                    return KIND_NAMES[int(sk[fi])]
+            except (ValueError, IndexError):
+                pass
+        if fk.startswith("roof_solid:") and b is not None and b.roof is not None:
+            try:
+                fi = int(fk.split(":", 1)[1])
+                rk = b.roof.kinds()
+                if 0 <= fi < len(rk):
+                    return KIND_NAMES[int(rk[fi])]
+            except (ValueError, IndexError):
+                pass
+        return "walls"
+
+    def building_face_keys(self, bid: int) -> list[tuple[str, str]]:
+        """[(face_key, surface_kind)] for every face of building *bid*."""
+        b = self.building(int(bid))
+        if b is None:
+            return []
+        return [(fk, kind) for fk, kind, *_ in self._face_records(b)]
+
+    def face_key_at(self, bid: int, point, normal, roof_part: bool = False) -> str | None:
+        """Canonical face key (`"wall:<ring>:<edge>"`, `"roof:0"`, `"floor:0"`, `"solid:<fi>"`, `"roof_solid:<fi>"`)
+        for the single face of building *bid* under *point* / *normal*, or None."""
+        n = np.asarray(normal, float).ravel()[:3]
+        nlen = float(np.linalg.norm(n))
+        if nlen > 1e-12:
+            n = n / nlen
+        p = np.asarray(point, float).ravel()[:3]
+        b = self.building(int(bid)) if bid is not None else None
+        if b is None:
+            return None
+
+        def _match_roof():
+            if b.roof is None:
+                return None
+            fi = b.roof.solid.face_at(p, n, tol=0.15)
+            if fi is not None:
+                return f"roof_solid:{int(fi)}"
+            return None
+
+        if roof_part:
+            hit = _match_roof()
+            if hit is not None:
+                return hit
+
+        if b.solid is not None:
+            fi = b.solid.face_at(p, n, tol=0.1)
+            if fi is not None:
+                return f"solid:{int(fi)}"
+        else:
+            if n[2] > 0.5 and abs(float(p[2]) - float(b.roof_z)) <= 0.15:
+                return "roof:0"
+            if n[2] < -0.5 and abs(float(p[2]) - float(b.base_z)) <= 0.15:
+                return "floor:0"
+            if abs(n[2]) <= 0.5:
+                poly = orient(b.polygon, 1.0)
+                best = None
+                pxy = p[:2]
+                nxy = n[:2]
+                nxy_len = float(np.hypot(nxy[0], nxy[1]))
+                if nxy_len > 1e-12:
+                    nxy = nxy / nxy_len
+                for ring_idx, ring in enumerate([poly.exterior, *poly.interiors]):
+                    coords = np.asarray(ring.coords)[:, :2]
+                    for e in range(len(coords) - 1):
+                        a, c = coords[e], coords[e + 1]
+                        dc = c - a
+                        L = float(np.hypot(dc[0], dc[1]))
+                        if L < 1e-12:
+                            continue
+                        en = np.array([dc[1] / L, -dc[0] / L], float)
+                        align = float(np.dot(nxy, en)) if nxy_len > 1e-12 else 1.0
+                        if align < 0.7:
+                            continue
+                        t = float(np.clip(np.dot(pxy - a, dc) / (L * L), 0.0, 1.0))
+                        proj = a + t * dc
+                        dist = float(np.linalg.norm(pxy - proj))
+                        score = dist - 0.02 * align
+                        if best is None or score < best[0]:
+                            best = (score, dist, f"wall:{ring_idx}:{e}")
+                if best is not None and best[1] <= 0.5:
+                    return best[2]
+
+        if not roof_part:
+            hit = _match_roof()
+            if hit is not None:
+                return hit
+
+        return None
+
+    def face_texture_at(self, bid: int, point=None, normal=None, roof_part: bool = False,
+                        face_key: str | None = None) -> SurfaceTexture | None:
+        """Resolved texture on building *bid*'s clicked face: per-face -> per-building -> all-buildings -> None."""
+        bid = int(bid)
+        if face_key is not None:
+            fk = str(face_key)
+            kind = self._face_key_kind(bid, fk)
+        else:
+            if point is None or normal is None:
+                return None
+            fk = self.face_key_at(bid, point, normal, roof_part=roof_part)
+            kind = self._face_key_kind(bid, fk) if fk is not None else self.surface_kind_at(bid, point, normal)
+        if fk is not None:
+            tex = self.building_face_textures.get(bid, {}).get(fk)
+            if tex is not None:
+                return tex
+        tex = self.building_textures.get(bid, {}).get(kind)
+        if tex is not None:
+            return tex
+        return self.textures.get(kind)
+
+    def set_face_texture(self, bid: int, face_key: str, image, tile_w: float, tile_h: float | None = None,
+                         name: str = "", checkpoint: bool = True) -> SurfaceTexture:
+        """Tile *image* over one single face (*face_key*) of building *bid* (SketchUp-style Paint Bucket)."""
+        bid = int(bid)
+        if self.building(bid) is None:
+            raise ValueError(f"There is no building #{bid}.")
+        fk = str(face_key)
+        if not fk:
+            raise ValueError("A face key is required.")
+        if checkpoint:
+            self.checkpoint()
+        tex = SurfaceTexture(image, float(tile_w), float(tile_h or tile_w), name)
+        self.building_face_textures.setdefault(bid, {})[fk] = tex
+        return tex
+
+    def clear_face_texture(self, bid: int, face_key: str | None = None, kind: str | None = None,
+                           checkpoint: bool = True):
+        """Clear per-face texture override(s) on building *bid* (one *face_key*, one surface *kind*, or all)."""
+        bid = int(bid)
+        slot = self.building_face_textures.get(bid)
+        if not slot:
+            return
+        if face_key is not None:
+            keys = [str(face_key)] if str(face_key) in slot else []
+        elif kind is not None:
+            b = self.building(bid)
+            kinds = set(["walls", "roof", "floor"] if kind == "all" else _kinds_of(kind))
+            keys = [fk for fk in list(slot) if self._face_key_kind(b, fk) in kinds]
+        else:
+            keys = list(slot)
+        if not keys:
+            return
+        if checkpoint:
+            self.checkpoint()
+        for fk in keys:
+            slot.pop(fk, None)
+        if not slot:
+            self.building_face_textures.pop(bid, None)
+
+    def _migrate_face_textures(self, b_old: Building, b_new: Building, source_textures: dict | None = None,
+                               target_id: int | None = None):
+        """Carry per-face textures from *b_old* onto matching faces of *b_new* after solid promotion or face edits."""
+        src_id = int(b_old.id)
+        dst_id = src_id if target_id is None else int(target_id)
+        old_map = dict(source_textures) if source_textures is not None else dict(
+            self.building_face_textures.get(src_id, {})
+        )
+        if not old_map:
+            return
+        old_recs = self._face_records(b_old)
+        new_recs = self._face_records(b_new)
+        old_by_key = {rec[0]: rec for rec in old_recs}
+        painted_old = [(*rec, old_map[rec[0]]) for rec in old_recs if rec[0] in old_map]
+        if not painted_old:
+            return
+        migrated: dict[str, SurfaceTexture] = {}
+        matched_old: set[str] = set()
+        unmatched_new: list = []
+        for rec in new_recs:
+            nfk, _nk, nn, nc, nlo, nhi, nroof = rec
+            # Fast exact-key match when geometry family and normal stayed the same
+            same = old_by_key.get(nfk)
+            if (same is not None and nfk in old_map and same[6] == nroof
+                    and float(np.dot(same[2], nn)) > 0.96
+                    and abs(float(np.dot(nc - same[3], same[2]))) <= 0.15):
+                migrated[nfk] = old_map[nfk]
+                matched_old.add(nfk)
+                continue
+            best = None
+            for ofk, _ok, on, oc, olo, ohi, oroof, otex in painted_old:
+                if oroof != nroof:
+                    continue
+                if float(np.dot(on, nn)) <= 0.96:
+                    continue
+                pdist = abs(float(np.dot(nc - oc, on)))
+                if pdist > 0.15:
+                    continue
+                if not (np.all(nlo <= ohi + 0.15) and np.all(nhi >= olo - 0.15)):
+                    continue
+                score = pdist + 0.01 * float(np.linalg.norm(nc - oc))
+                if best is None or score < best[0]:
+                    best = (score, otex, ofk)
+            if best is not None:
+                migrated[nfk] = best[1]
+                matched_old.add(best[2])
+            else:
+                unmatched_new.append(rec)
+        # Second pass: faces translated along their own normal (e.g. Push/Pull on a painted wall/roof)
+        remaining_old = [row for row in painted_old if row[0] not in matched_old]
+        if remaining_old and unmatched_new:
+            for nfk, _nk, nn, nc, _nlo, _nhi, nroof in unmatched_new:
+                best = None
+                for _ofk, _ok, on, oc, olo, ohi, oroof, otex in remaining_old:
+                    if oroof != nroof or float(np.dot(on, nn)) <= 0.96:
+                        continue
+                    proj = nc - float(np.dot(nc - oc, on)) * on
+                    if not (np.all(proj >= olo - 0.15) and np.all(proj <= ohi + 0.15)):
+                        continue
+                    tdist = float(np.linalg.norm(proj - oc))
+                    ndist = abs(float(np.dot(nc - oc, on)))
+                    score = tdist + 0.05 * ndist
+                    if best is None or score < best[0]:
+                        best = (score, otex)
+                if best is not None:
+                    migrated[nfk] = best[1]
+        if migrated:
+            self.building_face_textures[dst_id] = migrated
+        elif dst_id in self.building_face_textures:
+            self.building_face_textures.pop(dst_id, None)
+
     def set_surface_texture(self, kind: str, image, tile_w: float, tile_h: float | None = None, name: str = "",
                             building_ids=None):
         """Tile *image* over walls/roof/floor ("all" = walls + roof).
@@ -3175,6 +3479,7 @@ class Project(GroupOps):
         With *building_ids*, only those buildings get it (overriding the all-buildings material).
         """
         kinds = _kinds_of(kind)
+        kind_set = set(kinds)
         self.checkpoint()
         tex = SurfaceTexture(image, float(tile_w), float(tile_h or tile_w), name)
         for k in kinds:
@@ -3183,9 +3488,19 @@ class Project(GroupOps):
             else:
                 for bid in building_ids:
                     self.building_textures.setdefault(int(bid), {})[k] = tex
+        targets = list(self.building_face_textures) if building_ids is None else [int(b) for b in building_ids]
+        for bid in targets:
+            slot = self.building_face_textures.get(bid)
+            if not slot:
+                continue
+            b = self.building(bid)
+            for fk in [fk for fk in list(slot) if self._face_key_kind(b, fk) in kind_set]:
+                slot.pop(fk, None)
+        self.building_face_textures = {bid: d for bid, d in self.building_face_textures.items() if d}
 
     def clear_surface_texture(self, kind: str, building_ids=None):
         kinds = ["walls", "roof", "floor"] if kind == "all" else _kinds_of(kind)
+        kind_set = set(kinds)
         self.checkpoint()
         targets = list(self.building_textures) if building_ids is None else [int(b) for b in building_ids]
         for k in kinds:
@@ -3194,6 +3509,15 @@ class Project(GroupOps):
             for bid in targets:
                 self.building_textures.get(bid, {}).pop(k, None)
         self.building_textures = {bid: d for bid, d in self.building_textures.items() if d}
+        ftargets = list(self.building_face_textures) if building_ids is None else [int(b) for b in building_ids]
+        for bid in ftargets:
+            slot = self.building_face_textures.get(bid)
+            if not slot:
+                continue
+            b = self.building(bid)
+            for fk in [fk for fk in list(slot) if self._face_key_kind(b, fk) in kind_set]:
+                slot.pop(fk, None)
+        self.building_face_textures = {bid: d for bid, d in self.building_face_textures.items() if d}
 
     def set_color(self, kind: int, rgb):
         self.checkpoint()
@@ -3244,6 +3568,8 @@ class Project(GroupOps):
         base_of = {b.id: b.base_z for b in self.buildings}
         face_base = np.array([base_of.get(int(i), 0.0) for i in bm.building_ids])
         shown = ~np.isin(bm.building_ids, list(hidden)) if hidden else np.ones(len(bm.kinds), bool)
+        fks = getattr(bm, "face_keys", None)
+        face_ov_all = {} if plain else getattr(self, "building_face_textures", {})
         out = []
         for kind, kname in KIND_NAMES.items():
             kmask = (bm.kinds == kind) & shown
@@ -3257,6 +3583,20 @@ class Project(GroupOps):
                 m = kmask & (bm.building_ids == bid)
                 groups[None][1] &= ~m
                 groups.setdefault(id(tex), [tex, np.zeros_like(kmask)])[1] |= m
+            if face_ov_all and fks is not None:
+                for bid, face_ov in face_ov_all.items():
+                    if not face_ov:
+                        continue
+                    bmask = kmask & (bm.building_ids == bid)
+                    if not bmask.any():
+                        continue
+                    for fk, tex in face_ov.items():
+                        m = bmask & (fks == fk)
+                        if not m.any():
+                            continue
+                        for g in groups.values():
+                            g[1] &= ~m
+                        groups.setdefault(id(tex), [tex, np.zeros_like(kmask)])[1] |= m
             for key, (tex, mask) in groups.items():
                 if not mask.any():
                     continue
@@ -3268,6 +3608,8 @@ class Project(GroupOps):
                 obj.building_ids = bm.building_ids[mask].copy()
                 parts = getattr(bm, "parts", None)  # which triangles are a roof piece's (picking a roof)
                 obj.roof_part = (parts[mask] == 1) if parts is not None else np.zeros(int(mask.sum()), bool)
+                if fks is not None:
+                    obj.face_keys = fks[mask].copy()
                 out.append(obj)
         return out
 
@@ -3348,6 +3690,15 @@ class Project(GroupOps):
     def scene_outline(self) -> dict:
         """What the scene tree shows: every building with its materials and stickers."""
         def material(bid, kname):
+            b = self.building(bid)
+            face_ov = self.building_face_textures.get(bid, {})
+            if face_ov:
+                names = [t.name or "custom image" for fk, t in face_ov.items() if self._face_key_kind(b, fk) == kname]
+                if names:
+                    uniq = list(dict.fromkeys(names))
+                    if len(uniq) == 1:
+                        return f"{uniq[0]} ({len(names)} face{'s' if len(names) != 1 else ''})"
+                    return f"mixed ({len(names)} faces)"
             tex = self.building_textures.get(bid, {}).get(kname)
             if tex is not None:
                 return tex.name or "custom image"
@@ -3574,6 +3925,11 @@ class Project(GroupOps):
                     doc["textures"][k] = w.texture(t)
                 for bid, overrides in self.building_textures.items():
                     doc["building_textures"][str(bid)] = {k: w.texture(t) for k, t in overrides.items()}
+                if self.building_face_textures:
+                    doc["building_face_textures"] = {
+                        str(bid): {fk: w.texture(t) for fk, t in overrides.items()}
+                        for bid, overrides in self.building_face_textures.items() if overrides
+                    }
                 doc["stickers"] = [w.sticker(st) for st in self.stickers]
                 doc["models"] = [w.model(m) for m in self.models]
                 doc["definitions"] = [w.definition(d) for d in self.definitions]
@@ -3650,6 +4006,9 @@ class Project(GroupOps):
                 prj.textures[k] = reader.texture(t)
             for bid, overrides in doc.get("building_textures", {}).items():
                 prj.building_textures[int(bid)] = {k: reader.texture(t) for k, t in overrides.items()}
+            for bid, overrides in doc.get("building_face_textures", {}).items():
+                if isinstance(overrides, dict):
+                    prj.building_face_textures[int(bid)] = {str(fk): reader.texture(t) for fk, t in overrides.items()}
 
             prj.layers = [Layer.from_dict(lay) for lay in doc.get("layers", []) if isinstance(lay, dict) and "name" in lay]
             prj.tag_folders = _clean_tag_folders(doc.get("tag_folders"))

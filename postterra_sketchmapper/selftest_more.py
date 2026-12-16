@@ -2032,8 +2032,12 @@ def check_the_paint_bucket_takes_the_map_photo(win, files):
 
         # Sample Paint (Alt+click): a brick wall gives Brick, the ground plate gives the map photo
         win.choose_material("Brick")
-        x, y = pixel_on((10.0, 10.0 if north_side else 0.0, 4.0))
-        assert win.click_at(x, y) and prj.building_textures[a.id]["walls"].name == "Brick"
+        pt_wall = (10.0, 10.0 if north_side else 0.0, 4.0)
+        n_wall = (0.0, 1.0 if north_side else -1.0, 0.0)
+        x, y = pixel_on(pt_wall)
+        assert win.click_at(x, y)
+        _wtex = prj.face_texture_at(a.id, pt_wall, n_wall)
+        assert _wtex is not None and _wtex.name == "Brick"
         win.choose_material("Concrete")
         assert win.sample_at(x, y) and win.t_source.currentText() == "Brick" and win.click_mode == "paint"
         x, y = pixel_on((26.0, 34.0 if north_side else -15.0, 0.01))

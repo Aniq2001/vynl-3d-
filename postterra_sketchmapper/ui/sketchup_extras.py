@@ -1084,6 +1084,14 @@ class SketchUpExtras:
             return ("plain", kind)
         return ("named", tex.name) if tex.name else ("picture", id(tex.image))
 
+    def _face_mat_key(self, bid, face_key, kind):
+        """What a single face of building *bid* is painted with (per-face override -> building -> global -> plain)."""
+        prj = self.project
+        tex = prj.face_texture_at(bid, face_key=face_key)
+        if tex is None:
+            return ("plain", kind)
+        return ("named", tex.name) if tex.name else ("picture", id(tex.image))
+
     def _connected_buildings(self, bid):
         """The building and every building touching it, and those touching them (SketchUp's connected faces)."""
         prj = self.project
@@ -1098,7 +1106,7 @@ class SketchUpExtras:
         return seen
 
     def _paint_with_keys(self, hit) -> bool:
-        """Paint Bucket with SketchUp's keys: Shift paints every surface in the model that has the clicked surface's
+        """Paint Bucket with SketchUp's keys: Shift paints every face in the model that has the clicked face's
         material, Ctrl those of the buildings connected to it (touching), Ctrl+Shift those of this building."""
         iren = self.plotter.iren.interactor
         ctrl, shift = bool(iren.GetControlKey()), bool(iren.GetShiftKey())
@@ -1110,24 +1118,68 @@ class SketchUpExtras:
         from ..project import SurfaceTexture
 
         prj = self.project
-        bid = hit["bid"]
-        kind = prj.surface_kind_at(bid, hit["pos"], hit["normal"])  # a spire is roof
-        key = self._surface_key(bid, kind)
+        bid = int(hit["bid"])
+        roof_part = bool(hit.get("roof", False))
+        fk0 = hit.get("face_key") or prj.face_key_at(bid, hit["pos"], hit["normal"], roof_part=roof_part)
+        if fk0:
+            kind0 = prj._face_key_kind(bid, fk0)
+            key = self._face_mat_key(bid, fk0, kind0)
+        else:
+            kind0 = prj.surface_kind_at(bid, hit["pos"], hit["normal"])  # a spire is roof
+            key = self._surface_key(bid, kind0)
         if shift and not ctrl:
             scope, where = [b.id for b in prj.buildings], "in the whole model"
         elif ctrl and not shift:
             scope, where = sorted(self._connected_buildings(bid)), "on the connected buildings"
         else:
             scope, where = [bid], f"on building #{bid}"
-        targets = [(i, k) for i in scope for k in ("walls", "roof", "floor") if self._surface_key(i, k) == key]
+
+        # Collect matching faces per building; collapse to whole-surface override when all faces of a kind match.
+        plan = []  # ("surface", bid, kind, all_fks) | ("faces", bid, kind, matched_fks)
+        face_count = 0
+        for i in scope:
+            fkeys = prj.building_face_keys(i)
+            by_kind = {"walls": [], "roof": [], "floor": []}
+            for fk, kk in fkeys:
+                by_kind.setdefault(kk, []).append(fk)
+            for k in ("walls", "roof", "floor"):
+                all_k = by_kind.get(k, [])
+                if all_k:
+                    matched = [fk for fk in all_k if self._face_mat_key(i, fk, k) == key]
+                    if len(matched) == len(all_k):
+                        plan.append(("surface", i, k, all_k))
+                        face_count += len(all_k)
+                    elif matched:
+                        plan.append(("faces", i, k, matched))
+                        face_count += len(matched)
+                elif self._surface_key(i, k) == key:
+                    plan.append(("surface", i, k, []))
+                    face_count += 1
+
         name, img = mat
         tex = SurfaceTexture(img, float(self.t_w.value()), float(self.t_h.value()), name)
         prj.checkpoint()
-        for i, k in targets:
-            prj.building_textures.setdefault(int(i), {})[k] = tex
+        touched_b = set()
+        for mode, i, k, fks in plan:
+            ii = int(i)
+            touched_b.add(ii)
+            if mode == "surface":
+                prj.building_textures.setdefault(ii, {})[k] = tex
+                fov = prj.building_face_textures.get(ii)
+                if fov:
+                    for fk in fks:
+                        fov.pop(fk, None)
+                    for fk in [fk for fk in list(fov) if prj._face_key_kind(ii, fk) == k]:
+                        fov.pop(fk, None)
+                    if not fov:
+                        prj.building_face_textures.pop(ii, None)
+            else:
+                fov = prj.building_face_textures.setdefault(ii, {})
+                for fk in fks:
+                    fov[fk] = tex
         self.render_model()
-        n = len({i for i, _ in targets})
-        self.statusBar().showMessage(f"{name} on {len(targets)} surface(s) of {n} building(s) that had the same "
+        n = len(touched_b)
+        self.statusBar().showMessage(f"{name} on {face_count} face(s) of {n} building(s) that had the same "
                                      f"material {where} (Ctrl+Z to undo)")
         return True
 

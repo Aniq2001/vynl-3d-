@@ -480,8 +480,13 @@ class TexturePositionTools:
     def _texpos_default_building_surface(self, bid: int) -> str:
         prj = self.project
         overrides = prj.building_textures.get(int(bid), {})
+        f_overrides = getattr(prj, "building_face_textures", {}).get(int(bid), {})
         for k in ("walls", "roof", "floor"):
-            tex = overrides.get(k) or prj.textures.get(k)
+            tex = overrides.get(k)
+            if tex is None and f_overrides and hasattr(prj, "_face_key_kind"):
+                tex = next((t for fk, t in f_overrides.items() if prj._face_key_kind(int(bid), fk) == k), None)
+            if tex is None:
+                tex = prj.textures.get(k)
             if tex is not None and getattr(tex, "image", None) is not None:
                 return k
         return "walls"
@@ -493,10 +498,29 @@ class TexturePositionTools:
             self._texpos_set_status(f"Building #{bid} not found")
             return None
 
-        overrides = prj.building_textures.get(bid, {})
-        orig_had_override = surface in overrides
-        orig_tex = overrides.get(surface)
-        tex = orig_tex or prj.textures.get(surface)
+        face_key = None
+        f_overrides = getattr(prj, "building_face_textures", {}).get(bid, {})
+        if hit is not None:
+            fk = hit.get("face_key")
+            if not fk and hit.get("pos") is not None and hit.get("normal") is not None and hasattr(prj, "face_key_at"):
+                try:
+                    fk = prj.face_key_at(bid, hit["pos"], hit["normal"], roof_part=bool(hit.get("roof", False)))
+                except Exception:
+                    fk = None
+            if fk and fk in f_overrides:
+                face_key = str(fk)
+        elif f_overrides and surface not in prj.building_textures.get(bid, {}) and hasattr(prj, "_face_key_kind"):
+            face_key = next((fk for fk in f_overrides if prj._face_key_kind(bid, fk) == surface), None)
+
+        if face_key is not None:
+            orig_had_override = True
+            orig_tex = f_overrides.get(face_key)
+            tex = orig_tex
+        else:
+            overrides = prj.building_textures.get(bid, {})
+            orig_had_override = surface in overrides
+            orig_tex = overrides.get(surface)
+            tex = orig_tex or prj.textures.get(surface)
         if tex is None or getattr(tex, "image", None) is None:
             self._texpos_set_status(
                 f"Building #{bid} ({surface}) has no texture yet · apply a texture first, then Texture → Position"
@@ -529,6 +553,7 @@ class TexturePositionTools:
                 "target_kind": "building",
                 "bid": bid,
                 "surface": surface,
+                "face_key": face_key,
                 "src_image": src_image,
                 "tex_name": tex_name,
                 "orig_had_override": orig_had_override,
@@ -564,6 +589,7 @@ class TexturePositionTools:
             "target_kind": "building",
             "bid": bid,
             "surface": surface,
+            "face_key": face_key,
             "src_image": src_image,
             "tex_name": tex_name,
             "orig_had_override": orig_had_override,
@@ -818,7 +844,11 @@ class TexturePositionTools:
             )
             rolled = tiled_for_world_uv(warped, s0, t0, w_m, h_m)
             tex = SurfaceTexture(rolled, w_m, h_m, st["tex_name"])
-            prj.building_textures.setdefault(bid, {})[surface] = tex
+            face_key = st.get("face_key")
+            if face_key:
+                prj.building_face_textures.setdefault(bid, {})[face_key] = tex
+            else:
+                prj.building_textures.setdefault(bid, {})[surface] = tex
         else:
             model = prj.model(st["mid"])
             if model is None:
@@ -843,13 +873,23 @@ class TexturePositionTools:
         if st["target_kind"] == "building":
             bid = st["bid"]
             surface = st["surface"]
-            slot = prj.building_textures.get(bid)
-            if st["orig_had_override"]:
-                prj.building_textures.setdefault(bid, {})[surface] = st["orig_tex"]
-            elif slot is not None:
-                slot.pop(surface, None)
-                if not slot:
-                    prj.building_textures.pop(bid, None)
+            face_key = st.get("face_key")
+            if face_key:
+                fslot = prj.building_face_textures.get(bid)
+                if st["orig_had_override"]:
+                    prj.building_face_textures.setdefault(bid, {})[face_key] = st["orig_tex"]
+                elif fslot is not None:
+                    fslot.pop(face_key, None)
+                    if not fslot:
+                        prj.building_face_textures.pop(bid, None)
+            else:
+                slot = prj.building_textures.get(bid)
+                if st["orig_had_override"]:
+                    prj.building_textures.setdefault(bid, {})[surface] = st["orig_tex"]
+                elif slot is not None:
+                    slot.pop(surface, None)
+                    if not slot:
+                        prj.building_textures.pop(bid, None)
         else:
             model = prj.model(st["mid"])
             if model is not None and 0 <= st["part_index"] < len(model.parts):

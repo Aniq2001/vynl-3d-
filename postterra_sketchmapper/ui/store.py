@@ -317,3 +317,98 @@ def set_ui_layout(**changes) -> None:
         elif key in LAYOUT_CHOICES:
             s.setValue(f"layout/{key}", str(value))
     s.sync()
+
+
+ICON_PX_MIN = 12
+ICON_PX_MAX = 36
+ICON_PX_DEFAULT = 16
+TOOLBAR_KINDS = ("rail", "tray")
+
+
+def icon_px() -> int:
+    """Saved custom icon pixel size (12..36), or 0 when using the layout preset (small/normal/large)."""
+    raw = settings().value("ui/icon_px", None)
+    if raw is None or raw == "":
+        return 0
+    try:
+        px = int(raw)
+    except (TypeError, ValueError):
+        return 0
+    if px <= 0:
+        return 0
+    return max(ICON_PX_MIN, min(ICON_PX_MAX, px))
+
+
+def set_icon_px(px: int | None) -> None:
+    """Save a custom icon size in pixels (clamped to 12..36), or clear it when None / <= 0."""
+    s = settings()
+    if px is None:
+        s.remove("ui/icon_px")
+    else:
+        try:
+            val = int(px)
+        except (TypeError, ValueError):
+            val = 0
+        if val <= 0:
+            s.remove("ui/icon_px")
+        else:
+            s.setValue("ui/icon_px", max(ICON_PX_MIN, min(ICON_PX_MAX, val)))
+    s.sync()
+
+
+def _clean_str_list(items) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    if not isinstance(items, (list, tuple)):
+        return out
+    for item in items:
+        s = str(item or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def toolbar_config(which: str) -> dict:
+    """Saved toolbar icon order and hidden keys for *which* ("rail" or "tray")."""
+    import json
+
+    if which not in TOOLBAR_KINDS:
+        return {"order": [], "hidden": []}
+    raw = settings().value(f"ui/toolbar/{which}", "")
+    if not raw:
+        return {"order": [], "hidden": []}
+    try:
+        data = json.loads(str(raw))
+    except (TypeError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        return {"order": [], "hidden": []}
+    return {
+        "order": _clean_str_list(data.get("order", [])),
+        "hidden": _clean_str_list(data.get("hidden", [])),
+    }
+
+
+def set_toolbar_config(which: str, order: list[str], hidden: list[str]) -> None:
+    """Save custom toolbar icon order and hidden keys for *which* ("rail" or "tray")."""
+    import json
+
+    if which not in TOOLBAR_KINDS:
+        return
+    payload = {
+        "order": _clean_str_list(order),
+        "hidden": _clean_str_list(hidden),
+    }
+    s = settings()
+    s.setValue(f"ui/toolbar/{which}", json.dumps(payload))
+    s.sync()
+
+
+def reset_toolbar_config(which: str | None = None) -> None:
+    """Remove saved toolbar customization for *which* ("rail" / "tray"), or both when None."""
+    s = settings()
+    targets = TOOLBAR_KINDS if which is None else ((which,) if which in TOOLBAR_KINDS else ())
+    for key in targets:
+        s.remove(f"ui/toolbar/{key}")
+    s.sync()

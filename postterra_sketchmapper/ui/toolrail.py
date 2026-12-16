@@ -95,6 +95,9 @@ class RailButton(QtWidgets.QToolButton):
             motion.animate(self, b"press", 0.0, ms=140, curve=motion.DECEL)
         super().leaveEvent(e)
 
+    def contextMenuEvent(self, e) -> None:
+        e.ignore()
+
     def paintEvent(self, e) -> None:
         dy = self._press * self.PRESS_PX - self.lift()
         if not dy:
@@ -194,6 +197,8 @@ class ToolRail(QtWidgets.QWidget):
         self._buttons = []
         self._labels = False
         self._icons = ICON_SIZES["normal"]
+        self._last_tint = None
+        self._rendered_icon_px = 0
         self._groups = [[]]  # the tool buttons between the lines
         self._lines = []
         for act in actions:
@@ -365,9 +370,12 @@ class ToolRail(QtWidgets.QWidget):
 
     def contextMenuEvent(self, e) -> None:
         """A right-click offers the Animation choices (on the tool bar they come with its places, from RailBar)."""
-        if isinstance(self.parentWidget(), RailBar):
-            e.ignore()
-            return
+        p = self.parentWidget()
+        while p is not None:
+            if isinstance(p, RailBar):
+                e.ignore()
+                return
+            p = p.parentWidget()
         menu = th.round_menu(motion.effect_menu(self))
         menu.exec(e.globalPos())
         menu.deleteLater()
@@ -409,10 +417,128 @@ class ToolRail(QtWidgets.QWidget):
     def set_icon_size(self, name: str) -> None:
         """Small, normal or large icons (Theme studio › Layout)."""
         icons = ICON_SIZES.get(name, ICON_SIZES["normal"])
-        if icons == self._icons:
-            return
+        changed = icons != self._icons
         self._icons = icons
+        if self._last_tint is not None and max(24, self._icons[0] * 2) > self._rendered_icon_px:
+            self.retint(*self._last_tint)
+        if changed:
+            self._restyle()
+
+    def icon_px(self) -> int:
+        """Current icon size in pixels (icons-only mode)."""
+        return int(self._icons[0])
+
+    def set_icon_px(self, px: int) -> None:
+        """Set a custom icon size in pixels (clamped to 12..36) and restyle live."""
+        px = max(12, min(36, int(px)))
+        icons = (px, min(42, px + 6))
+        changed = icons != self._icons
+        self._icons = icons
+        if self._last_tint is not None and max(24, px * 2) > self._rendered_icon_px:
+            self.retint(*self._last_tint)
+        if changed:
+            self._restyle()
+
+    def _new_line(self) -> QtWidgets.QFrame:
+        line = QtWidgets.QFrame(self)
+        line.setObjectName("RailLine")
+        if self._orientation == Qt.Horizontal:
+            line.setMinimumHeight(0)
+            line.setMaximumHeight(QWIDGETSIZE_MAX)
+            line.setFixedWidth(1)
+        else:
+            line.setMinimumWidth(0)
+            line.setMaximumWidth(QWIDGETSIZE_MAX)
+            line.setFixedHeight(1)
+        return line
+
+    def set_actions(self, actions, bottom=None) -> None:
+        """Replace the buttons and separator lines in-place without recreating this ToolRail."""
+        lay = self.layout()
+        if bottom is None:
+            keep_bottom = [b.defaultAction() for b in self._bottom if b.defaultAction() is not None]
+        else:
+            keep_bottom = [act for act in bottom if act is not None]
+
+        old_pill = getattr(self, "pill", None)
+        if old_pill is not None:
+            try:
+                motion.stop_all(old_pill.widget)
+            except RuntimeError:
+                pass
+            self.removeEventFilter(old_pill)
+            for b in getattr(old_pill, "_buttons", ()):
+                try:
+                    b.removeEventFilter(old_pill)
+                except RuntimeError:
+                    pass
+            try:
+                old_pill.widget.hide()
+                old_pill.widget.setParent(None)
+                old_pill.widget.deleteLater()
+            except RuntimeError:
+                pass
+            old_pill.deleteLater()
+
+        for b in self._buttons:
+            act = b.defaultAction()
+            if act is not None:
+                try:
+                    act.triggered.disconnect(b._picked)
+                except (RuntimeError, TypeError):
+                    pass
+            try:
+                b.removeEventFilter(self)
+                motion.stop_all(b)
+            except RuntimeError:
+                pass
+            lay.removeWidget(b)
+            b.hide()
+            b.setParent(None)
+            b.deleteLater()
+        for line in self._lines:
+            lay.removeWidget(line)
+            line.hide()
+            line.setParent(None)
+            line.deleteLater()
+
+        self._buttons = []
+        self._groups = [[]]
+        self._lines = []
+        self._bottom = []
+
+        # Build groups cleanly, avoiding empty leading, trailing, or duplicate separators.
+        pending_sep = False
+        for act in actions:
+            if act is None:
+                if self._groups[-1]:
+                    pending_sep = True
+                continue
+            if pending_sep:
+                self._lines.append(self._new_line())
+                self._groups.append([])
+                pending_sep = False
+            self._groups[-1].append(self._button(act))
+        tools = list(self._buttons)
+        self._bottom = [self._button(act) for act in keep_bottom]
+
+        for b in self._buttons:
+            b.installEventFilter(self)
+            b.show()
+        for line in self._lines:
+            line.show()
+
+        self.pill = motion.SlidingPill(self, tools, accent=True, lively=True)
+        for b in self._buttons:
+            b.raise_()
+        self.pill.widget.lower()
+        if self._buttons:
+            self.spotlight.stackUnder(self._buttons[0])
+
         self._restyle()
+        if self._last_tint is not None:
+            self.retint(*self._last_tint)
+        self.pill.snap()
 
     def _restyle(self) -> None:
         """Every button in its new size, measured and laid out again; the pill follows on the next turn."""
@@ -430,12 +556,15 @@ class ToolRail(QtWidgets.QWidget):
     def retint(self, color: str, active: str) -> None:
         """Draw each action's icon in the theme colours. Its "tablerIcon" property names the Tabler icon
         (QAction already has a property called "icon", so that name cannot be used)."""
+        self._last_tint = (color, active)
+        render_px = max(24, self._icons[0] * 2)
+        self._rendered_icon_px = render_px
         for b in self._buttons:
             act = b.defaultAction()
             name = act.property("tablerIcon")
             if not name:
                 continue
-            off, on = th._svg_pixmap(name, color, 24), th._svg_pixmap(name, active, 24)
+            off, on = th._svg_pixmap(name, color, render_px), th._svg_pixmap(name, active, render_px)
             if off is None:
                 continue
             ico = QtGui.QIcon()
@@ -461,12 +590,14 @@ class RailBar(QtWidgets.QToolBar):
     left of it on the top or bottom."""
 
     placeWanted = QtCore.Signal(str)
+    customizeWanted = QtCore.Signal()
     PLACES = (("Left", "left"), ("Top", "top"), ("Right", "right"), ("Bottom", "bottom"))
 
     def __init__(self, title: str, rail: ToolRail, parent=None, name: str = "RailHolder", what: str = "tools"):
         super().__init__(title, parent)
         self.setObjectName(name)  # RailHolder: the tool bar; TrayHolder: the panel icons
         self.what = what
+        self._customizable = False
         self.setMovable(True)
         self.setFloatable(True)
         self.setAllowedAreas(Qt.AllToolBarAreas)
@@ -477,6 +608,9 @@ class RailBar(QtWidgets.QToolBar):
         self._grip_hover = False
         self.setAttribute(Qt.WA_Hover, True)
         self.orientationChanged.connect(rail.set_orientation)
+
+    def set_customizable(self, on: bool) -> None:
+        self._customizable = bool(on)
 
     def set_place(self, place: str) -> None:
         """Which edge the bar is on (left, top, right, bottom): the style sheet pads it away from that edge."""
@@ -504,6 +638,11 @@ class RailBar(QtWidgets.QToolBar):
             act.triggered.connect(lambda _=False, k=key: self.placeWanted.emit(k))
         menu.addSeparator()
         menu.addMenu(motion.effect_menu(menu))  # how the bars move: Glide, Bounce, Spotlight or both
+        if self._customizable or self.isSignalConnected(QtCore.QMetaMethod.fromSignal(self.customizeWanted)):
+            menu.addSeparator()
+            cust = menu.addAction("Customize icons & size…")
+            cust.setToolTip(f"Adjust icon size (px) and arrange or show/hide {self.what}")
+            cust.triggered.connect(lambda _=False: self.customizeWanted.emit())
         return menu
 
     def contextMenuEvent(self, e) -> None:

@@ -35,17 +35,18 @@ from .protractor_gizmo import plane_basis, ray_plane_intersect, rotate_in_plane,
 from .sandbox_tools import SANDBOX_HINTS, SANDBOX_INSTRUCTOR, SANDBOX_LABELS, SandboxTools
 
 EYE_HEIGHT = 1.676  # m: SketchUp's 5' 6"
-CLICK_TOOLS = ("followme", "text3d", "protractor", "rrect", "poscam", "sbscratch", "stamp",
+CLICK_TOOLS = ("followme", "text3d", "protractor", "rrect", "axes3d", "poscam", "sbscratch", "stamp",
                "adddetail", "flipedge")
 DRAG_CAMERA_TOOLS = ("walk", "look")
 TOOL_LABELS = {"followme": "Follow Me", "text3d": "3D Text", "protractor": "Protractor", "rrect": "Rotated Rectangle",
-               "poscam": "Position Camera", "walk": "Walk", "look": "Look Around"}
+               "axes3d": "Axes (3D)", "poscam": "Position Camera", "walk": "Walk", "look": "Look Around"}
 TOOL_HINTS = {
     "followme": "Follow Me: click a building (a moulding runs round it) or a roof / the ground (a dome spins there) "
                 "· Tab: next profile · Shift: at the clicked height / roof middle · then type a size",
     "text3d": "3D Text: click a wall, roof or the ground to place the letters · Esc cancels",
     "protractor": "Protractor: click the centre, then a point on the base line (or type an angle), then the angle",
     "rrect": "Rotated Rectangle: click two corners for one side at any angle, then click or type the width",
+    "axes3d": "3D Axes (1/3): click the new origin on the ground or any 3D face/vertex, then Red (X), then Green (Y)",
     "poscam": "Position Camera: click where to stand (eye 1.68 m above the floor) · then type another eye height",
     "walk": "Walk: hold the left button, move up to walk, down to go back, sideways to turn · Ctrl runs · Shift: up / "
             "down and sideways · arrows step · type an eye height",
@@ -71,6 +72,11 @@ INSTRUCTOR_TEXTS = {
     "rrect": ("A rectangle at any angle, made into a building (SketchUp's Rotated Rectangle).",
               ["Click the first corner.", "Click (or type the length of) the first side.",
                "Click or type the width."], ["Esc: cancel"]),
+    "axes3d": ("Place custom 3D RGB drawing axes on any sloped roof, angled wing, or ground point.",
+               ["Click 1: place the new origin (snaps to 3D faces, vertices, or ground).",
+                "Click 2: set the Red (X) direction in 3D.",
+                "Click 3: set the Green (Y) direction — Blue (Z) derives automatically."],
+               ["Right-click > Axes > Align View or Reset Axes", "Esc: cancel"]),
     "poscam": ("Stand somewhere in the model (SketchUp's Position Camera).",
                ["Click a floor, roof or the ground: your eye goes 1.68 m above it.", "Type another eye height."],
                ["Then drag to look around, or use Walk"]),
@@ -361,6 +367,15 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
             a = self.followme_menu.addAction(profile_icon(_lathe_outline(p["pts"])), p["name"],
                                              lambda k=key: self.followme_choose(k))
             a.setToolTip(f"Follow Me round a circle: a {p['name'].lower()} where you click")
+        self.align_view_act = QtGui.QAction("Align View", self, toolTip="Align the camera looking down the active "
+                                            "drawing axes (-Z) with Green (+Y) screen-up")
+        self.align_view_act.triggered.connect(lambda *_: self.align_view())
+        self.reset_axes_act = QtGui.QAction("Reset Axes", self, toolTip="Restore the drawing axes to world X / Y / Z")
+        self.reset_axes_act.triggered.connect(lambda *_: self.reset_axes())
+        self.axes_menu = QtWidgets.QMenu("Axes", self)
+        self.axes_menu.addAction(self.tool_actions["axes3d"])
+        self.axes_menu.addAction(self.align_view_act)
+        self.axes_menu.addAction(self.reset_axes_act)
         menus = {a.menu().title().replace("&", ""): a.menu() for a in self.main_menu.actions() if a.menu()}
         tools = menus.get("Tools")
         if tools is not None:
@@ -369,6 +384,7 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
             tools.insertMenu(first_sep, self.followme_menu)
             self.sandbox_menu = self._sandbox_menu(tools)
             tools.insertMenu(first_sep, self.sandbox_menu)
+            tools.insertMenu(first_sep, self.axes_menu)
             for a in (self.text3d_act, self.tool_actions["protractor"], self.tool_actions["rrect"]):
                 tools.insertAction(first_sep, a)
         view = menus.get("View")
@@ -376,6 +392,7 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
                     and a.menu().title().replace("&", "") == "Camera"), None) if view is not None else None
         if cam is not None:
             cam.addSeparator()
+            cam.addAction(self.align_view_act)
             for mode in ("poscam", "walk", "look"):
                 cam.addAction(self.tool_actions[mode])
 
@@ -409,6 +426,8 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
             return self._protractor_click(x, y)
         if mode == "rrect":
             return self._rrect_click(x, y)
+        if mode == "axes3d":
+            return self._draw_axes_click(x, y)
         if mode == "poscam":
             return self._poscam_click(x, y)
         if mode == "sbscratch":

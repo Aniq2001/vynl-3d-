@@ -38,11 +38,55 @@ RECT_CHIPS = ("rect", "rrect", "drawaxes")
 RECT_CHIP_LABELS = {"rect": "Rectangle", "rrect": "Any angle", "drawaxes": "Turn axes"}
 CHIP_TOP = 12  # the chip row's gap from the top of the view (as the Cut tool's)
 ON_EDGE_M = 0.03  # a first corner this near an outline edge lines the Rectangle up with it
-GUIDE_COLOURS = {"x": "#e53935", "y": "#2e9d3a", "parallel": "#d81b9b", "perpendicular": "#d81b9b"}
+GUIDE_COLOURS = {"x": "#e53935", "y": "#2e9d3a", "z": "#1e88e5", "parallel": "#d81b9b", "perpendicular": "#d81b9b"}
 GUIDE_WORDS = {"x": "on the red axis", "y": "on the green axis", "parallel": "parallel to the edge",
                "perpendicular": "square to the edge"}
-AXES_HINT = ("Turn axes: click the new origin, then a point along the new red axis (corners snap), or type an angle "
-             "· 0 puts them back · Esc cancels")
+AXES_HINT = ("Turn axes: click the new origin, then a point along the new red axis (3D faces/vertices snap), or type "
+             "an angle · 0 puts them back · Esc cancels")
+AXES3D_HINT = ("3D Axes (1/3): click the new origin on the ground or any 3D face/vertex · Esc cancels")
+AXES_PREVIEW_ACTORS = ("axes_preview_red", "axes_preview_green", "axes_preview_blue")
+
+
+def orthonormal_frame(origin, x_dir, y_dir=None, z_dir=None):
+    """Build a right-handed 3D orthonormal frame ``(origin, x_axis, y_axis, z_axis)`` as ``(3,)`` float arrays.
+
+    *x_dir* becomes the unit Red axis; *y_dir* (if provided and not collinear) is Gram-Schmidt orthogonalized in-plane
+    to become the unit Green axis; the Blue axis ``z_axis = x_axis × y_axis`` is derived automatically (right-handed).
+    """
+    o = np.asarray(origin, float).ravel()
+    if o.size == 2:
+        o = np.array([o[0], o[1], 0.0], float)
+    elif o.size >= 3:
+        o = o[:3].astype(float)
+    else:
+        raise ValueError("origin must have 2 or 3 coordinates")
+    x = np.asarray(x_dir, float).ravel()[:3]
+    nx = float(np.linalg.norm(x))
+    if nx < 1e-9:
+        raise ValueError("x_dir must be non-zero")
+    x = x / nx
+    y = None
+    if y_dir is not None:
+        yv = np.asarray(y_dir, float).ravel()[:3]
+        yp = yv - float(np.dot(yv, x)) * x
+        ny = float(np.linalg.norm(yp))
+        if ny > 1e-8:
+            y = yp / ny
+    if y is None and z_dir is not None:
+        zv = np.asarray(z_dir, float).ravel()[:3]
+        yp = np.cross(zv, x)
+        ny = float(np.linalg.norm(yp))
+        if ny > 1e-8:
+            y = yp / ny
+    if y is None:
+        ref = np.array([0.0, 0.0, 1.0]) if abs(x[2]) < 0.99 else np.array([0.0, 1.0, 0.0])
+        y = np.cross(ref, x)
+        y = y / float(np.linalg.norm(y))
+    z = np.cross(x, y)
+    z = z / float(np.linalg.norm(z))
+    y = np.cross(z, x)
+    y = y / float(np.linalg.norm(y))
+    return o, x, y, z
 
 
 class RectChips(Segmented):
@@ -58,7 +102,10 @@ class RectChips(Segmented):
         """As a click on chip *i*."""
         self._buttons[i].click()
 
-    def set_axes_angle(self, angle: float) -> None:
+    def set_axes_angle(self, angle: float, tilted: bool = False) -> None:
+        if tilted:
+            self._buttons[2].setText("Axes 3D")
+            return
         a = rd.norm_angle(angle)
         self._buttons[2].setText("Turn axes" if abs(a) < 0.05 else f"Axes {a:.1f}°")
 
@@ -79,6 +126,7 @@ class RectAxes:
         from .. import gui as _gui
 
         _gui.STEP_HINTS.setdefault("drawaxes", AXES_HINT)
+        _gui.STEP_HINTS.setdefault("axes3d", AXES3D_HINT)
         self._rect_edge = None  # the outline edge the Rectangle under way lines up with: (4,) array or None
         self._rect_angle = None  # its frame's angle (degrees), None: the drawing axes
         self._rr_infer = None  # (kind, edge) of the Any angle's first side: "x", "y", "parallel", "perpendicular"
@@ -92,32 +140,144 @@ class RectAxes:
             glass.attach(self.rect_chips, 12, blur_radius=10)
 
     # ------------------------------------------------------------------ the drawing axes
+    def draw_axes_3d(self) -> tuple:
+        """Full 3D right-handed orthonormal drawing axes: ``(origin, x_axis, y_axis, z_axis)`` as ``(3,)`` arrays."""
+        ax = getattr(self.project, "axes", None)
+        if not isinstance(ax, dict):
+            return (np.zeros(3, float), np.array([1.0, 0.0, 0.0]),
+                    np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0]))
+        raw_o = np.asarray(ax.get("origin", (0.0, 0.0, 0.0)), float).ravel()
+        o = np.array([raw_o[0], raw_o[1], raw_o[2] if raw_o.size >= 3 else 0.0], float)
+        if "x_axis" in ax:
+            try:
+                return orthonormal_frame(o, ax["x_axis"], ax.get("y_axis"), ax.get("z_axis"))
+            except ValueError:
+                pass
+        rad = math.radians(float(ax.get("angle", 0.0)))
+        c, s = math.cos(rad), math.sin(rad)
+        return o, np.array([c, s, 0.0]), np.array([-s, c, 0.0]), np.array([0.0, 0.0, 1.0])
+
     def draw_axes(self) -> tuple:
         """(angle in degrees counter-clockwise from the plan's X, origin (2,)) of the drawing axes."""
         ax = getattr(self.project, "axes", None) or {}
-        return float(ax.get("angle", 0.0)), np.asarray(ax.get("origin", (0.0, 0.0)), float)[:2]
+        if "angle" in ax:
+            angle = float(ax["angle"])
+        elif "x_axis" in ax:
+            xv = np.asarray(ax["x_axis"], float)
+            angle = rd.norm_angle(math.degrees(math.atan2(xv[1], xv[0]))) if np.hypot(xv[0], xv[1]) > 1e-9 else 0.0
+        else:
+            angle = 0.0
+        return angle, np.asarray(ax.get("origin", (0.0, 0.0)), float)[:2]
+
+    def axes_tilted(self) -> bool:
+        """True when the 3D drawing axes plane is tilted away from horizontal (Blue Z != +world Z)."""
+        _o, _x, _y, z = self.draw_axes_3d()
+        return abs(float(z[2]) - 1.0) > 1e-5
 
     def axes_turned(self) -> bool:
-        angle, origin = self.draw_axes()
-        return abs(angle) > 1e-9 or bool(np.any(np.abs(origin) > 1e-9))
+        o, x, y, z = self.draw_axes_3d()
+        return not (np.allclose(o, (0.0, 0.0, 0.0), atol=1e-9)
+                    and np.allclose(x, (1.0, 0.0, 0.0), atol=1e-9)
+                    and np.allclose(y, (0.0, 1.0, 0.0), atol=1e-9)
+                    and np.allclose(z, (0.0, 0.0, 1.0), atol=1e-9))
 
-    def set_draw_axes(self, angle: float, origin=None) -> None:
-        """Turn the drawing axes to *angle* (degrees from the plan's X) about *origin* (kept when None). An angle of
-        0 with the origin at 0,0 is the plain axes again. Not an Undo step (as the design's place on the map)."""
-        _a, o = self.draw_axes()
-        o = o if origin is None else np.asarray(origin, float)[:2]
-        a = rd.norm_angle(angle)
+    def set_draw_axes_3d(self, origin, x_axis, y_axis=None, z_axis=None) -> None:
+        """Set the full 3D right-handed orthonormal drawing axes ``(origin, x_axis, y_axis, z_axis)``."""
+        o, x, y, z = orthonormal_frame(origin, x_axis, y_axis, z_axis)
+        a = rd.norm_angle(math.degrees(math.atan2(float(x[1]), float(x[0])))) if math.hypot(x[0], x[1]) > 1e-9 else 0.0
         if abs(a) < 1e-9:
             a = 0.0
-        plain = a == 0.0 and not np.any(np.abs(o) > 1e-9)
-        self.project.axes = None if plain else {"angle": a, "origin": [float(o[0]), float(o[1])]}
+        plain = (np.allclose(o, (0.0, 0.0, 0.0), atol=1e-9)
+                 and np.allclose(x, (1.0, 0.0, 0.0), atol=1e-9)
+                 and np.allclose(y, (0.0, 1.0, 0.0), atol=1e-9)
+                 and np.allclose(z, (0.0, 0.0, 1.0), atol=1e-9))
+        self.project.axes = None if plain else {
+            "angle": float(a),
+            "origin": [float(o[0]), float(o[1]), float(o[2])],
+            "x_axis": [float(x[0]), float(x[1]), float(x[2])],
+            "y_axis": [float(y[0]), float(y[1]), float(y[2])],
+            "z_axis": [float(z[0]), float(z[1]), float(z[2])],
+        }
         if hasattr(self.project, "_rev"):
             self.project._rev += 1  # the design has changed: it asks to be saved
         self._ground_key = None
         self.render_ground()
-        self.rect_chips.set_axes_angle(a)
+        if hasattr(self, "rect_chips"):
+            self.rect_chips.set_axes_angle(a, tilted=self.axes_tilted())
         if hasattr(self, "_axis_held"):
             self._axis_held = None
+
+    def set_draw_axes(self, angle, origin=None) -> None:
+        """Turn the drawing axes to *angle* (degrees from the plan's X) about *origin* (kept when None).
+        Also accepts ``set_draw_axes(origin, angle)`` when *angle* is a 2D/3D sequence and *origin* is a number."""
+        if isinstance(angle, (tuple, list, np.ndarray)):
+            origin, angle = angle, (0.0 if origin is None else float(origin))
+        o_cur = self.draw_axes_3d()[0]
+        if origin is None:
+            o = o_cur
+        else:
+            raw_o = np.asarray(origin, float).ravel()
+            o = np.array([raw_o[0], raw_o[1], raw_o[2] if raw_o.size >= 3 else 0.0], float)
+        a = rd.norm_angle(float(angle))
+        if abs(a) < 1e-9:
+            a = 0.0
+        rad = math.radians(a)
+        c, s = math.cos(rad), math.sin(rad)
+        self.set_draw_axes_3d(o, (c, s, 0.0), (-s, c, 0.0), (0.0, 0.0, 1.0))
+
+    def reset_axes(self) -> None:
+        """Restore the drawing axes to world X / Y / Z at the world origin."""
+        if getattr(self, "_su_state", None) and self._su_state.get("mode") in ("drawaxes", "axes3d"):
+            self._su_state = None
+            self._clear_axes_3d_preview()
+        self.set_draw_axes_3d((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+        msg = "Drawing axes reset to world X / Y / Z"
+        if hasattr(self, "cmd_bar"):
+            self.cmd_bar.log(msg)
+        self.statusBar().showMessage(msg)
+
+    def align_view(self, animate: bool = False) -> None:
+        """Align the 3D camera orthogonally looking along ``-z_axis`` with ``+y_axis`` screen-up, centered on the
+        current selection (or the active axes origin / model bounds)."""
+        o, _x_ax, y_ax, z_ax = self.draw_axes_3d()
+        view = self.main_view
+        if view.kind != "3D":
+            view.kind = "3D"
+            self._build_view_bar()
+            self.render_plan()
+        bids, mids = self._selection() if hasattr(self, "_selection") else ([], [])
+        if bids or mids:
+            lo, hi = self._selection_bounds(bids, mids)
+            c = (lo + hi) / 2.0
+            size = max(float(np.max(hi - lo)), 4.0)
+        else:
+            b = np.asarray(self._content_bounds(), float)
+            bc = (b[::2] + b[1::2]) / 2.0
+            size = max(float(np.max(b[1::2] - b[::2])), 10.0)
+            c = o.copy() if self.axes_turned() else bc
+        dist = max(size * 2.5, 10.0)
+
+        def _apply():
+            cam = self._main_camera()
+            cam.SetFocalPoint(float(c[0]), float(c[1]), float(c[2]))
+            pos = c + z_ax * dist
+            cam.SetPosition(float(pos[0]), float(pos[1]), float(pos[2]))
+            cam.SetViewUp(float(y_ax[0]), float(y_ax[1]), float(y_ax[2]))
+            cam.SetParallelProjection(bool(getattr(self, "parallel_3d", False)))
+            if cam.GetParallelProjection():
+                cam.SetParallelScale(max(size * 0.65, 1.0))
+            view.renderer.ResetCameraClippingRange()
+            view.fitted = True
+
+        if animate and hasattr(self, "_animate_main_camera"):
+            self._animate_main_camera(_apply, animate=True)
+        else:
+            _apply()
+            self.plotter.render()
+        msg = "View aligned to drawing axes"
+        if hasattr(self, "cmd_bar"):
+            self.cmd_bar.log(msg)
+        self.statusBar().showMessage(msg)
 
     def _turned_grid(self):
         """gui._snap_xy: (angle, origin) of the snap grid when it is not the plain one, else None. A Rectangle that
@@ -130,16 +290,20 @@ class RectAxes:
         return None
 
     def _render_draw_axes(self, z: float) -> None:
-        """gui.render_ground: short red and green lines out of the origin while the axes are turned."""
-        for name in ("draw_axes_red", "draw_axes_green"):
+        """gui.render_ground: RGB 3D axes lines out of the drawing axes origin while axes are turned/placed."""
+        for name in ("draw_axes_red", "draw_axes_green", "draw_axes_blue"):
             self.plotter.remove_actor(name, render=False)
         if not self.axes_turned():
             return
-        angle, o = self.draw_axes()
-        red, green = rd.axis_dirs(angle)
+        o, red, green, blue = self.draw_axes_3d()
+        if not self.axes_tilted() and abs(float(o[2])) < 1e-6:
+            base = np.array([o[0], o[1], z + 0.03], float)
+        else:
+            base = o + blue * 0.02
         for name, d, colour in (("draw_axes_red", red, GUIDE_COLOURS["x"]),
-                                ("draw_axes_green", green, GUIDE_COLOURS["y"])):
-            line = np.array([[*o, z + 0.03], [*(o + d * 10.0), z + 0.03]])
+                                ("draw_axes_green", green, GUIDE_COLOURS["y"]),
+                                ("draw_axes_blue", blue, GUIDE_COLOURS["z"])):
+            line = np.array([base, base + d * 10.0])
             self.plotter.add_mesh(_lines([line]), color=colour, line_width=3, pickable=False, name=name,
                                   reset_camera=False, lighting=False, render=False)
 
@@ -366,27 +530,133 @@ class RectAxes:
         if len(near):
             self._rr_last_edge = near[0].copy()
 
-    # ------------------------------------------------------------------ Turn axes (AXES)
+    # ------------------------------------------------------------------ Turn axes / 3D Axes Tool (AXES)
+    def _axes_3d_point(self, x, y, base=None):
+        """Pick a 3D point for the Axes tool: snaps to 3D building/roof vertices & faces first, else ground.
+        Returns ``(point_3d, is_3d_surface, surface_normal_or_None)``."""
+        hit = self._model_hit(x, y) if (hasattr(self, "_model_hit") and not self._in_plan(x, y)) else None
+        if hit is not None and not (hasattr(self, "_is_ground_model_hit") and self._is_ground_model_hit(hit)):
+            pt = np.asarray(hit["point"], float)[:3]
+            normal = np.asarray(hit["normal"], float)[:3] if hit.get("normal") is not None else None
+            if normal is not None and np.linalg.norm(normal) > 1e-9:
+                normal = normal / float(np.linalg.norm(normal))
+            else:
+                normal = None
+            tol = max(0.35, float(self._pick_tolerance((x, y))) * 1.5) if hasattr(self, "_pick_tolerance") else 0.5
+            bid = hit.get("bid")
+            if bid is not None:
+                b = self.project.building(bid)
+                if b is not None:
+                    verts = []
+                    s = self.project._solid_of(b) if hasattr(self.project, "_solid_of") else b.solid
+                    if s is not None and len(s.V):
+                        verts.append(np.asarray(s.V, float))
+                    if b.roof is not None and b.roof.solid is not None and len(b.roof.solid.V):
+                        verts.append(np.asarray(b.roof.solid.V, float))
+                    if verts:
+                        V = np.vstack(verts)
+                        dists = np.linalg.norm(V - pt, axis=1)
+                        k = int(np.argmin(dists))
+                        if dists[k] <= tol:
+                            pt = V[k].copy()
+            return pt, True, normal
+        p = self._plan_point(x, y, base) if hasattr(self, "_plan_point") else self._ground_point(x, y)
+        if p is None:
+            return None, False, None
+        return np.asarray(p, float)[:3], False, None
+
+    def _clear_axes_3d_preview(self) -> None:
+        for name in AXES_PREVIEW_ACTORS:
+            if hasattr(self, "plotter") and name in self.plotter.actors:
+                self.plotter.remove_actor(name, render=False)
+
+    def _show_axes_3d_preview(self, origin, x_ax, y_ax, z_ax, reach: float, label: str = "") -> None:
+        o = np.asarray(origin, float)[:3]
+        x_ax = np.asarray(x_ax, float)[:3]
+        y_ax = np.asarray(y_ax, float)[:3]
+        z_ax = np.asarray(z_ax, float)[:3]
+        L = max(float(reach), 3.0)
+        for name, d, colour, scale in (
+            ("axes_preview_red", x_ax, GUIDE_COLOURS["x"], L),
+            ("axes_preview_green", y_ax, GUIDE_COLOURS["y"], L * 0.8),
+            ("axes_preview_blue", z_ax, GUIDE_COLOURS["z"], L * 0.6),
+        ):
+            self.plotter.add_mesh(_lines([np.array([o, o + d * scale])]), color=colour, line_width=3,
+                                  pickable=False, name=name, reset_camera=False, lighting=False, render=False)
+        if label:
+            self._show_preview([], [o + x_ax * L], [label])
+        else:
+            self.plotter.render()
+
     def _draw_axes_click(self, x, y) -> bool:
+        mode = self.click_mode if self.click_mode in ("drawaxes", "axes3d") else "drawaxes"
         st = self._su_state
-        if st is None or st.get("mode") != "drawaxes":
-            p = self._plan_point(x, y)
+        if st is None or st.get("mode") != mode:
+            p, is_3d, normal = self._axes_3d_point(x, y)
             if p is None:
                 return False
-            self._su_state = {"mode": "drawaxes", "pts": [p]}
-            self._hint("Turn axes: click a point along the new red axis, or type its angle · Esc cancels")
+            self._su_state = {"mode": mode, "pts": [p], "is_3d": is_3d, "normal": normal}
+            if mode == "axes3d" or is_3d:
+                self._hint("3D Axes (2/3): click a point along the Red (X) axis (3D faces/vertices snap) · Esc cancels")
+            else:
+                self._hint("Turn axes: click a point along the new red axis, or type its angle · Esc cancels")
             return True
-        o = st["pts"][0]
-        q = self._plan_point(x, y, o)
-        if q is None:
+        pts = st["pts"]
+        o = pts[0]
+        if len(pts) == 1:
+            q, is_3d_q, normal_q = self._axes_3d_point(x, y, o)
+            if q is None:
+                return False
+            dx = q - o
+            if float(np.linalg.norm(dx)) < 1e-6:
+                return False
+            # Preserve legacy 2-click flat-ground Turn axes workflow in drawaxes mode
+            if mode == "drawaxes" and not st.get("is_3d") and not is_3d_q and abs(float(dx[2])) <= 1e-4:
+                angle = rd.axes_from_points(o, q)
+                if angle is None:
+                    return False
+                return self._axes_done(angle, o[:2])
+            x_axis = dx / float(np.linalg.norm(dx))
+            st["pts"] = [o, q]
+            st["x_axis"] = x_axis
+            if st.get("normal") is None and normal_q is not None:
+                st["normal"] = normal_q
+            self._hint("3D Axes (3/3): click a point for the Green (Y) axis (Blue Z derives automatically) · Esc cancels")
+            return True
+        # Click 3: Green (Y) direction -> orthogonalize in-plane & derive Blue (Z) = X × Y
+        r, _is_3d_r, _normal_r = self._axes_3d_point(x, y, o)
+        if r is None:
             return False
-        angle = rd.axes_from_points(o, q)
-        if angle is None:
+        x_axis = st["x_axis"]
+        dy = r - o
+        yp = dy - float(np.dot(dy, x_axis)) * x_axis
+        if float(np.linalg.norm(yp)) < 1e-6:
             return False
-        return self._axes_done(angle, o[:2])
+        o3, x3, y3, z3 = orthonormal_frame(o, x_axis, dy)
+        return self._axes_done_3d(o3, x3, y3, z3, next_mode="select" if mode == "axes3d" else "rect")
+
+    def _axes_done_3d(self, origin, x_axis, y_axis, z_axis, next_mode="select") -> bool:
+        self._su_state = None
+        self._clear_axes_3d_preview()
+        self._cancel_drawing()
+        self.set_draw_axes_3d(origin, x_axis, y_axis, z_axis)
+        a = self.draw_axes()[0]
+        if not self.axes_turned():
+            msg = "The drawing axes are back to normal"
+        elif self.axes_tilted():
+            tilt = math.degrees(math.acos(min(max(float(z_axis[2]), -1.0), 1.0)))
+            msg = f"3D drawing axes placed (tilted {tilt:.1f}°) · right-click > Axes > Align View or Reset Axes"
+        else:
+            msg = f"Drawing axes turned {a:.1f}° · the Rectangle and the grid follow them · AXES 0 puts them back"
+        self.cmd_bar.log(msg)
+        self.statusBar().showMessage(msg)
+        self.set_mode(next_mode)
+        self._hint(msg)
+        return True
 
     def _axes_done(self, angle, origin=None) -> bool:
         self._su_state = None
+        self._clear_axes_3d_preview()
         self._cancel_drawing()
         self.set_draw_axes(angle, origin)
         a = self.draw_axes()[0]
@@ -399,45 +669,100 @@ class RectAxes:
         return True
 
     def _draw_axes_preview(self, x, y):
+        mode = self.click_mode
+        if mode not in ("drawaxes", "axes3d"):
+            return
         st = self._su_state
-        if st is None or st.get("mode") != "drawaxes":
+        if st is None or st.get("mode") != mode:
+            if mode == "axes3d":
+                p, _is_3d, normal = self._axes_3d_point(x, y)
+                if p is not None:
+                    if normal is not None:
+                        ref = np.array([1.0, 0.0, 0.0]) if abs(normal[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+                        x_tmp = np.cross(ref, normal)
+                        o3, x3, y3, z3 = orthonormal_frame(p, x_tmp, z_dir=normal)
+                    else:
+                        o3, x3, y3, z3 = p, np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0])
+                    self._show_axes_3d_preview(o3, x3, y3, z3, 4.0, "origin")
             return
-        o = st["pts"][0]
-        q = self._plan_point(x, y, o)
-        if q is None:
+        pts = st["pts"]
+        o = pts[0]
+        if len(pts) == 1:
+            q, is_3d_q, normal_q = self._axes_3d_point(x, y, o)
+            if q is None:
+                return
+            dx = q - o
+            dist = float(np.linalg.norm(dx))
+            if dist < 1e-6:
+                return
+            normal = st.get("normal") if st.get("normal") is not None else normal_q
+            if mode == "drawaxes" and not st.get("is_3d") and not is_3d_q and abs(float(dx[2])) <= 1e-4:
+                angle = rd.axes_from_points(o, q)
+                if angle is None:
+                    return
+                rad = math.radians(angle)
+                c, s = math.cos(rad), math.sin(rad)
+                o3 = np.array([o[0], o[1], o[2] + 0.05], float)
+                self._show_axes_3d_preview(o3, (c, s, 0.0), (-s, c, 0.0), (0.0, 0.0, 1.0),
+                                           max(3.0, dist), f"red axis {angle:.1f}°")
+            else:
+                o3, x3, y3, z3 = orthonormal_frame(o, dx, z_dir=normal)
+                self._show_axes_3d_preview(o3, x3, y3, z3, max(3.0, dist), f"Red X ({dist:.2f} m)")
             return
-        angle = rd.axes_from_points(o, q)
-        if angle is None:
+        r, _is_3d_r, _normal_r = self._axes_3d_point(x, y, o)
+        if r is None:
             return
-        z = o[2] + 0.05
-        red, green = rd.axis_dirs(angle)
-        reach = max(3.0, float(np.hypot(*(q[:2] - o[:2]))))
-        self._show_preview([np.array([[*o[:2], z], [*(o[:2] + red * reach), z]]),
-                            np.array([[*o[:2], z], [*(o[:2] + green * reach * 0.6), z]])],
-                           [[*(o[:2] + red * reach), z]], [f"red axis {angle:.1f}°"])
+        x_axis = st["x_axis"]
+        dy = r - o
+        yp = dy - float(np.dot(dy, x_axis)) * x_axis
+        if float(np.linalg.norm(yp)) < 1e-6:
+            return
+        o3, x3, y3, z3 = orthonormal_frame(o, x_axis, dy)
+        tilt = math.degrees(math.acos(min(max(float(z3[2]), -1.0), 1.0)))
+        self._show_axes_3d_preview(o3, x3, y3, z3, max(3.0, float(np.linalg.norm(dy))),
+                                   f"Green Y · Blue Z tilt {tilt:.1f}°")
 
     def _draw_axes_typed(self, text) -> bool:
         t = text.strip().lower().rstrip("°")
         if t in ("reset", "r", "world", "w"):
             return self._axes_done(0.0, (0.0, 0.0))
+        if t in ("align", "alignview", "view"):
+            self.align_view()
+            return True
+        if t in ("3d", "axes3d"):
+            self.set_mode("axes3d")
+            return True
         try:
             angle = cad.parse_angle(t)
         except Exception:
             return False
         st = self._su_state
-        origin = st["pts"][0][:2] if st is not None and st.get("mode") == "drawaxes" else None
+        origin = st["pts"][0][:2] if st is not None and st.get("mode") in ("drawaxes", "axes3d") else None
         if abs(rd.norm_angle(angle)) < 1e-9 and origin is None:
             origin = (0.0, 0.0)  # 0 alone: the plain axes again
         return self._axes_done(angle, origin)
 
     def _cmd_axes(self, rest=None):
-        """AXES: turn the drawing axes by clicks; AXES 30 turns them 30°, AXES 0 puts them back."""
+        """AXES: turn the drawing axes by clicks; AXES 30 turns them 30°, AXES 0/RESET puts them back, AXES 3D starts 3D Axes."""
         if rest:
             if not self._draw_axes_typed(rest):
-                self.cmd_bar.log("Type an angle in degrees, like AXES 30, or AXES 0 to put them back")
+                self.cmd_bar.log("Type an angle in degrees (AXES 30), AXES 3D, AXES ALIGN, or AXES RESET / 0")
             return
         self.set_mode("drawaxes")
         self.cmd_bar.log("Turn axes: click the origin, then a point along the new red axis, or type an angle")
+
+    def _cmd_axes3d(self, rest=None):
+        """AXES3D: 3-click 3D RGB Axes placement tool (origin, Red X, Green Y -> Blue Z)."""
+        self.set_mode("axes3d")
+        self.cmd_bar.log("3D Axes: click origin, then Red (X), then Green (Y)")
+
+    def _cmd_resetaxes(self, rest=None):
+        """RESETAXES: restore world X/Y/Z axes at the origin."""
+        self.reset_axes()
+
+    def _cmd_alignview(self, rest=None):
+        """ALIGNVIEW: align camera looking along -Z of current drawing axes with +Y screen-up."""
+        self.align_view()
 
     # ------------------------------------------------------------------ chips and hooks
     def choose_rect_kind(self, kind: str) -> None:
@@ -459,7 +784,7 @@ class RectAxes:
         if mode in RECT_CHIPS:
             if chips.index() != RECT_CHIPS.index(mode):
                 chips.set_index(RECT_CHIPS.index(mode))
-            chips.set_axes_angle(self.draw_axes()[0])
+            chips.set_axes_angle(self.draw_axes()[0], tilted=self.axes_tilted())
             self._place_rect_chips()
             chips.show()
             chips.raise_()
@@ -479,18 +804,21 @@ class RectAxes:
         """ui/sketchup_tools._su_tools_mode_changed: a new tool drops the lined-up edge and the guides."""
         self._rect_edge = self._rect_angle = self._rr_infer = None
         self._clear_rect_guide()
+        self._clear_axes_3d_preview()
         if mode == "drawaxes":
             self._hint(AXES_HINT)
             act = getattr(self, "tool_actions", {}).get("rect")
             if act is not None:
                 act.setChecked(True)  # the Rectangle stays lit on the rail
+        elif mode == "axes3d":
+            self._hint(AXES3D_HINT)
         self._sync_rect_chips()
 
     def _rect_axes_move(self, x, y) -> bool:
-        """ui/sketchup_tools._su_tools_move: Turn axes follows the mouse (True: nothing else to do); the Rectangle
-        lights the edge it lines up with."""
+        """ui/sketchup_tools._su_tools_move: Turn axes / 3D Axes follows the mouse (True: nothing else to do); the
+        Rectangle lights the edge it lines up with."""
         mode = self.click_mode
-        if mode == "drawaxes":
+        if mode in ("drawaxes", "axes3d"):
             self._draw_axes_preview(x, y)
             return True
         if mode in ("rect", "rrect") and not self._in_plan(x, y):
@@ -506,7 +834,7 @@ class RectAxes:
 
     def _rect_axes_typed(self, text) -> bool:
         """ui/sketchup_tools._su_typed: an angle (or reset) typed while turning the axes."""
-        return self.click_mode == "drawaxes" and self._draw_axes_typed(text)
+        return self.click_mode in ("drawaxes", "axes3d") and self._draw_axes_typed(text)
 
 
 def _lines(lines):

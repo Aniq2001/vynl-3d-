@@ -1015,6 +1015,12 @@ class SketchUpExtras:
         if bids or mids:
             menu.addAction(self.select_none_act)
         menu.addAction(self.zoom_extents_act)
+        if hasattr(self, "align_view") and hasattr(self, "reset_axes"):
+            axes_menu = menu.addMenu("Axes")
+            axes_menu.addAction("Place 3D Axes", lambda: self.set_mode("axes3d"))
+            axes_menu.addAction("Align View", self.align_view)
+            reset_act = axes_menu.addAction("Reset Axes", self.reset_axes)
+            reset_act.setEnabled(bool(self.axes_turned()))
         menu.addMenu(self._standard_views_menu(menu))
         menu.addAction(self.parallel_act)
         menu.addAction(self.perspective_act)

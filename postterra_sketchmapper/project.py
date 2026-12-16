@@ -4203,8 +4203,7 @@ class Project(GroupOps):
             "earth_dz": self.earth_dz,
             **({"map_size": float(self.map_size)} if self.map_size > 0 else {}),
             **({"map_terrain": True} if self.map_terrain else {}),
-            **({"axes": {"angle": float(self.axes["angle"]), "origin": [float(c) for c in self.axes["origin"]]}}
-               if self.axes else {}),
+            **({"axes": _axes_to_doc(self.axes)} if self.axes and _axes_to_doc(self.axes) is not None else {}),
             "outline_params": asdict(self.outline_params),
             "buildings": [_building_row(b) for b in self.buildings],
             "built_3d": self.building_mesh is not None,
@@ -4504,17 +4503,94 @@ def _clean_tag_folders(raw) -> list[str]:
     return out
 
 
+def _axes_frame_3d(origin, x_axis, y_axis=None, z_axis=None):
+    """Build a right-handed 3D orthonormal axes dict or None if identity/invalid."""
+    o = np.asarray(origin, float).ravel()
+    if o.size == 2:
+        o = np.array([o[0], o[1], 0.0], float)
+    elif o.size >= 3:
+        o = o[:3].astype(float)
+    else:
+        return None
+    if not np.all(np.isfinite(o)):
+        return None
+    x = np.asarray(x_axis, float).ravel()
+    if x.size < 3 or not np.all(np.isfinite(x[:3])):
+        return None
+    x = x[:3].astype(float)
+    nx = float(np.linalg.norm(x))
+    if nx < 1e-9:
+        return None
+    x = x / nx
+    y = None
+    if y_axis is not None:
+        yv = np.asarray(y_axis, float).ravel()
+        if yv.size >= 3 and np.all(np.isfinite(yv[:3])):
+            yp = yv[:3] - float(np.dot(yv[:3], x)) * x
+            ny = float(np.linalg.norm(yp))
+            if ny > 1e-9:
+                y = yp / ny
+    if y is None and z_axis is not None:
+        zv = np.asarray(z_axis, float).ravel()
+        if zv.size >= 3 and np.all(np.isfinite(zv[:3])):
+            yp = np.cross(zv[:3], x)
+            ny = float(np.linalg.norm(yp))
+            if ny > 1e-9:
+                y = yp / ny
+    if y is None:
+        ref = np.array([0.0, 0.0, 1.0]) if abs(x[2]) < 0.99 else np.array([0.0, 1.0, 0.0])
+        y = np.cross(ref, x)
+        y = y / float(np.linalg.norm(y))
+    z = np.cross(x, y)
+    nz = float(np.linalg.norm(z))
+    if nz < 1e-9:
+        return None
+    z = z / nz
+    y = np.cross(z, x)
+    y = y / float(np.linalg.norm(y))
+    if (np.allclose(o, (0.0, 0.0, 0.0), atol=1e-9)
+            and np.allclose(x, (1.0, 0.0, 0.0), atol=1e-9)
+            and np.allclose(y, (0.0, 1.0, 0.0), atol=1e-9)
+            and np.allclose(z, (0.0, 0.0, 1.0), atol=1e-9)):
+        return None
+    ang = math.degrees(math.atan2(float(x[1]), float(x[0]))) if math.hypot(x[0], x[1]) > 1e-9 else 0.0
+    ang = (ang + 180.0) % 360.0 - 180.0
+    if abs(ang) < 1e-9:
+        ang = 0.0
+    return {
+        "angle": float(ang),
+        "origin": [float(o[0]), float(o[1]), float(o[2])],
+        "x_axis": [float(x[0]), float(x[1]), float(x[2])],
+        "y_axis": [float(y[0]), float(y[1]), float(y[2])],
+        "z_axis": [float(z[0]), float(z[1]), float(z[2])],
+    }
+
+
+def _axes_to_doc(value):
+    """Serialize Project.axes (2D legacy or full 3D orthonormal frame) to a JSON-friendly dict."""
+    return _axes_from(value)
+
+
 def _axes_from(value):
-    """Turned drawing axes read from a project file: {"angle", "origin"} or None (anything odd is left out)."""
+    """Turned drawing axes read from a project file: full 3D orthonormal frame dict or None.
+    Backward-compatible with legacy 2D {"angle", "origin": [x, y]} files."""
     if not isinstance(value, dict):
         return None
+    raw_origin = value.get("origin", (0.0, 0.0, 0.0))
+    if "x_axis" in value:
+        try:
+            return _axes_frame_3d(raw_origin, value["x_axis"], value.get("y_axis"), value.get("z_axis"))
+        except (TypeError, ValueError):
+            return None
     try:
         angle = float(value.get("angle", 0.0))
-        origin = [float(c) for c in value.get("origin", (0.0, 0.0))][:2]
+        origin = [float(c) for c in raw_origin]
     except (TypeError, ValueError):
         return None
-    if len(origin) != 2 or not all(math.isfinite(c) for c in (angle, *origin)):
+    if len(origin) not in (2, 3) or not all(math.isfinite(c) for c in (angle, *origin)):
         return None
-    if abs(angle) < 1e-9 and not any(abs(c) > 1e-9 for c in origin):
-        return None
-    return {"angle": (angle + 180.0) % 360.0 - 180.0, "origin": origin}
+    if len(origin) == 2:
+        origin.append(0.0)
+    rad = math.radians(angle)
+    c, s = math.cos(rad), math.sin(rad)
+    return _axes_frame_3d(origin, (c, s, 0.0), (-s, c, 0.0), (0.0, 0.0, 1.0))

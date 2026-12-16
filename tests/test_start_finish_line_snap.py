@@ -406,3 +406,83 @@ def test_on_face_line_tool_snaps_preview_and_closes_loop_near_start(win):
         if np.allclose(win.project.view_solid(b.id).normal(f), south)
     )
     assert after_south == before_south + 1
+
+
+# ---------------------------------------------------------------------------
+# 8. Stuck osnap_label-labels and axis_label-labels cleanup when inference_on=False
+# ---------------------------------------------------------------------------
+def test_inference_off_osnap_and_axis_labels_clear_on_finish_cancel_mode_and_leave(win, tmp_path):
+    photo = _place_geotiff(win, tmp_path, width_m=80.0)
+    z0 = float(photo.bounds()[1][2])
+    _aim_camera(win, position=(0.0, 0.0, z0 + 90.0), focal=(0.0, 0.0, z0), up=(0.0, 1.0, 0.0))
+
+    win.inference_on = False
+    win.osnap_on = True
+    win.ortho_on = False
+
+    def _start_3_corners():
+        win.set_mode("poly")
+        for c in ((0.0, 0.0, z0), (14.0, 0.0, z0), (14.0, 10.0, z0)):
+            assert win._poly_click(*_to_disp(win, c)) is True
+
+    sx0, sy0 = _to_disp(win, (0.0, 0.0, z0))
+    close_x, close_y = sx0 + 6.0, sy0 + 4.0
+
+    # 8a. osnap_marker + osnap_label-labels ("Start Point · Close") cleared on mouse leave, Esc, select, and finish
+    _start_3_corners()
+    win._on_mouse_move(_Mouse(close_x, close_y), "MouseMoveEvent")
+    assert "osnap_marker" in win.plotter.actors
+    assert "osnap_label-labels" in win.plotter.actors
+
+    win._on_mouse_leave(None, "LeaveEvent")
+    assert "osnap_marker" not in win.plotter.actors
+    assert "osnap_label-labels" not in win.plotter.actors
+
+    win._on_mouse_move(_Mouse(close_x, close_y), "MouseMoveEvent")
+    assert "osnap_label-labels" in win.plotter.actors
+    win._cancel_drawing()
+    assert "osnap_marker" not in win.plotter.actors
+    assert "osnap_label-labels" not in win.plotter.actors
+
+    _start_3_corners()
+    win._on_mouse_move(_Mouse(close_x, close_y), "MouseMoveEvent")
+    assert "osnap_label-labels" in win.plotter.actors
+    win.set_mode("select")
+    assert "osnap_marker" not in win.plotter.actors
+    assert "osnap_label-labels" not in win.plotter.actors
+
+    _start_3_corners()
+    win._on_mouse_move(_Mouse(close_x, close_y), "MouseMoveEvent")
+    assert "osnap_label-labels" in win.plotter.actors
+    assert win._poly_click(close_x, close_y) is True
+    assert len(win.project.buildings) == 1
+    assert "osnap_marker" not in win.plotter.actors
+    assert "osnap_label-labels" not in win.plotter.actors
+
+    # 8b. axis_guide + axis_label-labels ("On Green Axis") cleared on mouse leave, Esc, and select
+    axis_x, axis_y = _to_disp(win, (14.0, 18.0, z0))
+    _start_3_corners()
+    win._on_mouse_move(_Mouse(axis_x, axis_y), "MouseMoveEvent")
+    assert "axis_guide" in win.plotter.actors
+    assert "axis_label-labels" in win.plotter.actors
+
+    win._on_mouse_leave(None, "LeaveEvent")
+    assert win._axis_key is None
+    assert "axis_guide" not in win.plotter.actors
+    assert "axis_label-labels" not in win.plotter.actors
+
+    win._on_mouse_move(_Mouse(axis_x, axis_y), "MouseMoveEvent")
+    assert "axis_label-labels" in win.plotter.actors
+    win._cancel_drawing()
+    assert win._axis_key is None
+    assert "axis_guide" not in win.plotter.actors
+    assert "axis_label-labels" not in win.plotter.actors
+
+    _start_3_corners()
+    win._on_mouse_move(_Mouse(axis_x, axis_y), "MouseMoveEvent")
+    assert "axis_label-labels" in win.plotter.actors
+    win.set_mode("select")
+    assert win._axis_key is None
+    assert "axis_guide" not in win.plotter.actors
+    assert "axis_label-labels" not in win.plotter.actors
+

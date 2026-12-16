@@ -5160,10 +5160,26 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
     def _on_mouse_leave(self, _obj, _event):
         if hasattr(self, "_pp_clear"):
             self._pp_clear()
+        actors = getattr(getattr(self, "plotter", None), "actors", {})
+        need_render = False
         if hasattr(self, "_infer_clear"):
-            actors = getattr(getattr(self, "plotter", None), "actors", {})
             if getattr(self, "_infer_render_key", None) is not None or "infer_label-labels" in actors:
-                self._infer_clear(render=True)
+                self._infer_clear(render=False)
+                need_render = True
+        if hasattr(self, "_clear_marker"):
+            if (getattr(self, "_marker_key", None) is not None
+                    or "osnap_marker" in actors
+                    or "osnap_label-labels" in actors):
+                self._clear_marker()
+                need_render = True
+        if hasattr(self, "_clear_axis_guide"):
+            if (getattr(self, "_axis_key", None) is not None
+                    or "axis_guide" in actors
+                    or "axis_label-labels" in actors):
+                self._clear_axis_guide()
+                need_render = True
+        if need_render:
+            self.plotter.render()
 
     def _drag_update_paced(self, x, y):
         if self._drag is not None:
@@ -5728,6 +5744,10 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._face_draw = None
         if hasattr(self, "_clear_poly_start_marker"):
             self._clear_poly_start_marker()
+        if hasattr(self, "_clear_marker"):
+            self._clear_marker()
+        if hasattr(self, "_clear_axis_guide"):
+            self._clear_axis_guide()
         if hasattr(self, "_infer_reset"):
             self._infer_reset(render=False)
         if hasattr(self, "_pg_clear"):

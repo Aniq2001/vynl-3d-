@@ -858,11 +858,20 @@ class CadTools:
         wants_point = ask is not None and ask.kind in ("point", "points", "angle")
         if not (drawing or wants_point):
             changed = False
-            if self._marker_key is not None:
+            actors = self.plotter.actors
+            if (self._marker_key is not None
+                    or "osnap_marker" in actors
+                    or "osnap_label-labels" in actors):
                 self._clear_marker()
                 changed = True
+            if ((getattr(self, "_axis_key", None) is not None
+                 or "axis_guide" in actors
+                 or "axis_label-labels" in actors)
+                    and hasattr(self, "_clear_axis_guide")):
+                self._clear_axis_guide()
+                changed = True
             if ((getattr(self, "_infer_render_key", None) is not None
-                 or "infer_label-labels" in self.plotter.actors)
+                 or "infer_label-labels" in actors)
                     and hasattr(self, "_infer_clear")):
                 self._infer_clear(render=False)
                 changed = True

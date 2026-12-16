@@ -866,6 +866,18 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         self._show_preview(lines, [[*xy, z1]], [f"{SHAPE_NAMES[self._shape_key]} · {size:g} m"])
 
     # ------------------------------------------------------------------ axis inference guide
+    def _clear_axis_guide(self) -> bool:
+        """Remove the red/green axis inference guide and its label actor."""
+        had = getattr(self, "_axis_key", None) is not None
+        self._axis_key = None
+        actors = getattr(getattr(self, "plotter", None), "actors", {})
+        removed = False
+        for name in ("axis_guide", "axis_label", "axis_label-labels"):
+            if name in actors:
+                self.plotter.remove_actor(name, render=False)
+                removed = True
+        return had or removed
+
     def _show_axis_guide(self, base, xy, z):
         """A red or green guide line while the cursor is locked to the X or Y axis, like SketchUp's inference."""
         axis = getattr(self, "_axis_hit", None) if base is not None else None
@@ -873,7 +885,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         if key == self._axis_key:
             return False
         self._axis_key = key
-        for name in ("axis_guide", "axis_label"):
+        for name in ("axis_guide", "axis_label", "axis_label-labels"):
             self.plotter.remove_actor(name, render=False)
         if axis is None:
             return True
@@ -889,13 +901,13 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             a0, a1 = b + (far - b) * t, b + (far - b) * min(1.0, t + 0.025)
             dashes.append(np.array([[*a0, gz], [*a1, gz]]))
         actor = self.plotter.add_mesh(_lines(dashes), color=AXIS_COLOURS[axis], line_width=2, pickable=False,
-                                      name="axis_guide", reset_camera=False, lighting=False)
+                                      name="axis_guide", reset_camera=False, lighting=False, render=False)
         if hasattr(self, "_pull_line_in_front"):
             self._pull_line_in_front(actor)
         self.plotter.add_point_labels(np.array([[*xy, gz]]), [AXIS_NAMES[axis]], name="axis_label",
                                       font_size=11, text_color="white", shape_color=AXIS_COLOURS[axis],
                                       shape_opacity=0.9, show_points=False, always_visible=True,
-                                      reset_camera=False)
+                                      reset_camera=False, render=False)
         return True
 
     # ------------------------------------------------------------------ eraser and text

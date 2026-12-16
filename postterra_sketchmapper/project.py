@@ -616,6 +616,19 @@ class Project(GroupOps):
         return json.dumps([self.scenes, fog, [_guide_to_doc(g) for g in self.guides],
                            [np.asarray(q, float).tolist() for q in self.guide_points]], sort_keys=True, default=str)
 
+    def mark_changed(self):
+        """Count the project as changed, without an undo step."""
+        self._rev = next(_REVS)
+
+    def snapshot(self) -> "Project":
+        """A copy as the project is now, to save on a helper thread while the work goes on (it has no undo steps)."""
+        out = copy.copy(self)
+        for key, value in self._state().items():
+            if key not in ("rev", "scan_turn"):
+                setattr(out, key, value)
+        out.scenes, out._undo, out._redo, out._building_blocks = copy.deepcopy(self.scenes), [], [], {}
+        return out
+
     def mark_saved(self):
         """What the project is now is what is on the disk (has_unsaved_changes: False)."""
         self._saved_rev, self._saved_side = self._rev, self._side_state()

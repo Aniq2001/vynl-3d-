@@ -1482,6 +1482,9 @@ class CadTools:
     def _cmd_save(self):
         self.save_project()
 
+    def _cmd_saveas(self):
+        self.save_project_as()
+
     def _cmd_ortho(self):
         self._set_toggle("ORTHO", not self.ortho_on)
 

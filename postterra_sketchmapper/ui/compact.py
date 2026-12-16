@@ -179,9 +179,9 @@ class CompactTools:
         if file_menu is None:
             return
         acts = file_menu.actions()
-        save = next((i for i, a in enumerate(acts) if a.text().startswith("Save project")), None)
+        save = next((i for i, a in enumerate(acts) if a.text().startswith("Save as")), None)
         if save is not None and save + 1 < len(acts):
-            file_menu.insertAction(acts[save + 1], self.compact_act)  # straight under Save project…
+            file_menu.insertAction(acts[save + 1], self.compact_act)  # straight under Save as…
         else:
             file_menu.addAction(self.compact_act)
 

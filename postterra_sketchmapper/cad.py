@@ -512,6 +512,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _cmd("new", "", "Start a new, empty model (a box asks for its name)."),
     _cmd("open", "", "Open a saved project."),
     _cmd("save", "", "Save the project."),
+    _cmd("saveas", "", "Save the project under another name, or the design as another type of file."),
 )
 
 

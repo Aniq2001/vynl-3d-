@@ -546,7 +546,9 @@ class ComponentTools:
         return True
 
     def new_model_dialog(self) -> bool:
-        """Name the new model, then start an empty one (File › New)."""
+        """Name the new model, then start an empty one (File › New). Work that isn't saved is asked about first."""
+        if not self._may_close("a new model"):
+            return False
         dlg = NameDialog(self, "New model", "Name your new model", "", "e.g. Shop house, Jalan Padungan",
                          description="", ok_text="Create model",
                          note="The name shows on the top bar, in Present mode and in Model Info.")

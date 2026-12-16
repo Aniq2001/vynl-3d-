@@ -96,6 +96,7 @@ from .ui.freemove_tools import FreeMoveTools
 from .ui.rectaxes import RectAxes
 from . import rectdraw
 from .ui.selectmove import SelectMove
+from .ui.safe_save import SafeSave  # Ctrl+S, Save as, the backup and the automatic copies
 from .ui.stickertools import StickerTools  # placed stickers: select again, move, grips, Stickers in scene
 from .ui.sizeboxes import SizeBox, SizeBoxes
 from .ui.cuttools import CutTools
@@ -482,7 +483,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
-                 SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
+                 SafeSave, SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
                  QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
@@ -1801,7 +1802,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
 
     def _open_recent(self, item):
         path = item.data(Qt.UserRole)
-        if path:
+        if path and (Path(path).suffix.lower() not in (*PROJECT_EXTS, *SCAN_EXTS) or self._may_close(Path(path).name)):
             self.open_data(path)
 
     def _remember_file(self, path):
@@ -2280,7 +2281,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         m = mb.addMenu("&File")
         m.addAction("New model…", lambda: self.new_model_dialog(), QtGui.QKeySequence.New)
         m.addAction("Open project…", lambda: self.open_project(), QtGui.QKeySequence.Open)
-        m.addAction("Save project…", self.save_project, QtGui.QKeySequence.Save)
+        m.addAction("Save project…", self.save_project, QtGui.QKeySequence.Save)  # ui/safe_save.py
+        m.addAction("Save as…", self.save_project_as, QtGui.QKeySequence("Ctrl+Shift+S"))
         m.addSeparator()
         m.addAction("Open a scan… (LAS, LAZ, BIN, OBJ)", lambda: self.open_scan(), QtGui.QKeySequence("Ctrl+Shift+O"))
         m.addAction("Import 3D model…", lambda: self.import_model_dialog(), QtGui.QKeySequence("Ctrl+I"))
@@ -2936,7 +2938,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self.leave_present()
         if path is None:
             path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Open a scan", "", SCAN_FILTER)
-            if not path:
+            if not path or not self._may_close(Path(path).name):
                 return
         self.cancel_command(quiet=True)
         up = {0: "auto", 1: "z", 2: "y"}[self.up_axis.currentIndex()]
@@ -6536,19 +6538,14 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
 
         return open_tiff_studio_dialog(self, path=path, model=model)
 
-    def save_project(self):
-        """Save as: the project (.ptsm), or the design as GDB, SLPK, OBJ, KMZ, DAE or SKP (ui/save_as.py)."""
-        from .ui import save_as
-
-        path, ext = save_as.ask_path(self)
-        if path:
-            save_as.save_as(self, path, ext)
-
     def open_project(self, path=None):
         if self.is_presenting:
             self.leave_present()
         if path is None:  # several files can be picked (Ctrl+A picks all): each opens in turn
             paths = self._ask_open_paths("Open project (or pick several files to open them all)", OPEN_FILTER)
+            new = next((p for p in paths if Path(p).suffix.lower() in (*PROJECT_EXTS, *SCAN_EXTS)), None)
+            if new and not self._may_close(Path(new).name):  # it takes the place of work that isn't saved
+                return
             if len(paths) > 1:
                 return self.open_many(paths)
             path = paths[0] if paths else ""
@@ -6573,6 +6570,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         if path:
             self.top_bar.set_file_name(Path(path).name)
             self._remember_file(path)
+            self.project_file_is(path)
         self._sync_color_buttons()
         self.render_all()
         self._refresh_building_list()
@@ -6751,6 +6749,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self._save_panel_layout()  # each side open or folded, and its width, for the next start
         except Exception:  # never let a settings problem stop the window from closing
             pass
+        self.stop_autosave()  # closed on purpose: the automatic copy goes (ui/safe_save.py)
         self._stop_nav_motion()
         self._drag_proxy_cleanup()
         if hasattr(self, "stop_present_explore"):
@@ -7898,7 +7897,13 @@ def main(argv=None, start_card=None) -> int:
     QtCore.QTimer.singleShot(splash.LATER_MS, _load_later)  # what placing a first window needs, while users look round
     if checking:  # once that has run: draw, render, save and open a project, write the result, end (start_check.py)
         start_check.after_start(win, checking)
+    recovered = False
+    if not checking:
+        win.start_autosave()
+        recovered = win.offer_recovered()  # unsaved work of a start that ended in a crash
     for arg in argv[1:]:
+        if recovered and Path(arg).suffix.lower() in (*PROJECT_EXTS, *SCAN_EXTS):
+            continue  # it would take the place of the work just brought back
         if not arg.startswith("--"):
             win.open_dropped(arg)  # a small model goes on the mouse; projects, scans ... open as before
     if "--open" in argv[1:]:  # the launcher's "Open a file..." button: a project or a 3D model

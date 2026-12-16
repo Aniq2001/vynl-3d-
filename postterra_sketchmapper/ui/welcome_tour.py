@@ -226,9 +226,9 @@ def steps() -> tuple:
              do=lambda win: win.ask_location(), target=_top_bar("menu_btn"),
              tried=lambda win, _b, _t: bool(win.project.location.is_set())),
         Step("save", "Save your work",
-             "Press Ctrl+S and pick the type: PTSM keeps everything to open here again; GDB and SLPK go to "
-             "ArcGIS; KMZ to Google Earth; OBJ and DAE to other 3D apps; SKP to SketchUp. Export (top right) has "
-             "more.",
+             "Press Ctrl+S and pick the type: PTSM keeps everything to open here again, and from then on Ctrl+S "
+             "saves straight to it. Save as (Ctrl+Shift+S) also writes GDB and SLPK for ArcGIS, KMZ for Google "
+             "Earth, OBJ and DAE for other 3D apps and SKP for SketchUp.",
              action="Save as…", do=lambda win: win.save_project(), target=_top_bar("menu_btn")),
         Step("ready", "You're ready!",
              "That's the basics. Help › Quick guide lists every key, and Help › Welcome tour shows me again. The "

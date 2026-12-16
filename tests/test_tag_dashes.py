@@ -56,7 +56,8 @@ def test_a_dashed_tag_in_the_view(win):
     assert style == "Dashed" and P[:, 0].min() >= 20 - 1e-6 and len(P) == len(Q) >= 12
     made = win._tag_dash_drawn
     cam = win._main_camera()
-    cam.SetPosition(*(np.array(cam.GetFocalPoint()) + (np.array(cam.GetPosition()) - cam.GetFocalPoint()) * 20))
+    cam.SetPosition(*(np.array(cam.GetFocalPoint()) + (np.array(cam.GetPosition()) - cam.GetFocalPoint()) * 50))
+    cam.SetParallelScale(cam.GetParallelScale() * 50)
     win._tag_dashes_settled()
     assert win._tag_dash_drawn > made  # farther away: longer dashes, the same on the screen
     win.show_outlines.setChecked(False)

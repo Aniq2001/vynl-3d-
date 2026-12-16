@@ -581,6 +581,8 @@ class ExtensionTools:
 
     def _ext_finish(self) -> bool:
         """Enter: ends the path of Pipe Along Path or Copy Along Path (gui.finish_polygon asks here)."""
+        if self.click_mode == "followme":  # your own shape's path (ui/followme_own.py)
+            return self._own_finish()
         if self.click_mode not in PATH_TOOLS:
             return False
         st = self._ext_state
@@ -1080,7 +1082,7 @@ class ExtensionTools:
             [ta.get("dimension"), item("Text"), item("3D Text…")],
             [item("Section")],
             [item("Rectangle"), item("Rotated Rectangle"), item("Polygon"), item("Circle"), item("3 Point Arc"),
-             item("Curve"), item("Line"), item("Cut"), item("Roof"), ta.get("room")],
+             item("Arc"), item("Pie"), item("Curve"), item("Line"), item("Freehand"), item("Cut"), item("Roof"), ta.get("room")],
             [item("Sandbox")],
             [item("Place sticker"), item("Move sticker")],
         ]

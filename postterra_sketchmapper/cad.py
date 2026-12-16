@@ -453,7 +453,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _cmd("group", "grp", "Group the selection (a box asks for the group's name)."),
     _cmd("component", "comp", "Make a component from the selection (the Create Component box)."),
     _cmd("explode", "xp", "Take the selected groups or components apart."),
-    _cmd("followme", "fm follow", "Run a profile (cornice, eaves, plinth ...) round a building, or spin a dome, spire or column on a roof (SketchUp's Follow Me); then type a size.", "Follow Me"),
+    _cmd("followme", "fm follow", "Run a profile (cornice, eaves, plinth ...) round a building, or spin a dome, spire or column on a roof (SketchUp's Follow Me); then type a size. Tools > Follow Me > Your own shape and path: any face along any path.", "Follow Me"),
     _cmd("3dtext", "t3d", "Letters as a 3D model: type the text in the box, then click a wall, roof or the ground.", "3D Text"),
     _cmd("walk", "wk", "Walk through the model: hold the left button and move the mouse up to walk, sideways to turn.", "Walk"),
     _cmd("lookaround", "look lk", "Turn your head where you stand: drag to look around.", "Look Around"),

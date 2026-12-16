@@ -329,6 +329,13 @@ fold the left / right panels · **Ctrl+Space** command line.
   (**Shift**+click: the middle of the roof). Then type a size: `1.5` makes a moulding half as big again, `3` gives a
   dome a 3 m radius, `3,5` a 3 m radius and 5 m height. **Tab** picks the next profile. Each is a model: Move,
   Rotate, Paint or erase it like any other.
+* **Follow Me with your own shape** (☰ Tools › Follow Me › **Your own shape and path**): draw the shape, on the ground
+  or on a wall, and click its face by the corner (or the middle) that should ride on the path. Then click the path's
+  points and press **Enter**, or click the first point again to close it; type a length to place the next point
+  exactly. Or **Alt**+click a face to run the shape all the way round its edge: a roof for your own cornice, a door
+  drawn on a wall for its frame. Afterwards type `2` for twice as big, or press **Tab** for the other side of the
+  path. A shape drawn on the ground is stood up: its right goes to the right of the path, its top goes up. The shape
+  stays in hand for another path; **Esc** lets you pick another.
 * **3D Text** (☰ Tools › 3D Text…, or `T3D`): type the text (more lines too), choose the font, Bold / Italic, the
   alignment, the height of a capital letter and the depth (or flat), press Place, then click: on a wall the letters
   stand on it, reading along it and coming out of it; on a roof or the ground they lie flat, reading across the

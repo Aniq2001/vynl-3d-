@@ -781,6 +781,8 @@ class CadTools:
                     self._axis_hit = "x"
                 elif infer_res.kind == "axis_y":
                     self._axis_hit = "y"
+                if self._axis_hit is not None and base is not None:  # _along_axis holds it at the edge: no flicker
+                    self._axis_held = (np.asarray(base, float)[:2], self._axis_hit)
                 out = np.array(infer_res.point, float)
             elif base is not None and self.ortho_on:
                 out = np.asarray(self._snap_xy(xy), float)

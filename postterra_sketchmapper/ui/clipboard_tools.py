@@ -236,8 +236,8 @@ def paste_snapshot(
     parent_group: int | None = None,
     checkpoint: bool = True,
 ) -> tuple[list[int], list[int]]:
-    """Clone all items from *snap* into *prj* under a single `prj.checkpoint()` undo step (*checkpoint* False: the
-    caller has already made the undo step, as for the many copies of one array).
+    """Clone all items from *snap* into *prj* under a single `prj.checkpoint()` undo step (none of its own with
+    *checkpoint* False: the caller has made one, for several pastes undone together).
 
     - Shifts everything by *offset* `(dx, dy, dz)` (default `(0.5, 0.5, 0.0)`), OR if *target_pos* is given, places
       the selection centred in XY at `target_pos[:2]` (and with its lowest Z at `target_pos[2]` when a 3rd coordinate

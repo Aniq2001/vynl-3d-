@@ -276,7 +276,7 @@ class CadTools:
         self._snap_hit = None
         self._snap_cache = None
         self._marker_key = None
-        self._grid_step = 0.5
+        self._grid_step = 0.05
         self._import_queue = []
         self._importing = False
 
@@ -333,7 +333,9 @@ class CadTools:
         if name == "SNAP":
             if on and self._snap_step() == 0:
                 i = self.snap.findData(self._grid_step)
-                self.snap.setCurrentIndex(i if i >= 0 else 2)
+                if i < 0:
+                    i = self.snap.findData(0.05)
+                self.snap.setCurrentIndex(i if i >= 0 else 1)
             elif not on and self._snap_step() > 0:
                 self._grid_step = self._snap_step()
                 self.snap.setCurrentIndex(0)
@@ -345,6 +347,8 @@ class CadTools:
             self.osnap_on = bool(on)
             if not on:
                 self._clear_marker()
+                if hasattr(self, "_pp_clear"):
+                    self._pp_clear()
         self._sync_toggles()
         self.statusBar().showMessage(f"{name} {'on' if self._toggle_state(name) else 'off'}")
 
@@ -1010,7 +1014,7 @@ class CadTools:
         self._axis_held = (b, axis) if axis else None
         return out
 
-    def _pick_tolerance(self, screen, pixels=12) -> float:
+    def _pick_tolerance(self, screen, pixels=9) -> float:
         if screen is None:
             return 0.5
         a, b = self._ground_point(*screen), self._ground_point(screen[0] + pixels, screen[1])

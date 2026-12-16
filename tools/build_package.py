@@ -576,6 +576,8 @@ import postterra_sketchmapper.ui.protractor_gizmo
 import postterra_sketchmapper.texture_uv
 import postterra_sketchmapper.ui.texture_position
 import postterra_sketchmapper.ui.image_place_tools
+import postterra_sketchmapper.pinpoint3d
+import postterra_sketchmapper.ui.pinpoint_tools
 import postterra_sketchmapper._dev_credits
 print(f"imports {time.perf_counter() - t:.1f} s")
 top = os.path.dirname(sys.executable).lower()

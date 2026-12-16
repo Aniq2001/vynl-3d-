@@ -821,7 +821,12 @@ class SketchTools(EqualPolygon, BackEdges):
 
     def _text_at(self, x, y):
         hit = self._pick(x, y, self.model_actors)
-        point = hit[2] if hit is not None else self._ground_point(x, y)
+        mesh_p = hit[2] if hit is not None else None
+        point = mesh_p if mesh_p is not None else self._ground_point(x, y)
+        if getattr(self, "osnap_on", True) and hasattr(self, "pinpoint_pick_3d"):
+            pp = self.pinpoint_pick_3d(x, y, hit=mesh_p, allow_face=True, show=False)
+            if pp is not None:
+                point = pp.point
         if point is None:
             return False
         text, ok = QtWidgets.QInputDialog.getText(self, "Text label", "Text:")

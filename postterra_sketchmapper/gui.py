@@ -75,6 +75,7 @@ from .ui.roomtool import RoomTools
 from .ui.scalegrips import ScaleGrips
 from .ui.photo_grips import PhotoGrips, is_only_photo_grounds
 from .ui.inference_tools import InferenceTools
+from .ui.pinpoint_tools import PinpointTools
 from .ui.turntools import TurnTools
 from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other tools don't cover
 from .ui.arc3 import ThreePointArc  # SketchUp's 3 Point Arc
@@ -477,7 +478,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
@@ -625,6 +626,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         self._build_view_bar()
         self._init_cad()
         self._init_inference_tools()  # SketchUp-style smart inference guides, hover-to-teach & Shift lock
+        self._init_pinpoint_tools()  # Live 3D inference pinpoint dots & exact 3D snapping (ui/pinpoint_tools.py)
         self._init_sketch()
         self._init_faces()
         self._init_free_rect()  # Move / Rotate a shape drawn on a face, Tab: a turned Rectangle (ui/freerect.py)
@@ -1554,6 +1556,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             "press": iren.AddObserver("LeftButtonPressEvent", self._on_left_press, 10.0),
             "move": iren.AddObserver("MouseMoveEvent", self._on_mouse_move, 10.0),
             "release": iren.AddObserver("LeftButtonReleaseEvent", self._on_left_release, 10.0),
+            "leave": iren.AddObserver("LeaveEvent", self._on_mouse_leave, 10.0),
         }
         # Once the camera control has the mouse (any press that is not a sticker drag) it captures the
         # release, so clicks are also detected on the camera style (PyVista issue #4976).
@@ -2217,9 +2220,18 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         g = QtWidgets.QGroupBox("Drawing")
         f = QtWidgets.QFormLayout(g)
         self.snap = QtWidgets.QComboBox()
-        for label, step in (("Off", 0.0), ("0.1 m", 0.1), ("0.5 m", 0.5), ("1 m", 1.0)):
+        for label, step in (
+            ("Off", 0.0),
+            ("0.01 m", 0.01),
+            ("0.02 m", 0.02),
+            ("0.05 m", 0.05),
+            ("0.1 m", 0.1),
+            ("0.25 m", 0.25),
+            ("0.5 m", 0.5),
+            ("1 m", 1.0),
+        ):
             self.snap.addItem(label, step)
-        self.snap.setCurrentIndex(2)
+        self.snap.setCurrentIndex(self.snap.findData(0.05))
         self.snap.setToolTip("Round drawn corners and drag distances; also snaps to existing corners and 15° turns")
         self.new_h = spin(0.5, 500, 6.0, 0.5, 1, " m", "Height of buildings drawn with Rectangle / Polygon")
         f.addRow("Snap", self.snap)
@@ -4840,6 +4852,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         self._freemove_mode_changed(mode)  # Free 3D Move & Tilt bar (ui/freemove_tools.py)
         self._imgplace_mode_changed(mode)  # Interactive 2-click On-Face Image Import (ui/image_place_tools.py)
         self._pg_mode_changed(mode)  # Live 3D On-Face Protractor gizmo (ui/protractor_gizmo.py)
+        if hasattr(self, "_pp_clear"):
+            self._pp_clear()
 
     def render_guides(self, render=True):
         """Render both legacy 2D (p, u, z) guides and 3D (p3, u3) on-face angled guides cleanly."""
@@ -4903,6 +4917,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
                 if act is not None:
                     act.setChecked(True)
                 return
+        if hasattr(self, "_pp_clear"):
+            self._pp_clear()
         super()._tool_chosen(mode)
 
     def _hold_lock_on(self, key) -> bool:
@@ -5072,6 +5088,12 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             self._abort("press")
         elif self.click_mode in DRAG_TOOLS and self._begin_drag(x, y):
             self._abort("press")
+        if self._drag is not None and hasattr(self, "_pp_clear"):
+            self._pp_clear()
+
+    def _on_mouse_leave(self, _obj, _event):
+        if hasattr(self, "_pp_clear"):
+            self._pp_clear()
 
     def _drag_update_paced(self, x, y):
         if self._drag is not None:
@@ -5083,6 +5105,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         if self.is_placing_image():
             with self.glass.held(), one_redraw(self):
                 self._imgplace_move(x, y)
+            self._pp_hover(x, y)
             return
         # the preview, axis guide, snap marker and ghosts below each drew a frame of their own (up to four a move):
         # one at the end is enough. The glass panels read that frame once the mouse rests (a preview changes nothing
@@ -5106,6 +5129,9 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             self._cut_move(x, y)
             self._room_move(x, y)  # the Room tool's second corner (ui/roomtool.py)
             self._mf_mouse_move(x, y)  # Manual 3D Framing stick preview (ui/manual_framing_dialog.py)
+        # Live 3D inference pinpoint dot overlay (zero extra VTK redraws; _tape_point already updated it mid-measure)
+        if not (self.click_mode == "tape" and self._tape_start is not None and getattr(self, "_guide", None) is None):
+            self._pp_hover(x, y)
 
     def _on_mouse_move(self, obj, _event):
         x, y = obj.GetEventPosition()
@@ -5130,7 +5156,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         # avoids context-manager and glass-hold churn at 60-120 Hz.
         if (
             self.click_mode in ("select", "present", "orbit", "pan", "zoom", "look", "walk",
-                                "paint", "place", "eraser", "text", "roof")
+                                "paint", "place", "eraser", "roof")
             and not self._draw_pts
             and self._tape_start is None
             and self._face_draw is None
@@ -5317,10 +5343,11 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         if getattr(self, "_outline_corners", None) is None:
             self._outline_corners = OutlineCorners()  # read once until an outline changes
         verts = self._outline_corners(self.project.buildings)
+        radius = min(0.20, max(0.05, step * 1.5))
         turned = self._turned_grid()  # turned drawing axes, or a Rectangle lined up with an edge (ui/rectaxes.py)
         if turned is not None:
-            return rectdraw.grid_snap(xy, step, *turned, vertices=verts, radius=max(0.3, step))
-        return np.array(snap_point(xy, grid=step, vertices=verts, radius=max(0.3, step)))
+            return rectdraw.grid_snap(xy, step, *turned, vertices=verts, radius=radius)
+        return np.array(snap_point(xy, grid=step, vertices=verts, radius=radius))
 
     # ---- clicks
     def click_at(self, x, y, ctrl=False, shift=None, keys=True):
@@ -5546,6 +5573,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         return True
 
     def _after_model_change(self, select=None):
+        if hasattr(self, "_pp_invalidate"):
+            self._pp_invalidate()
         self._components_after_change()  # new things join the open group; other copies of it follow
         with one_redraw(self):  # everything below draws the views; once at the end is enough
             self.render_model()
@@ -5577,6 +5606,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             self._infer_reset(render=False)
         if hasattr(self, "_pg_clear"):
             self._pg_clear(render=False)
+        if hasattr(self, "_pp_clear"):
+            self._pp_clear()
         for name in ("preview", "preview_label"):
             self.plotter.remove_actor(name, render=False)
         self.plotter.render()
@@ -5630,7 +5661,20 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
     # ---- tape measure
     def _tape_point(self, x, y):
         hit = self._pick(x, y, self.model_actors + list(self.sticker_actors.values()))
-        p = hit[2] if hit is not None else self._ground_point(x, y)
+        mesh_p = hit[2] if hit is not None else None
+        p = mesh_p if mesh_p is not None else self._ground_point(x, y)
+        if getattr(self, "osnap_on", True) and hasattr(self, "pinpoint_pick_3d"):
+            pp = self.pinpoint_pick_3d(
+                x, y,
+                base=self._tape_start,
+                hit=mesh_p,
+                allow_face=True,
+                show=True,
+            )
+            if pp is not None:
+                p = pp.point
+        elif hasattr(self, "_pp_clear"):
+            self._pp_clear()
         return self._survey_snap(p, x, y)  # onto a survey point near the mouse (ui/survey_tools.py)
 
     def _tape_click(self, x, y):
@@ -5785,6 +5829,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         self.project.checkpoint()
         drag["base"] = self.project.building_pose(drag["ids"])
         self._drag = drag
+        if hasattr(self, "_pp_clear"):
+            self._pp_clear()
         return True
 
     def _drag_update(self, x, y):

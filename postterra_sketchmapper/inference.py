@@ -357,6 +357,7 @@ def _edge_extension_snap(
     base: np.ndarray | None = None,
 ) -> InferenceResult | None:
     """Snap to the collinear extension of a hovered or nearby edge."""
+    ext_tol = float(tolerance) * 0.70
     best = None  # (dist, proj, anchor_pt, u_dir, edge)
     for edge in edges:
         a = np.array(edge[:2], float)
@@ -367,7 +368,7 @@ def _edge_extension_snap(
         length = float(np.linalg.norm(b - a))
         proj, t, dist = _project_point_on_line(xy, a, u)
         # Only count outside the segment itself (inside is handled by on_edge)
-        if dist <= tolerance and (t < -1e-3 or t > length + 1e-3):
+        if dist <= ext_tol and (t < -1e-3 or t > length + 1e-3):
             # If base is present and NOT on this edge, avoid hijacking unrelated points far from the edge
             if abs(t) > max(length * 6.0, 60.0) and abs(t - length) > max(length * 6.0, 60.0):
                 continue

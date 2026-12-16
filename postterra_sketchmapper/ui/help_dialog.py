@@ -189,10 +189,20 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                 "badge": "PRECISION",
                 "intro": "Lay out exact structural reference lines and lock any tool cleanly to X, Y, or Z axes.",
                 "items": [
-                    "<b>Tape Measure &amp; Guidelines</b> ([[T]]): Click two points to measure distances. Tap [[Ctrl]] "
-                    "to toggle <b>Guide Mode</b>—drag parallel from any wall, roof edge, or corner (upward [[+Z]] or "
-                    "sideways into open air), then type the exact offset distance (e.g. <code>2.5</code> or "
-                    "<code>120cm</code>) and press [[Enter]].",
+                    "<b>Tape Measure &amp; Guidelines</b> ([[T]]): Click two points to measure distances with exact "
+                    "3D corner, midpoint, edge, and face snapping. Tap [[Ctrl]] to toggle <b>Guide Mode</b>—drag "
+                    "parallel from any wall, roof edge, or corner (upward [[+Z]] or sideways into open air), then "
+                    "type the exact offset distance (e.g. <code>2.5</code> or <code>120cm</code>) and press [[Enter]].",
+                    "<b>Live 3D Inference Pinpoint Dots</b>: Hovering with Tape Measure, Dimension, Line, Rectangle, "
+                    "Polygon, Circle, Arc, Protractor, Move, Rotate, Push/Pull, Cut, Text, or Import Image on Face "
+                    "displays a live color-coded SketchUp pinpoint dot &amp; badge—<b>Endpoint</b> (green), "
+                    "<b>Midpoint</b> (cyan), <b>On Edge</b> (red), <b>On Face</b> (blue), <b>Intersection</b> (dark), "
+                    "and <b>Center</b> (sky blue)—snapping clicks to the exact 3D coordinate. Toggle anytime with "
+                    "[[F3]] (OSNAP).",
+                    "<b>Fine Snap Increments</b>: The <b>Drawing › Snap</b> dropdown offers fine precision steps from "
+                    "<code>0.01 m</code> to <code>1 m</code> (default <code>0.05 m</code> / 5 cm) plus <code>Off</code>, "
+                    "so Push/Pull walls, roofs, and drawn outlines step smoothly in 5 cm increments (or down to 1 cm) "
+                    "without coarse jumps. Toggle anytime with [[F9]] (SNAP).",
                     "<b>Live 3D &ldquo;On Face&rdquo; Protractor &amp; Rotate Gizmo</b>: Hovering with <b>Protractor</b>, "
                     "<b>Rotate</b> ([[Q]]), or <b>Rotated Rectangle</b> shows a live color-coded 3D compass dial that "
                     "auto-aligns to any face—<b>Blue</b> (horizontal), <b>Green</b> (Y wall), <b>Red</b> (X wall), or "
@@ -605,7 +615,7 @@ SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
             ("Tab", "Cycle Tool Variant", "Cycle Roof presets, Cut shapes, or rotated Rectangle mode"),
             ("Enter", "Finish / Apply", "Finish Polygon / Roof Wing drawing or submit typed VCB measurement"),
             ("Esc", "Cancel / Back", "Cancel current drag or drawing; press again to return to Select"),
-            ("F3 / F7 / F8 / F9", "CAD Drafting Toggles", "Toggle OSNAP (F3), GRID (F7), ORTHO (F8), and SNAP (F9)"),
+            ("F3 / F7 / F8 / F9", "CAD Drafting Toggles", "Toggle 3D Pinpoint OSNAP (F3), GRID (F7), ORTHO (F8), and Fine SNAP (F9, 0.01 m–1 m, default 0.05 m)"),
         ],
     ),
     (

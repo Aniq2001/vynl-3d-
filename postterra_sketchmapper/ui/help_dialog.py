@@ -773,10 +773,7 @@ def _detect_theme_name(win: Any = None, explicit: str | None = None) -> str:
 
 def _theme_tokens(theme_name: str) -> dict[str, str | bool]:
     """Compute crisp high-contrast color tokens for Light, Dark, and High Contrast themes."""
-    try:
-        p = dict(th.palette(theme_name))
-    except Exception:
-        p = dict(th.PALETTES.get(theme_name, th.PALETTES["light"]))
+    p = dict(th.palette(theme_name))
     contrast = theme_name == "contrast"
     dark = contrast or theme_name == "dark" or th.qcolor(p.get("panel", "#ffffff")).lightness() < 128
 

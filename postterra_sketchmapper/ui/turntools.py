@@ -72,6 +72,9 @@ class TurnTools:
         if d.get("kind") == "rotate":
             prj._apply_transform(d["base"], np.eye(4))
             d["centre3"] = turning.items_middle(prj, d["base"])
+            sess = d.get("_gpu_session")
+            if sess is not None and sess.active:
+                sess.apply(np.eye(4))
         else:
             self._turn_apply(d, 0.0)
         d["axis"], d["start3"], d["angle"] = axis, None, 0.0

@@ -107,6 +107,12 @@ from .ui.warehousetools import WarehouseTools
 from .ui.khubaibtools import KhubaibTools, greets_new_designs
 from .ui.sketchtools import EDGE_STYLES, SketchTools
 from .ui.navigation import CAMERA_MODES, FRAME_RATES, NavigationTools
+from .ui.smooth_drag import (
+    GpuDragSession,
+    InputPacer,
+    can_use_gpu_proxy,
+    drag_transform_matrix,
+)
 from .ui.glass import GlassBackdrop, ViewCorners
 from .ui.floatpanel import RADIUS as PANEL_RADIUS, FloatPanel, place_panels
 from .ui.viewchip import ViewChip
@@ -625,6 +631,11 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         self._init_freemove_tools()  # Free 3D Move (X/Y/Z + 3D snap) & 3D Tilt/Elevation bar (ui/freemove_tools.py)
         self._init_components()
         self._init_navigation()  # the wheel, middle button and SketchUp's camera keys
+        self._drag_hidden_bids = set()
+        self._in_fast_drag = False
+        _fps = FRAME_RATES[graphics.current().level]
+        self._drag_pacer = InputPacer(self, self._drag_update_paced, fps=_fps)
+        self._hover_pacer = InputPacer(self, self._hover_update_paced, fps=_fps)
         self._init_map_paint()  # the Paint Bucket's map materials and Roofs from the map
         self._init_sketchup_extras()  # Ctrl copies and arrays with Move / Rotate, and more of SketchUp's ways
         self._init_clipboard_tools()  # Copy (Ctrl+C), Paste (Ctrl+V), Duplicate (Ctrl+D) + Edit menu actions
@@ -750,6 +761,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         if self.is_presenting:
             self.top_bar.set_present(True)
             return
+        self._stop_nav_motion()
+        self._cancel_active_drag()
         self._cancel_drawing()
         mv = self.main_view
         cam = mv.renderer.GetActiveCamera()
@@ -810,6 +823,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             return
         self._turn_timer.stop()
         self._sc_stop_all()
+        self._stop_nav_motion()
+        self._drag_proxy_cleanup()
         if hasattr(self, "stop_present_explore"):
             self.stop_present_explore(restore_camera=False)
         ov = self.present_overlay
@@ -1492,6 +1507,10 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         self._draw_as_graphics(prof)
         self.glass.set_mode(prof.glass)
         self._nav_pacer.set_fps(FRAME_RATES[prof.level])
+        if hasattr(self, "_drag_pacer"):
+            self._drag_pacer.set_fps(FRAME_RATES[prof.level])
+        if hasattr(self, "_hover_pacer"):
+            self._hover_pacer.set_fps(FRAME_RATES[prof.level])
         festive.clock().sync()
         self._pet_sync()
         self._model_textures = {}  # pictures again at the new size limit
@@ -2915,7 +2934,56 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             self.open_scan(str(folder / "demo.las"))
 
     # ------------------------------------------------------------------ rendering
+    def _stop_nav_motion(self):
+        """Stop any camera glide or smooth wheel zoom timers before a mode switch, layout change or close."""
+        if getattr(self, "_nav_anim", None) is not None:
+            self._nav_anim.cancel()
+        if getattr(self, "_wheel_smooth", None) is not None:
+            self._wheel_smooth.stop()
+
+    def _cancel_active_drag(self):
+        """Tear down any active GPU or regular drag cleanly and refresh deferred scene visuals."""
+        if getattr(self, "_active_gpu_drag", None) is not None or getattr(self, "_drag", None) is not None:
+            had_gpu = getattr(self, "_active_gpu_drag", None) is not None
+            drag = self._drag
+            drag_kind = drag.get("kind") if isinstance(drag, dict) else None
+            self._drag_proxy_cleanup()
+            if self._drag is not None:
+                self._drag = None
+                self._press_pos = None
+                self._clear_lock_line()
+            if hasattr(self, "_infer_clear"):
+                self._infer_lock = None
+                self._infer_result = None
+                self._infer_clear(render=False)
+            if had_gpu or drag_kind in ("move", "rotate", "scale", "wall", "roof", "curve"):
+                self._after_model_change()
+        elif hasattr(self, "_hover_pacer"):
+            self._hover_pacer.cancel()
+
+    def _drag_proxy_cleanup(self):
+        """Restore any GPU drag proxy transforms/actors and clear pending input-pacer callbacks."""
+        if hasattr(self, "_drag_pacer"):
+            self._drag_pacer.cancel()
+        if hasattr(self, "_hover_pacer"):
+            self._hover_pacer.cancel()
+        d = getattr(self, "_drag", None)
+        if isinstance(d, dict):
+            band = d.pop("band", None)
+            if band is not None:
+                band.hide()
+                band.deleteLater()
+        sess = d.pop("_gpu_session", None) if isinstance(d, dict) else None
+        if sess is None:
+            sess = getattr(self, "_active_gpu_drag", None)
+        self._active_gpu_drag = None
+        if sess is not None:
+            sess.cleanup()
+        self._drag_hidden_bids = set()
+
     def _clear_scene(self):
+        self._stop_nav_motion()
+        self._drag_proxy_cleanup()
         if hasattr(self, "stop_escalator_animations"):
             self.stop_escalator_animations()
         ren = self.plotter.renderer
@@ -3029,7 +3097,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         split = self._facecam_split()  # copies that always face the camera: actors of their own
         cam_b = set().union(*[b for _g, b, _m in split]) if split else set()
         cam_m = set().union(*[m for _g, _b, m in split]) if split else set()
-        hid_b, hid_m = set(self.hidden_ids) | out_b, set(self.hidden_models) | out_m
+        hid_b = set(self.hidden_ids) | out_b | set(getattr(self, "_drag_hidden_bids", ()))
+        hid_m = set(self.hidden_models) | out_m
         from . import khubaib as kb
 
         outfit = self._drawn_outfit = self._outfit()  # a festive theme dresses Khubaib in the view, never the design
@@ -3132,18 +3201,20 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             self.sync_escalator_animations()
         self.render_group_marks()
         self._sketch_after_render()
-        self.render_measurements(render=False)  # after an undo: as the project has them (ui/labelpick.py)
-        self.render_guides(render=False)  # the Measure tool's guides too (ui/sketchup_extras.py)
-        self.render_survey(render=False)  # survey points and contours (ui/survey_tools.py)
-        self.render_rooms(render=False)  # rooms and their labels (ui/roomtool.py)
-        self.render_ground(render=False)
-        self.render_shadows(render=False)
+        if not getattr(self, "_in_fast_drag", False):
+            self.render_measurements(render=False)  # after an undo: as the project has them (ui/labelpick.py)
+            self.render_guides(render=False)  # the Measure tool's guides too (ui/sketchup_extras.py)
+            self.render_survey(render=False)  # survey points and contours (ui/survey_tools.py)
+            self.render_rooms(render=False)  # rooms and their labels (ui/roomtool.py)
+            self.render_ground(render=False)
+            self.render_shadows(render=False)
         if getattr(self, "compare", None) is not None and self.compare.active:  # the left side follows the edit
             self.compare.rebuild()
         self.plotter.render()
-        self._tree_timer.start()
-        self._cad_model_changed()
-        self.map_follow()  # the satellite map under a design that has a Location, by itself
+        if not getattr(self, "_in_fast_drag", False):
+            self._tree_timer.start()
+            self._cad_model_changed()
+            self.map_follow()  # the satellite map under a design that has a Location, by itself
 
     def render_ground(self, render=True):
         """Ground plane + 5 m grid under the model (hidden while scan points are shown). Rebuilt only when its size,
@@ -3266,7 +3337,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
                                                        line_width=2, pickable=False, name="outlines",
                                                        reset_camera=False, lighting=False)
         elif blds and show:
-            on_hidden_layers = self._hidden_now()[0]
+            on_hidden_layers = self._hidden_now()[0] | set(getattr(self, "_drag_hidden_bids", ()))
             default = np.array(QtGui.QColor(self._edge_colour_hex(vs.outline)).getRgbF()[:3])
             polys, cols = [], []
             for b in blds:
@@ -3291,7 +3362,10 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             self.highlight_actor = self.plotter.add_mesh(lines_mesh(lines), color=vs.highlight,
                                                          line_width=5, pickable=False, name="highlight",
                                                          reset_camera=False, lighting=False)
-        if rb is not None and not presenting:
+        if getattr(self, "_in_fast_drag", False):
+            if "dims" in self.plotter.actors:
+                self.plotter.remove_actor("dims", render=False)
+        elif rb is not None and not presenting:
             self._render_roof_labels(rb)
         else:
             self._render_dimensions(hb[0] if len(hb) == 1 and not presenting else None)
@@ -3368,8 +3442,11 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         self.render_outlines()
         self.render_stickers()
 
-    def reset_view(self):
+    def reset_view(self, animate: bool = False):
         """Fit every visible view to the model (keeping each view's direction)."""
+        if animate and len(self.order) == 1 and hasattr(self, "_animate_main_camera"):
+            self._animate_main_camera(lambda: self._fit_view(self.main_view), animate=True)
+            return
         for v in self.order:
             self._fit_view(v)
         self.plotter.render()
@@ -3396,6 +3473,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
 
     def set_view_count(self, n):
         """Show 1, 2 or 3 views side by side."""
+        self._stop_nav_motion()
         n = max(1, min(3, int(n)))
         while len(self.extra_views) < n - 1:
             self.extra_views.append(_View(self._new_view_renderer(), DEFAULT_EXTRA_VIEWS[len(self.extra_views)]))
@@ -3799,7 +3877,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
                                         self.show_measures_act, self.arch_plan_act, *self._map_actions(), None,
                                         clear])
         self.view_bar_widget.layoutChanged.connect(lambda i: self.choose_layout(i + 1))
-        self.view_bar_widget.fitClicked.connect(self.reset_view)
+        self.view_bar_widget.fitClicked.connect(lambda: self.reset_view(animate=True))
         # compact (2026-12-11): the switch goes in the top bar; the views' pickers, Fit and Show end the tool row
         self.top_bar.add_view_switch(self.view_bar_widget)
         self.view_bar_widget.add_view_pickers(self.view_bar)
@@ -4674,6 +4752,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
                 dlg.draw_toggle_btn.setChecked(False)
                 dlg.draw_toggle_btn.setText("Draw Beam / Rafter in 3D View (Click A → B)")
                 dlg.draw_toggle_btn.blockSignals(False)
+        self._cancel_active_drag()
         self._cancel_drawing()
         self._circle_center = None
         self._last_drag = None
@@ -4918,6 +4997,10 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         self.plotter.iren.interactor.GetCommand(self._obs[name]).SetAbortFlag(1)
 
     def _on_left_press(self, obj, _event):
+        if hasattr(self, "_hover_pacer"):
+            self._hover_pacer.cancel()
+        if hasattr(self, "_drag_pacer"):
+            self._drag_pacer.cancel()
         x, y = obj.GetEventPosition()
         self._press_pos = (x, y)
         if self.is_texture_positioning() and self._texpos_press(x, y):
@@ -4945,43 +5028,16 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         elif self.click_mode in DRAG_TOOLS and self._begin_drag(x, y):
             self._abort("press")
 
-    def _on_mouse_move(self, obj, _event):
-        x, y = obj.GetEventPosition()
+    def _drag_update_paced(self, x, y):
         if self._drag is not None:
             self._drag_update(x, y)
-            self._abort("move")
-            return
-        if self._photo_place_move(x, y):
-            self._abort("move")
-            return
-        if self.is_texture_positioning():
-            self._last_mouse = (x, y)
-            if self._texpos_move(x, y):
-                self._abort("move")
+
+    def _hover_update_paced(self, x, y):
+        if self._drag is not None or getattr(self, "is_presenting", False):
             return
         if self.is_placing_image():
-            self._last_mouse = (x, y)
             with self.glass.held(), one_redraw(self):
                 self._imgplace_move(x, y)
-            return
-        self._last_mouse = (x, y)
-        # Fast path when moving the cursor idly in passive modes with no active drawing/handles/CAD prompt:
-        # avoids context-manager and glass-hold churn at 60-120 Hz.
-        if (
-            self.click_mode in ("select", "present", "orbit", "pan", "zoom", "look", "walk",
-                                "paint", "place", "eraser", "text", "roof")
-            and not self._draw_pts
-            and self._tape_start is None
-            and self._face_draw is None
-            and self._handles_key is None
-            and getattr(self, "_photo_grip_key", None) is None
-            and getattr(self, "_photo_place", None) is None
-            and getattr(self, "_ask", None) is None
-            and getattr(self, "_cut", None) is None
-            and getattr(self, "_su_state", None) is None
-            and getattr(self, "_axes_pick", None) is None
-            and getattr(self, "_placing", None) is None
-        ):
             return
         # the preview, axis guide, snap marker and ghosts below each drew a frame of their own (up to four a move):
         # one at the end is enough. The glass panels read that frame once the mouse rests (a preview changes nothing
@@ -5006,6 +5062,45 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             self._room_move(x, y)  # the Room tool's second corner (ui/roomtool.py)
             self._mf_mouse_move(x, y)  # Manual 3D Framing stick preview (ui/manual_framing_dialog.py)
 
+    def _on_mouse_move(self, obj, _event):
+        x, y = obj.GetEventPosition()
+        if self._drag is not None:
+            self._drag_pacer.push(x, y)
+            self._abort("move")
+            return
+        if self._photo_place_move(x, y):
+            self._abort("move")
+            return
+        if self.is_texture_positioning():
+            self._last_mouse = (x, y)
+            if self._texpos_move(x, y):
+                self._abort("move")
+            return
+        if self.is_placing_image():
+            self._last_mouse = (x, y)
+            self._hover_pacer.push(x, y)
+            return
+        self._last_mouse = (x, y)
+        # Fast path when moving the cursor idly in passive modes with no active drawing/handles/CAD prompt:
+        # avoids context-manager and glass-hold churn at 60-120 Hz.
+        if (
+            self.click_mode in ("select", "present", "orbit", "pan", "zoom", "look", "walk",
+                                "paint", "place", "eraser", "text", "roof")
+            and not self._draw_pts
+            and self._tape_start is None
+            and self._face_draw is None
+            and self._handles_key is None
+            and getattr(self, "_photo_grip_key", None) is None
+            and getattr(self, "_photo_place", None) is None
+            and getattr(self, "_ask", None) is None
+            and getattr(self, "_cut", None) is None
+            and getattr(self, "_su_state", None) is None
+            and getattr(self, "_axes_pick", None) is None
+            and getattr(self, "_placing", None) is None
+        ):
+            return
+        self._hover_pacer.push(x, y)
+
     def _on_left_release(self, obj, _event):
         """Release seen by the interactor: ends drags (the camera never had the mouse then)."""
         if self.is_texture_positioning() and self._texpos_release(*obj.GetEventPosition()):
@@ -5016,7 +5111,13 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             self._abort("release")
             return
         if self._drag is not None:
-            self._end_drag()
+            if hasattr(self, "_drag_pacer"):
+                self._drag_pacer.flush()
+            if self._drag is not None:
+                self._end_drag()
+            else:
+                self._drag_proxy_cleanup()
+                self._press_pos = None
             self._abort("release")
             return
         if self.click_mode == "freehand" and self._su_draw_release(*obj.GetEventPosition()):
@@ -5670,6 +5771,18 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             return round(v / step) * step if step else v
 
         prj = self.project
+        gpu_sess = d.get("_gpu_session")
+        if gpu_sess is None and d.get("_gpu_tried") is not True and d["kind"] in ("move", "rotate", "scale"):
+            d["_gpu_tried"] = True
+            if can_use_gpu_proxy(self, d):
+                sess = GpuDragSession(self, d)
+                if sess.activate():
+                    d["_gpu_session"] = sess
+                    self._active_gpu_drag = sess
+                    gpu_sess = sess
+        defer_active = gpu_sess is not None and gpu_sess.active
+        if defer_active:
+            prj._defer_rebuild = gpu_sess
         try:
             if d["kind"] == "roof":
                 h = max(0.5, snap(d["h0"] + line_ray_param(d["pos"], d["dir"], o, ray)))
@@ -5730,6 +5843,7 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
                         f = max(0.1, round(f * 10.0) / 10.0)
                     prj.scale_items(d["ids"], d.get("mids", []), f, origin=tuple(d["origin"]), checkpoint=False,
                                     base=d["base"])
+                    d["scale_factor"] = f
                     msg = f"Scale × {f:.2f} · type a factor to make it exact"
                 else:
                     a = math.degrees(math.atan2(p[1] - d["origin"][1], p[0] - d["origin"][0]) - d["a0"])
@@ -5743,14 +5857,50 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         except ValueError as e:
             self.statusBar().showMessage(str(e))
             return
-        with one_redraw(self):  # model, stickers and outlines, drawn once
-            self.render_model()
-            self.render_stickers()
-            self.render_outlines()
-            if hasattr(self, "render_photo_grips"):
-                self.render_photo_grips(render=False)
-            if self.click_mode == "scalebld" and d["kind"] == "move" and hasattr(self, "_grip_refresh"):
-                self._grip_refresh(force=True)
+        finally:
+            if defer_active:
+                prj._defer_rebuild = None
+        if defer_active:
+            mat = drag_transform_matrix(prj, d)
+            if mat is not None and gpu_sess.apply(mat):
+                with self.glass.held(), one_redraw(self):
+                    if hasattr(self, "render_photo_grips"):
+                        self.render_photo_grips(render=False)
+                    if self.click_mode == "scalebld" and d["kind"] == "move" and hasattr(self, "_grip_refresh"):
+                        self._grip_refresh(force=True)
+                    self.plotter.render()
+                self.statusBar().showMessage(msg)
+                return
+            # Could not compute GPU matrix (unexpected state): tear down proxy cleanly and fall back
+            gpu_sess.cleanup()
+            d.pop("_gpu_session", None)
+            self._active_gpu_drag = None
+        drag_bids = set(d.get("ids") or ())
+        drag_mids = set(d.get("mids") or ())
+        if hasattr(prj, "_with_attached"):
+            drag_mids = set(prj._with_attached(drag_bids, drag_mids))
+        base_models = (d.get("base") or {}).get("models")
+        if base_models:
+            drag_mids |= set(base_models)
+        stickers_affected = any(
+            (st.building_id is not None and st.building_id in drag_bids)
+            or (st.model_id is not None and st.model_id in drag_mids)
+            for st in prj.stickers
+        )
+        prev_fast = self._in_fast_drag
+        self._in_fast_drag = True
+        try:
+            with self.glass.held(), one_redraw(self):  # model, stickers and outlines, drawn once
+                self.render_model()
+                if stickers_affected:
+                    self.render_stickers()
+                self.render_outlines()
+                if hasattr(self, "render_photo_grips"):
+                    self.render_photo_grips(render=False)
+                if self.click_mode == "scalebld" and d["kind"] == "move" and hasattr(self, "_grip_refresh"):
+                    self._grip_refresh(force=True)
+        finally:
+            self._in_fast_drag = prev_fast
         self.statusBar().showMessage(msg)
 
     def _begin_item_drag(self, hit):
@@ -5797,13 +5947,24 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         return True
 
     def _end_drag(self):
+        if hasattr(self, "_drag_pacer"):
+            self._drag_pacer.cancel()
         d, self._drag = self._drag, None
         self._press_pos = None
+        sess = d.pop("_gpu_session", None) if isinstance(d, dict) else None
+        if sess is None:
+            sess = getattr(self, "_active_gpu_drag", None)
+        self._active_gpu_drag = None
+        if sess is not None:
+            sess.cleanup()
+        self._drag_hidden_bids = set()
         self._clear_lock_line()  # an arrow key's axis lock lasts one drag
         if hasattr(self, "_infer_clear"):
             self._infer_lock = None
             self._infer_result = None
             self._infer_clear(render=True)
+        if d is None:
+            return
         if d["kind"] == "photo_grip":  # direct corner/side/rotate handle on a ground photo (ui/photo_grips.py)
             return self._photo_grip_drag_end(d)
         if d.get("room"):  # a room's box or a Wall pull (ui/roomtool.py)
@@ -6015,6 +6176,9 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
                     poly_mesh(np.vstack(verts), np.vstack(faces)), color="black", opacity=0.45,
                     lighting=False, pickable=False, name="shadows", reset_camera=False,
                 )
+                # Flat ground shadow drawn with solid geometry (still alpha-blended at 45 %): prevents VTK from
+                # running 4-6 full-scene depth-peeling passes on every orbit/pan/zoom/drag frame when shadows are on.
+                self._shadow_actor.ForceOpaqueOn()
                 self._shadow_cache_key = cache_key
         if render:
             self.plotter.render()
@@ -6428,6 +6592,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
             self._save_panel_layout()  # each side open or folded, and its width, for the next start
         except Exception:  # never let a settings problem stop the window from closing
             pass
+        self._stop_nav_motion()
+        self._drag_proxy_cleanup()
         if hasattr(self, "stop_present_explore"):
             self.stop_present_explore(restore_camera=False)
         if hasattr(self, "stop_escalator_animations"):

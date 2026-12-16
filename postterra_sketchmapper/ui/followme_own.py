@@ -1,10 +1,10 @@
 """Follow Me with a shape and a path of your own (a part of SketchUpTools; the geometry is followme.py).
 
-☰ Tools > Follow Me > Your own shape and path: click the face that is the shape (its corner, or its middle,
-nearest the click rides on the path), then click the path's points and press Enter, or click the first point again to
-close it. Alt+click a face instead: the shape runs all the way round its edge (a roof, or a door or window drawn on a wall). A length typed while
-the path is being drawn places its next point; a number typed afterwards makes the result that many times as big, and
-Tab puts it on the other side of the path.
+☰ Tools > Follow Me > Your own shape and path: click the face that is the shape (its corner, or its middle, nearest
+the click rides on the path), then click the path's points and press Enter, or click the first point again to close
+it. Alt+click a face instead: the shape runs all the way round its edge (a roof, or a door or window drawn on a
+wall). A length typed while the path is being drawn places its next point; a number typed afterwards makes the
+result that many times as big, and Tab puts it on the other side of the path.
 """
 from __future__ import annotations
 

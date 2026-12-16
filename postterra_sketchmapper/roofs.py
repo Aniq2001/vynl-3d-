@@ -53,7 +53,7 @@ class RoofSpec:
     ridge: tuple = ()
     extra: dict = field(default_factory=dict)
     from_kind: str = ""
-    locked: bool = False  # locked to its walls: fitted to them when they change; free (False) stays where it is
+    locked: bool = True  # locked to its walls by default: fitted to them when they change; free (False) stays where it is
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -62,8 +62,7 @@ class RoofSpec:
         if "addons" in extra and extra["addons"]:
             extra["addons"] = [dict(a, xy=[float(a["xy"][0]), float(a["xy"][1])]) for a in extra["addons"]]
         d["extra"] = extra
-        if not self.locked:  # saved only when locked: a free roof saves as before the lock (old files: free)
-            del d["locked"]
+        d["locked"] = bool(self.locked)
         return d
 
     @classmethod
@@ -304,6 +303,20 @@ def _axes(F: Polygon, turn: bool, flip: bool = False):
     if turn:
         a, b, L, Wd = b, a, Wd, L
     return c, a, (-b if flip else b), L, Wd
+
+
+def oriented_spec(spec: RoofSpec, F0: Polygon, F1: Polygon) -> RoofSpec:
+    """Keep *spec*'s across-axis pointing the same way when the walls' top changes from *F0* to *F1*, so pushing a
+    gable end inward past square doesn't rotate the ridge 90 degrees or flip a shed roof backwards."""
+    if spec.kind in ("custom", "drawn", "flat", "spire") or F0 is None or F1 is None or F0.is_empty or F1.is_empty:
+        return spec
+    _c, _a, b0, _L, _W = _axes(F0, spec.turn, spec.flip)
+    turn = spec.turn
+    _c, a1, b1, _L, _W = _axes(F1, turn)
+    if abs(float(b0 @ a1)) > abs(float(b0 @ b1)) + 1e-9:
+        turn = not turn
+        _c, a1, b1, _L, _W = _axes(F1, turn)
+    return replace(spec, turn=turn, flip=bool(float(b0 @ b1) < 0.0))
 
 
 def _spec_transformed(spec: RoofSpec, F0: Polygon, F1: Polygon, a) -> RoofSpec:

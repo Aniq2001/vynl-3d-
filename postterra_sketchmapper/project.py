@@ -1609,6 +1609,27 @@ class Project(GroupOps):
         r = b1.roof
         return self._put_roof(b0, replace(b1, roof=replace(r, spec=replace(r.spec, locked=bool(locked)))), checkpoint)
 
+    def align_roof_to_walls(self, bid: int, checkpoint: bool = True) -> Building:
+        """Refit building *bid*'s roof flush onto its current walls' top (one undo step), keeping its locked/free
+        setting unchanged so both free and locked roofs can be snapped back flush to the walls anytime."""
+        from . import roofs
+
+        b0, b1 = self._roof_piece(bid)
+        r = b1.roof
+        F, eave = roofs.walls_top(b1.solid, b1.polygon, b1.roof_z)
+        if r.fits(F, eave):
+            return b1
+        if r.parametric:
+            new, note = self._refit_roof_piece(r, F, eave)
+        else:
+            dx = float(F.centroid.x - r.outline.centroid.x)
+            dy = float(F.centroid.y - r.outline.centroid.y)
+            dz = float(eave - r.eave)
+            moved = r.transformed(_translation(dx, dy, dz))
+            new = replace(moved, outline=F, eave=eave)
+            note = ""
+        return self._put_roof(b0, self._with_roof(b1, new), checkpoint, note)
+
     def set_roof_size(self, bid: int, width=None, length=None, height=None, checkpoint: bool = True) -> Building:
         """Building *bid*'s roof made *width* across its ridge and *length* along it (eaves to eaves), and *height*
         high (roof_alone.height_of): one undo step; the walls stay as they are. A locked roof's width and length are
@@ -1833,7 +1854,7 @@ class Project(GroupOps):
         q = np.asarray(point, float).copy()
         q[2] = b0.roof.eave - 0.01  # the wall under it, on the same plane
         if b0.roof.parametric:
-            return self._face_edit(bid, lambda s: self.pushed_face(s, q, n, distance, soft), checkpoint, base)
+            return self._face_edit(bid, lambda s: self.pushed_face(s, q, n, distance, soft, copy), checkpoint, base)
         return self._push_both(b0, q, point, n, distance, soft, checkpoint)
 
     def pushed_face(self, s: Solid, point, normal, distance: float, soft: float | None = None,
@@ -3040,13 +3061,46 @@ class Project(GroupOps):
         dims_follow.follow(self)  # dimensions go with the corners they measure
         return self.building_mesh
 
+    @staticmethod
+    def _refit_roof_piece(r, F, eave: float) -> tuple:
+        """(piece, note): refit roof piece *r* onto walls' top (*F*, *eave*), preserving its ridge orientation and
+        recutting any roof CutZones. Falls back to shifting *r* vertically when hand-made or unable to rebuild."""
+        from . import roofs, wallcut
+
+        if r.fits(F, eave):
+            return r, ""
+        dz = eave - r.eave
+        new = None
+        if r.parametric:
+            spec = roofs.oriented_spec(r.spec, r.outline, F)
+            if spec.kind == "drawn":  # its ridge goes up and down with the eaves
+                spec = replace(spec, ridge=tuple((x, y, z + dz) for x, y, z in spec.ridge))
+            try:
+                new = roofs.build(spec, F, eave)
+                if r.solid.zones:
+                    up = _translation(0.0, 0.0, dz)
+                    s, _kept, _lost = wallcut.recut(new.solid, [c.transformed(up) for c in r.solid.zones],
+                                                    floor=-math.inf)
+                    new = replace(new, solid=s)
+            except (FaceError, ValueError):
+                new = None
+        if new is not None:
+            return new, ""
+        moved = r.moved_z(dz)
+        note = ""
+        if r.parametric or not moved.fits(F, eave):  # a hand-made roof just moved with the eaves fits
+            note = ("The roof no longer fits the walls, so it stays as it was. Pick a "
+                    "roof type to fit it again.")
+        new = replace(moved if not moved.parametric else moved.with_solid(moved.solid), outline=F, eave=eave)
+        return new, note
+
     def _refit_roofs(self):
         """Each roof piece locked to its walls (RoofSpec.locked) fitted to them again when they changed (a wall
         pushed, the height changed): a roof made from settings is made again on them (its cuts made again); a roof
         edited by hand, or one its settings can't make there, stays as it was, moved up or down with the eaves, and
         last_roof_note says so. A free roof stays where it is (roof_alone.py). Never raises; also keeps each
         building's top_z (walls and roof together)."""
-        from . import roofs, wallcut
+        from . import roofs
 
         self.last_roof_note = ""
         for i, b in enumerate(self.buildings):
@@ -3055,29 +3109,9 @@ class Project(GroupOps):
                 continue
             F, eave = roofs.walls_top(b.solid, b.polygon, b.roof_z) if r.spec.locked else (r.outline, r.eave)
             if not r.fits(F, eave):  # (a free roof always fits: it stays where it is)
-                dz = eave - r.eave
-                new = None
-                if r.parametric:
-                    spec = r.spec
-                    if spec.kind == "drawn":  # its ridge goes up and down with the eaves
-                        spec = replace(spec, ridge=tuple((x, y, z + dz) for x, y, z in spec.ridge))
-                    try:
-                        new = roofs.build(spec, F, eave)
-                        if r.solid.zones:
-                            up = _translation(0.0, 0.0, dz)
-                            s, _kept, _lost = wallcut.recut(new.solid, [c.transformed(up) for c in r.solid.zones],
-                                                            floor=-math.inf)
-                            new = replace(new, solid=s)
-                    except (FaceError, ValueError):
-                        new = None
-                if new is None:
-                    moved = r.moved_z(dz)
-                    if r.parametric or not moved.fits(F, eave):  # a hand-made roof just moved with the eaves fits
-                        self.last_roof_note = ("The roof no longer fits the walls, so it stays as it was. Pick a "
-                                               "roof type to fit it again.")
-                    new = replace(moved if not moved.parametric else moved.with_solid(moved.solid), outline=F,
-                                  eave=eave)
-                r = new
+                r, note = self._refit_roof_piece(r, F, eave)
+                if note:
+                    self.last_roof_note = note
             walls_top_z = float(b.solid.vertices[:, 2].max()) if b.solid is not None else float(b.roof_z)
             top = max(walls_top_z, r.top())
             if r is not b.roof or b.top_z is None or abs(b.top_z - top) > 1e-9:

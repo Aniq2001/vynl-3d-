@@ -7,6 +7,7 @@ Protractor and Rotated Rectangle.
   get it too. The *lathe* profiles (dome, onion dome, spire, column, drum, finial) spin round where you click: on a
   roof a dome grows to fit the roof (Shift+click: the middle of the roof). Then type a size: a factor like ``1.5``
   for a moulding, the radius (``3``) or radius and height (``3,5``) for a dome. Tab picks the next profile.
+  *Your own shape and path*: click a face, then the path's points (ui/followme_own.py).
 * **3D Text** (☰ Tools > 3D Text…): type the text, choose font, height and depth (or flat), then click a wall (the
   letters stand on it, reading along it), a roof or the ground (they lie on it, reading across the screen).
 * **Position Camera** (View > Camera): click where to stand: your eye goes 1.68 m (SketchUp's 5' 6") above that
@@ -29,6 +30,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from .. import sketchup_shapes as ss
+from .followme_own import OWN, OWN_LABEL, FollowMeOwn
 from .sandbox_tools import SANDBOX_HINTS, SANDBOX_INSTRUCTOR, SANDBOX_LABELS, SandboxTools
 
 EYE_HEIGHT = 1.676  # m: SketchUp's 5' 6"
@@ -50,6 +52,8 @@ TOOL_HINTS = {
 INSTRUCTOR_TEXTS = {
     "followme": ("Run a profile round a building or spin it round a point (SketchUp's Follow Me).",
                  ["Pick a profile in ☰ Tools > Follow Me (or press Tab).",
+                  "Your own shape and path: click the face that is the shape, click the path's points and press Enter; "
+                  "or Alt+click a face to go round its edge.",
                   "Click a building: cornice, eaves, gutter and parapet go round its roof edge, a plinth round its "
                   "foot, a band at the height you click on a wall.",
                   "For a dome, spire or column, click a roof or the ground.", "Type a size to change the last one."],
@@ -295,7 +299,7 @@ class _WalkKeys(QtCore.QObject):
 
 
 # ---------------------------------------------------------------------------------------------- the mixin
-class SketchUpTools(SandboxTools):
+class SketchUpTools(FollowMeOwn, SandboxTools):
     def _init_sketchup_tools(self):
         from .. import gui as _gui
         from . import tray as _tray
@@ -336,6 +340,9 @@ class SketchUpTools(SandboxTools):
         self.text3d_act.triggered.connect(lambda *_: self.open_3d_text())
         self.followme_menu = QtWidgets.QMenu("Follow Me", self)
         self.followme_menu.setToolTipsVisible(True)
+        a = self.followme_menu.addAction(OWN_LABEL, lambda: self.followme_choose(OWN))
+        a.setToolTip("Follow Me with any shape you drew: click its face, then click the path (or Alt+click a face to "
+                     "go round its edge)")
         self.followme_menu.addSection("Round a building")
         for key, p in ss.SWEEP_PROFILES.items():
             a = self.followme_menu.addAction(profile_icon(p["pts"]), p["name"], lambda k=key: self.followme_choose(k))
@@ -407,7 +414,9 @@ class SketchUpTools(SandboxTools):
         st = self._su_state
         if st is None or st.get("mode") != self.click_mode:
             return
-        if st["mode"] == "protractor":
+        if st["mode"] == "followme":
+            self._own_move(x, y)
+        elif st["mode"] == "protractor":
             self._protractor_preview(x, y)
         elif st["mode"] == "rrect":
             self._rrect_preview(x, y)
@@ -474,8 +483,10 @@ class SketchUpTools(SandboxTools):
     # ------------------------------------------------------------------ Follow Me
     def followme_choose(self, key):
         """☰ Tools > Follow Me > a profile: the tool, with that profile."""
-        if key not in ss.SWEEP_PROFILES and key not in ss.LATHE_PROFILES:
+        if key != OWN and key not in ss.SWEEP_PROFILES and key not in ss.LATHE_PROFILES:
             raise KeyError(key)
+        self._own_reset()
+        self._fm_last = None  # a size typed now is for the new profile
         self.fm_profile = key
         self.fm_scale = 1.0
         if self.click_mode != "followme":
@@ -488,6 +499,8 @@ class SketchUpTools(SandboxTools):
 
     def _followme_hint(self):
         key = self.fm_profile
+        if key == OWN:
+            return self._own_hint()
         name = self._followme_profile()["name"]
         if key in ss.SWEEP_PROFILES:
             self._hint(f"Follow Me · {name}: click a building · Shift+click a wall: at that height · Tab: next "
@@ -497,7 +510,9 @@ class SketchUpTools(SandboxTools):
                        "profile · then type the radius (or radius,height)")
 
     def next_followme_profile(self):
-        keys = list(ss.SWEEP_PROFILES) + list(ss.LATHE_PROFILES)
+        if self.fm_profile == OWN and self._own_tab():
+            return
+        keys = [*ss.SWEEP_PROFILES, *ss.LATHE_PROFILES, OWN]
         self.followme_choose(keys[(keys.index(self.fm_profile) + 1) % len(keys)])
 
     def _shift(self) -> bool:
@@ -505,6 +520,8 @@ class SketchUpTools(SandboxTools):
 
     def _followme_click(self, x, y) -> bool:
         key = self.fm_profile
+        if key == OWN:
+            return self._own_click(x, y)
         hit = None if self._in_plan(x, y) else self._model_hit(x, y)
         if key in ss.LATHE_PROFILES:
             return self._lathe_click(hit, x, y)
@@ -598,6 +615,8 @@ class SketchUpTools(SandboxTools):
         return m
 
     def _followme_typed(self, text) -> bool:
+        if self.fm_profile == OWN:
+            return self._own_typed(text)
         last = self._fm_last
         nums = _numbers(text)
         if last is None or not nums or any(v <= 0 for v in nums):

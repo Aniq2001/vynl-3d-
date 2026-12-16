@@ -88,16 +88,28 @@ def test_long_names_wrap_so_no_kind_widens_the_panel(qapp):
     assert tile_text("Fleur-de-lis cresting") == "Fleur-de-lis\ncresting"
     assert tile_text("Budded cross") == "Budded cross" and tile_text("Two-storey house") == "Two-storey house"
     assert all(max(len(s) for s in tile_text(d.name).split("\n")) <= 16 for d in ds.DESIGNS if " " in d.name)
+    # measured in the app's own font and style: with no look on yet (this test run alone) a hidden run has no fonts
+    # and every letter is a box of one width, so a name too wide in the real app went unseen
+    from postterra_sketchmapper.sketchup_shapes import ensure_font
+    from postterra_sketchmapper.ui import theme
+    from postterra_sketchmapper.ui.appearance import preset
+
+    ensure_font("Segoe UI")
+    before = qapp.styleSheet()
+    qapp.setStyleSheet(theme.stylesheet(preset("light")))
     panel = DesignsPanel()
     widths = {}
-    for kind in ds.CATEGORIES:
-        panel.show_kind(kind, clear_search=True)
-        panel.grid.invalidate()
-        panel.grid.activate()
-        widths[kind] = panel.grid.minimumSize().width()
-        assert all(panel.tiles[k].name == ds.BY_KEY[k].name for k in panel.shown())
-    assert max(widths.values()) <= 1.15 * widths["Buildings"], widths
-    panel.deleteLater()
+    try:
+        for kind in ds.CATEGORIES:
+            panel.show_kind(kind, clear_search=True)
+            panel.grid.invalidate()
+            panel.grid.activate()
+            widths[kind] = panel.grid.minimumSize().width()
+            assert all(panel.tiles[k].name == ds.BY_KEY[k].name for k in panel.shown())
+    finally:
+        panel.deleteLater()
+        qapp.setStyleSheet(before)
+    assert max(widths.values()) <= 1.1 * widths["Buildings"], widths
 
 
 # ------------------------------------------------------------------ the pieces

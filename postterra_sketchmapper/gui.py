@@ -2994,6 +2994,9 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
 
     def _cancel_active_drag(self):
         """Tear down any active GPU or regular drag cleanly and refresh deferred scene visuals."""
+        if isinstance(getattr(self, "_drag", None), dict) and self._drag.get("room"):
+            self._drag_pacer.cancel()
+            return  # the Room tool puts its own pull back (ui/roomtool._room_mode_changed): it needs the drag
         if getattr(self, "_active_gpu_drag", None) is not None or getattr(self, "_drag", None) is not None:
             had_gpu = getattr(self, "_active_gpu_drag", None) is not None
             drag = self._drag
@@ -5137,6 +5140,8 @@ class MainWindow(PresentExploreTools, EscalatorAnimTools, ModelTextureTools, Pro
         x, y = obj.GetEventPosition()
         if self._drag is not None:
             self._drag_pacer.push(x, y)
+            if self.synchronous:  # a scripted run or a test reads the result right after the move
+                self._drag_pacer.flush()
             self._abort("move")
             return
         if self._photo_place_move(x, y):

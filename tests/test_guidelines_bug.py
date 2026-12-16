@@ -7,6 +7,7 @@ horizontal drags, explicit negative distances, and all camera angles.
 """
 import numpy as np
 import pytest
+from PySide6 import QtCore
 from PySide6.QtCore import Qt
 
 _KEEP = []
@@ -25,6 +26,8 @@ def _base_win(qapp, tmp_path_factory):
     yield w
     w._may_close = lambda: True
     w.close()
+    w.deleteLater()  # the tidy-up after each test (conftest) leaves a window the whole file shares
+    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
     if old_home is None:
         os.environ.pop("POSTTERRA_HOME", None)
     else:

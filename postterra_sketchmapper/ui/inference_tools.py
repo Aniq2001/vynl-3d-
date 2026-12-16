@@ -560,7 +560,7 @@ class InferenceTools:
                 not hasattr(self, "_move_lock") or self._move_lock(d) is None
             )
             in_draw = (
-                getattr(self, "click_mode", None) in ("poly", "rect", "circle", "shape", "line")
+                getattr(self, "click_mode", None) in ("poly", "rect", "circle", "ngon", "shape", "line")
                 or (getattr(self, "command_running", False) and getattr(self, "_ask", None) is not None
                     and getattr(self._ask, "kind", None) in ("point", "points"))
             )

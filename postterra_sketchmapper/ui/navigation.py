@@ -432,8 +432,8 @@ class NavigationTools:
                                  "Esc: stop what the tool is doing (again: back to Select)")
         self.zoom_extents_act = action("Zoom Extents", ["Shift+Z", "Ctrl+Shift+E", "Home"], self.reset_view,
                                        "Zoom Extents (Shift+Z): fit everything in the view")
-        self.back_edges_act = action("Back Edges (X-ray)", ["K"], self.toggle_back_edges,
-                                     "Back Edges (K): see the edges behind the faces")
+        self.back_edges_act = action("Back Edges", ["K"], self.toggle_back_edges,
+                                     "Back Edges (K): the edges behind the faces as dashed lines")
         self.back_edges_act.setCheckable(True)
         self.select_all_act = action("Select All", ["Ctrl+A"], self.select_all)
         self.select_none_act = action("Select None", ["Ctrl+T"], self.select_none)
@@ -490,15 +490,6 @@ class NavigationTools:
                     or getattr(self, "_grip", None) is not None  # a Scale grip's stretch (ui/scalegrips.py)
                     or getattr(self, "_photo_place", None) is not None  # 2-click photo placement (ui/photo_grips.py)
                     or (hasattr(self, "_roof_busy") and self._roof_busy()))  # a roof being edited (ui/rooftools.py)
-
-    def toggle_back_edges(self):
-        """K: the edges behind the faces (X-ray), or back to the face style before it."""
-        if self.face_style == "xray":
-            self.set_face_style(getattr(self, "_style_before_xray", "textured"))
-        else:
-            self._style_before_xray = self.face_style
-            self.set_face_style("xray")
-        self.back_edges_act.setChecked(self.face_style == "xray")
 
     def select_all(self):
         self._select_everything()

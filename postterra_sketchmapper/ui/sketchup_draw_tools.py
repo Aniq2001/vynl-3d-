@@ -386,7 +386,9 @@ class SketchUpDrawTools:
     def _su_draw_lift(self, fd) -> np.ndarray:
         if fd is not None:
             return _unit_normal(fd["normal"]) * 0.02
-        return np.array([0.0, 0.0, 0.05], dtype=float)
+        gz = float(self.project.ground_z())
+        dz = (self._ground_preview_z(gz) - gz) if hasattr(self, "_ground_preview_z") else 0.05
+        return np.array([0.0, 0.0, dz], dtype=float)
 
     def _su_draw_log(self, msg: str):
         bar = getattr(self, "cmd_bar", None)

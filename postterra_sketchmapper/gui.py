@@ -74,7 +74,7 @@ from .ui.extension_tools import EXT_CLICK_TOOLS, ExtensionTools
 from .ui.survey_tools import SurveyTools
 from .ui.roomtool import RoomTools
 from .ui.scalegrips import ScaleGrips
-from .ui.photo_grips import PhotoGrips, is_only_photo_grounds
+from .ui.photo_grips import PhotoGrips, is_only_photo_grounds, is_photo_ground
 from .ui.inference_tools import InferenceTools
 from .ui.pinpoint_tools import PinpointTools
 from .ui.turntools import TurnTools
@@ -5474,11 +5474,12 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             return self._room_click(x, y, ctrl)
         if mode == "cut":  # a shape on a wall, then pushed in, pulled out or through (ui/cuttools.py)
             return self._cut_click(x, y, ctrl)
-        if mode == "line" and self._face_draw is None and (
-                self._in_plan(x, y) or not self.model_actors or self._model_hit(x, y) is None):
-            self.set_mode("poly")  # SketchUp's Line on open ground: an outline that closes into a new building
-            self._hint("Line on the ground draws a new building · click the corners, then the first corner or Enter")
-            return self._poly_click(x, y)
+        if mode == "line" and self._face_draw is None:
+            hit = None if (self._in_plan(x, y) or not self.model_actors) else self._model_hit(x, y)
+            if hit is None or hit.get("bid") is None or hit.get("mid") is not None:
+                self.set_mode("poly")  # SketchUp's Line on open ground / GeoTIFF: closes into a new building
+                self._hint("Line on the ground draws a new building · click the corners, then the first corner or Enter")
+                return self._poly_click(x, y)
         if self._in_plan(x, y):
             if mode in ("pushpull", "paint", "place", "move", "section", "line", "offset"):
                 self._hint("Use the 3D view for this tool")
@@ -5682,6 +5683,27 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self.plotter.remove_actor(name, render=False)
         self.plotter.render()
 
+    def _ground_preview_z(self, base_z=None, offset: float = 0.05) -> float:
+        """Z elevation for ground drawing previews so cyan lines stay cleanly above any visible GeoTIFF / photo ground."""
+        z = float(self.project.ground_z() if base_z is None else base_z)
+        top = z
+        hidden = set(getattr(self, "hidden_models", ()))
+        if hasattr(self, "_hidden_now"):
+            try:
+                hidden |= set(self._hidden_now()[1])
+            except Exception:
+                pass
+        for m in getattr(self.project, "models", ()):
+            if m.id in hidden or not is_photo_ground(m):
+                continue
+            try:
+                hi_z = float(m.bounds()[1][2])
+                if np.isfinite(hi_z) and hi_z > top:
+                    top = hi_z
+            except Exception:
+                pass
+        return top + float(offset)
+
     def _show_preview(self, lines, label_pts, labels):
         mesh = lines_mesh(lines)
         kept_ren, line, label = getattr(self, "_preview_kept", None) or (None, None, None)
@@ -5694,6 +5716,9 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         else:  # both pieces first, then one frame (each add would otherwise draw a whole frame of its own)
             line = self.plotter.add_mesh(mesh, color="#00e5ff", line_width=3, pickable=False, name="preview",
                                          reset_camera=False, lighting=False, render=False)
+            mapper = line.GetMapper()
+            if mapper is not None and hasattr(mapper, "SetRelativeCoincidentTopologyLineOffsetParameters"):
+                mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-2.0, -8.0)
             label = self.plotter.add_point_labels(np.asarray(label_pts, float), labels, name="preview_label",
                                                   font_size=13, text_color="white", shape_color="#00718a",
                                                   shape_opacity=0.85, show_points=False, always_visible=True,
@@ -5715,7 +5740,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         p = self._ground_point(x, y)
         if p is None or not self._draw_pts:
             return
-        z = p[2] + 0.05
+        z = self._ground_preview_z(p[2])
         anchor = self._draw_pts[0] if self.click_mode == "rect" else self._draw_pts[-1]
         cur = self._cad_xy(p[:2], np.array([*anchor, p[2]]), (x, y))[0]
         first = self._draw_pts[0]

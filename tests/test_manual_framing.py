@@ -196,4 +196,5 @@ def test_mainwindow_manual_framing_e2e(qapp):
 
         dlg.close()
     finally:
+        win._may_close = lambda: True  # never ask to save: the question would wait for ever
         win.close()

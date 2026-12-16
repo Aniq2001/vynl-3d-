@@ -234,8 +234,10 @@ def paste_snapshot(
     target_pos=None,
     *,
     parent_group: int | None = None,
+    checkpoint: bool = True,
 ) -> tuple[list[int], list[int]]:
-    """Clone all items from *snap* into *prj* under a single `prj.checkpoint()` undo step.
+    """Clone all items from *snap* into *prj* under a single `prj.checkpoint()` undo step (none of its own with
+    *checkpoint* False: the caller has made one, for several pastes undone together).
 
     - Shifts everything by *offset* `(dx, dy, dz)` (default `(0.5, 0.5, 0.0)`), OR if *target_pos* is given, places
       the selection centred in XY at `target_pos[:2]` (and with its lowest Z at `target_pos[2]` when a 3rd coordinate
@@ -273,7 +275,8 @@ def paste_snapshot(
 
     a = _translation(dx, dy, dz)
 
-    prj.checkpoint()
+    if checkpoint:
+        prj.checkpoint()
 
     # Ensure every layer referenced by the snapshot exists in prj
     snap_layers = snap.get("layers") or {}

@@ -824,9 +824,9 @@ def array_selection(
             if i1 == 0 and i2 == 0:
                 continue
             off = v1 * float(i1) + v2 * float(i2)
-            res = paste_snapshot(prj, snap, offset=tuple(float(c) for c in off), checkpoint=False)
-            new_b.extend(res.get("building_ids", []))
-            new_m.extend(res.get("model_ids", []))
+            bids, mids = paste_snapshot(prj, snap, offset=tuple(float(c) for c in off), checkpoint=False)
+            new_b.extend(bids)
+            new_m.extend(mids)
 
     return {
         "building_ids": new_b,

@@ -98,6 +98,207 @@ class EditRecipe:
     denoise: float = 0.0          # 0..100 (edge-preserving / bilateral-like smoothing)
     upscale: float = 1.0          # 1.0, 1.5, 2.0 (clamped 0.25..4.0)
     location_locked: bool = True  # lock georeference / world coordinates across all edits
+    rotation_deg: float = 0.0     # -180..+180 degrees clockwise (oriented crop angle, or full-image CW rotation)
+    scale_x: float = 1.0          # 0.25..4.0 horizontal scale factor
+    scale_y: float = 1.0          # 0.25..4.0 vertical scale factor
+
+
+_MAX_OUTPUT_SIDE = 16384
+
+
+def normalize_rotation_deg(angle_deg: float) -> float:
+    """Normalize *angle_deg* to ``(-180.0, 180.0]`` with exact ``0.0`` snapping."""
+    val = float(angle_deg)
+    if not math.isfinite(val):
+        raise ValueError(f"rotation_deg must be finite, got {angle_deg!r}")
+    wrapped = ((val + 180.0) % 360.0) - 180.0
+    if abs(wrapped) < 1e-9:
+        return 0.0
+    if abs(wrapped + 180.0) < 1e-9:
+        return 180.0
+    return wrapped
+
+
+def oriented_crop_corners(
+    crop_box: tuple[float, float, float, float] | None,
+    src_w: int,
+    src_h: int,
+    rotation_deg: float = 0.0,
+) -> np.ndarray:
+    """Return ``(4, 2)`` outer corners ``(UL, UR, LR, LL)`` in source edge-origin pixel coords.
+
+    * When ``crop_box`` is set, the crop rectangle is tilted clockwise by ``rotation_deg``
+      around its centre so extracting the oriented box straightens tilted features while
+      keeping every output corner mapped back to its exact source location.
+    * When ``crop_box`` is ``None``, the full image is rotated clockwise by ``rotation_deg``
+      inside an expanded bounding box (no corners clipped), and the returned corners are the
+      source edge-origin positions corresponding to the output image's outer corners.
+    """
+    theta = normalize_rotation_deg(rotation_deg)
+    rad = math.radians(theta)
+    c_val = math.cos(rad)
+    s_val = math.sin(rad)
+
+    if crop_box is not None:
+        x0, y0, x1, y1 = (float(v) for v in crop_box)
+        cx = 0.5 * (x0 + x1)
+        cy = 0.5 * (y0 + y1)
+        hw = 0.5 * abs(x1 - x0)
+        hh = 0.5 * abs(y1 - y0)
+        ux, uy = c_val, s_val
+        vx, vy = -s_val, c_val
+    else:
+        w = float(max(0, int(src_w)))
+        h = float(max(0, int(src_h)))
+        cx = 0.5 * w
+        cy = 0.5 * h
+        cw = w * abs(c_val) + h * abs(s_val)
+        ch = w * abs(s_val) + h * abs(c_val)
+        hw = 0.5 * cw
+        hh = 0.5 * ch
+        ux, uy = c_val, -s_val
+        vx, vy = s_val, c_val
+
+    return np.array(
+        [
+            [cx - hw * ux - hh * vx, cy - hw * uy - hh * vy],  # UL
+            [cx + hw * ux - hh * vx, cy + hw * uy - hh * vy],  # UR
+            [cx + hw * ux + hh * vx, cy + hw * uy + hh * vy],  # LR
+            [cx - hw * ux + hh * vx, cy - hw * uy + hh * vy],  # LL
+        ],
+        dtype=np.float64,
+    )
+
+
+@dataclass(frozen=True)
+class _OutputGeometry:
+    out_w: int
+    out_h: int
+    cw: float
+    ch: float
+    kx: float
+    ky: float
+    affine_edge: tuple[float, float, float, float, float, float]
+    corners_src_edge: np.ndarray
+
+
+def _compute_output_geometry(
+    src_w: int,
+    src_h: int,
+    crop_box: tuple[float, float, float, float] | None,
+    *,
+    rotation_deg: float = 0.0,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+    upscale: float = 1.0,
+    new_size: tuple[int, int] | None = None,
+    max_out_side: int | None = _MAX_OUTPUT_SIDE,
+) -> _OutputGeometry:
+    """Compute output pixel dimensions and exact edge-origin affine ``out -> src``.
+
+    * Oriented crop (``crop_box is not None``): extracts the rotated crop rectangle
+      and resizes it by ``(scale_x * upscale, scale_y * upscale)``.
+    * Full-image transform (``crop_box is None``): composes ``R(theta) @ S(scale_x, scale_y)``
+      around the image centre inside a tight non-clipping bounding box so exported rasters,
+      GeoTIFFs, and 3D quads match the interactive canvas with zero shear.
+    """
+    sx = float(scale_x)
+    sy = float(scale_y)
+    up = float(upscale)
+    if not math.isfinite(sx) or sx <= 0.0:
+        raise ValueError(f"scale_x must be positive and finite, got {scale_x!r}")
+    if not math.isfinite(sy) or sy <= 0.0:
+        raise ValueError(f"scale_y must be positive and finite, got {scale_y!r}")
+    if not math.isfinite(up) or up <= 0.0:
+        raise ValueError(f"upscale must be positive and finite, got {upscale!r}")
+
+    theta = normalize_rotation_deg(rotation_deg)
+    rad = math.radians(theta)
+    c_val = math.cos(rad)
+    s_val = math.sin(rad)
+
+    if crop_box is not None:
+        x0, y0, x1, y1 = (float(v) for v in crop_box)
+        cx = 0.5 * (x0 + x1)
+        cy = 0.5 * (y0 + y1)
+        cw = max(1e-9, abs(x1 - x0))
+        ch = max(1e-9, abs(y1 - y0))
+        ux, uy = c_val, s_val
+        vx, vy = -s_val, c_val
+
+        eff_sx = sx * up
+        eff_sy = sy * up
+        if new_size is not None:
+            out_w = max(1, int(new_size[0]))
+            out_h = max(1, int(new_size[1]))
+        else:
+            out_w = max(1, int(round(cw * eff_sx)))
+            out_h = max(1, int(round(ch * eff_sy)))
+            if max_out_side is not None and max(out_w, out_h) > max_out_side:
+                cap = float(max_out_side) / float(max(out_w, out_h))
+                out_w = max(1, int(round(out_w * cap)))
+                out_h = max(1, int(round(out_h * cap)))
+
+        kx = float(out_w) / cw
+        ky = float(out_h) / ch
+        pa = ux / kx
+        pb = vx / ky
+        pc = cx - 0.5 * cw * ux - 0.5 * ch * vx
+        pd = uy / kx
+        pe = vy / ky
+        pf = cy - 0.5 * cw * uy - 0.5 * ch * vy
+    else:
+        w = float(max(0, int(src_w)))
+        h = float(max(0, int(src_h)))
+        cx = 0.5 * w
+        cy = 0.5 * h
+        ws = w * sx
+        hs = h * sy
+        cw = max(1e-9, ws * abs(c_val) + hs * abs(s_val))
+        ch = max(1e-9, ws * abs(s_val) + hs * abs(c_val))
+
+        if new_size is not None:
+            out_w = max(1, int(new_size[0]))
+            out_h = max(1, int(new_size[1]))
+        else:
+            out_w = max(1, int(round(cw * up)))
+            out_h = max(1, int(round(ch * up)))
+            if max_out_side is not None and max(out_w, out_h) > max_out_side:
+                cap = float(max_out_side) / float(max(out_w, out_h))
+                out_w = max(1, int(round(out_w * cap)))
+                out_h = max(1, int(round(out_h * cap)))
+
+        ax = float(out_w) / cw
+        ay = float(out_h) / ch
+        kx = sx * ax
+        ky = sy * ay
+        # Exact inverse of R(theta) @ S(sx, sy) with output pixel density (ax, ay)
+        pa = c_val / (sx * ax)
+        pb = s_val / (sx * ay)
+        pd = -s_val / (sy * ax)
+        pe = c_val / (sy * ay)
+        pc = cx - 0.5 * float(out_w) * pa - 0.5 * float(out_h) * pb
+        pf = cy - 0.5 * float(out_w) * pd - 0.5 * float(out_h) * pe
+
+    corners = np.array(
+        [
+            [pc, pf],
+            [pc + pa * float(out_w), pf + pd * float(out_w)],
+            [pc + pa * float(out_w) + pb * float(out_h), pf + pd * float(out_w) + pe * float(out_h)],
+            [pc + pb * float(out_h), pf + pe * float(out_h)],
+        ],
+        dtype=np.float64,
+    )
+    return _OutputGeometry(
+        out_w=out_w,
+        out_h=out_h,
+        cw=cw,
+        ch=ch,
+        kx=kx,
+        ky=ky,
+        affine_edge=(pa, pb, pc, pd, pe, pf),
+        corners_src_edge=corners,
+    )
 
 
 def _copy_georef(geo: GeoRef, *, wf=None, orig_size: tuple[int, int] | None = None, locked: bool | None = None) -> GeoRef:
@@ -120,57 +321,99 @@ def transform_georef(
     crop_box: tuple[int, int, int, int] | None,
     upscale: float = 1.0,
     new_size: tuple[int, int] | None = None,
+    *,
+    rotation_deg: float = 0.0,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
 ) -> GeoRef:
-    """Compute the exact outer-corner-preserving georeference after crop + scale.
+    """Compute the exact outer-corner-preserving georeference after crop + rotate + scale.
 
-    For source region ``[x0..x1, y0..y1]`` scaled by factor ``k``:
-        A' = A / k,  D' = D / k,  B' = B / k,  E' = E / k
-        dx = x0 - 0.5 + 0.5 / k,  dy = y0 - 0.5 + 0.5 / k
-        C' = A * dx + B * dy + C
-        F' = D * dx + E * dy + F
-
-    When ``new_size`` reflects integer rounding of ``(crop_w * k, crop_h * k)``,
-    per-axis scale factors ``kx = new_w / crop_w, ky = new_h / crop_h`` are used
-    so all four real-world corners remain locked to machine precision.
+    Composes the output-pixel-to-source-pixel affine transform with ``geo.wf`` so all
+    four real-world outer corners remain locked to machine precision even under
+    arbitrary oriented crops, full-image rotations, and non-uniform scaling.
     """
     k = float(upscale)
     if not math.isfinite(k) or k <= 0.0:
         raise ValueError(f"upscale must be positive and finite, got {upscale!r}")
+    sx = float(scale_x)
+    if not math.isfinite(sx) or sx <= 0.0:
+        raise ValueError(f"scale_x must be positive and finite, got {scale_x!r}")
+    sy = float(scale_y)
+    if not math.isfinite(sy) or sy <= 0.0:
+        raise ValueError(f"scale_y must be positive and finite, got {scale_y!r}")
+    theta = normalize_rotation_deg(rotation_deg)
 
-    if crop_box is not None:
-        x0, y0, x1, y1 = (float(v) for v in crop_box)
-        src_w = x1 - x0
-        src_h = y1 - y0
-    else:
-        x0, y0 = 0.0, 0.0
-        src_w = float(geo.orig_size[0]) if geo.orig_size[0] > 0 else 0.0
-        src_h = float(geo.orig_size[1]) if geo.orig_size[1] > 0 else 0.0
+    src_w_int = int(geo.orig_size[0]) if geo.orig_size[0] > 0 else 0
+    src_h_int = int(geo.orig_size[1]) if geo.orig_size[1] > 0 else 0
+    has_region = crop_box is not None or (src_w_int > 0 and src_h_int > 0)
 
-    if new_size is not None:
-        out_size = (int(new_size[0]), int(new_size[1]))
-    elif src_w > 0.0 and src_h > 0.0:
-        out_size = (max(1, int(round(src_w * k))), max(1, int(round(src_h * k))))
-    else:
-        out_size = geo.orig_size
+    if not has_region:
+        out_size = (int(new_size[0]), int(new_size[1])) if new_size is not None else geo.orig_size
+        if geo.wf is None:
+            return _copy_georef(geo, wf=None, orig_size=out_size)
+        kx = k * sx
+        ky = k * sy
+        a, d, b, e, c, f = (float(v) for v in geo.wf)
+        dx = -0.5 + 0.5 / kx
+        dy = -0.5 + 0.5 / ky
+        return _copy_georef(
+            geo,
+            wf=(a / kx, d / kx, b / ky, e / ky, a * dx + b * dy + c, d * dx + e * dy + f),
+            orig_size=out_size,
+        )
+
+    # Preserve exact caller-specified scale when new_size matches rounded output,
+    # or derive exact per-axis kx/ky from new_size so outer corners stay locked.
+    geom = _compute_output_geometry(
+        src_w_int,
+        src_h_int,
+        crop_box,
+        rotation_deg=theta,
+        scale_x=sx,
+        scale_y=sy,
+        upscale=k,
+        new_size=new_size,
+        max_out_side=None,
+    )
+    out_size = (geom.out_w, geom.out_h)
 
     if geo.wf is None:
         return _copy_georef(geo, wf=None, orig_size=out_size)
 
-    kx = ky = k
-    if new_size is not None and src_w > 0.0 and src_h > 0.0 and out_size[0] > 0 and out_size[1] > 0:
-        if abs(out_size[0] - src_w * k) <= 1.5 and abs(out_size[1] - src_h * k) <= 1.5:
-            kx = out_size[0] / src_w
-            ky = out_size[1] / src_h
+    # If new_size was explicitly passed with a mismatched size (not matching rounding
+    # of cw * eff_sx), keep requested scale when rotation == 0 to match legacy behavior;
+    # otherwise use geom's exact outer-corner-locking affine.
+    use_geom = True
+    if new_size is not None and abs(theta) < 1e-9:
+        exp_w = geom.cw * (k * sx) if crop_box is not None else geom.cw * k
+        exp_h = geom.ch * (k * sy) if crop_box is not None else geom.ch * k
+        if abs(out_size[0] - exp_w) > 1.5 or abs(out_size[1] - exp_h) > 1.5:
+            use_geom = False
 
     a, d, b, e, c, f = (float(v) for v in geo.wf)
-    a2 = a / kx
-    d2 = d / kx
-    b2 = b / ky
-    e2 = e / ky
-    dx = x0 - 0.5 + 0.5 / kx
-    dy = y0 - 0.5 + 0.5 / ky
-    c2 = a * dx + b * dy + c
-    f2 = d * dx + e * dy + f
+    if use_geom:
+        pa, pb, pc, pd, pe, pf = geom.affine_edge
+        m02 = pc + 0.5 * (pa + pb) - 0.5
+        m12 = pf + 0.5 * (pd + pe) - 0.5
+        a2 = a * pa + b * pd
+        d2 = d * pa + e * pd
+        b2 = a * pb + b * pe
+        e2 = d * pb + e * pe
+        c2 = a * m02 + b * m12 + c
+        f2 = d * m02 + e * m12 + f
+    else:
+        x0 = float(crop_box[0]) if crop_box is not None else 0.0
+        y0 = float(crop_box[1]) if crop_box is not None else 0.0
+        kx = k * sx
+        ky = k * sy
+        a2 = a / kx
+        d2 = d / kx
+        b2 = b / ky
+        e2 = e / ky
+        dx = x0 - 0.5 + 0.5 / kx
+        dy = y0 - 0.5 + 0.5 / ky
+        c2 = a * dx + b * dy + c
+        f2 = d * dx + e * dy + f
 
     return _copy_georef(geo, wf=(a2, d2, b2, e2, c2, f2), orig_size=out_size)
 
@@ -180,12 +423,19 @@ def crop_model_world_corners(
     crop_box: tuple[int, int, int, int] | None,
     orig_w: int,
     orig_h: int,
+    *,
+    rotation_deg: float = 0.0,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+    location_locked: bool = True,
 ) -> np.ndarray:
     """Return world-space XY corners ``(UL, UR, LR, LL)`` for a ground-photo ModelObject.
 
     Extracts the photo quad vertices from ``model`` (mapped through ``model.matrix``)
-    and bilinearly interpolates ``crop_box`` across ``[UL, UR, LR, LL]`` so a cropped
-    scene photo stays locked in 3D space.
+    and bilinearly interpolates the (optionally rotated) ``crop_box`` across
+    ``[UL, UR, LR, LL]`` so a cropped/rotated scene photo stays locked in 3D space.
+    When ``location_locked`` is ``False``, applies physical ``scale_x`` / ``scale_y``
+    (and full-image rotated aspect expansion when uncropped) around the quad centre.
     """
     parts = getattr(model, "parts", None) or []
     part = None
@@ -210,15 +460,21 @@ def crop_model_world_corners(
     world_v = local_v @ m[:3, :3].T + m[:3, 3]
     corners = np.ascontiguousarray(world_v[:, :2], dtype=np.float64)
 
-    if crop_box is None or orig_w <= 0 or orig_h <= 0:
+    raw_sx = float(scale_x)
+    raw_sy = float(scale_y)
+    if not math.isfinite(raw_sx) or raw_sx <= 0.0:
+        raise ValueError(f"scale_x must be positive and finite, got {scale_x!r}")
+    if not math.isfinite(raw_sy) or raw_sy <= 0.0:
+        raise ValueError(f"scale_y must be positive and finite, got {scale_y!r}")
+
+    theta = normalize_rotation_deg(rotation_deg)
+    sx = float(np.clip(raw_sx, 0.25, 4.0))
+    sy = float(np.clip(raw_sy, 0.25, 4.0))
+
+    if orig_w <= 0 or orig_h <= 0:
         return corners
 
-    x0, y0, x1, y1 = (float(v) for v in crop_box)
-    u0 = x0 / float(orig_w)
-    u1 = x1 / float(orig_w)
-    v0 = y0 / float(orig_h)
-    v1 = y1 / float(orig_h)
-
+    clamped_crop = _clamp_crop_box(crop_box, orig_w, orig_h, rotation_deg=theta)
     ul, ur, lr, ll = corners[0], corners[1], corners[2], corners[3]
 
     def _bilerp(u: float, v: float) -> np.ndarray:
@@ -229,8 +485,64 @@ def crop_model_world_corners(
             + (1.0 - u) * v * ll
         )
 
+    if location_locked:
+        if clamped_crop is None and abs(theta) < 1e-9:
+            return corners
+        if clamped_crop is None:
+            geom = _compute_output_geometry(
+                orig_w,
+                orig_h,
+                None,
+                rotation_deg=theta,
+                scale_x=sx,
+                scale_y=sy,
+                upscale=1.0,
+                max_out_side=None,
+            )
+            src_corners = geom.corners_src_edge
+        else:
+            src_corners = oriented_crop_corners(clamped_crop, orig_w, orig_h, rotation_deg=theta)
+        inv_w = 1.0 / float(orig_w)
+        inv_h = 1.0 / float(orig_h)
+        return np.array(
+            [_bilerp(float(pt[0]) * inv_w, float(pt[1]) * inv_h) for pt in src_corners],
+            dtype=np.float64,
+        )
+
+    # Unlocked physical transform in 3D space:
+    if clamped_crop is None:
+        # The raster itself applies R(theta) @ S(sx, sy) inside a tight (base_w x base_h)
+        # frame; size the 3D quad proportionally so pixels stay isotropic with zero shear.
+        rad = math.radians(theta)
+        base_w = float(orig_w) * sx * abs(math.cos(rad)) + float(orig_h) * sy * abs(math.sin(rad))
+        base_h = float(orig_w) * sx * abs(math.sin(rad)) + float(orig_h) * sy * abs(math.cos(rad))
+        mid = corners.mean(axis=0)
+        eu = 0.5 * ((ur - ul) + (lr - ll))
+        ev = 0.5 * ((ll - ul) + (lr - ur))
+        hu = 0.5 * eu * (base_w / float(orig_w))
+        hv = 0.5 * ev * (base_h / float(orig_h))
+        return np.array(
+            [mid - hu - hv, mid + hu - hv, mid + hu + hv, mid - hu + hv],
+            dtype=np.float64,
+        )
+
+    # Oriented crop + physical scale (sx, sy) around the crop's 3D centre
+    src_corners = oriented_crop_corners(clamped_crop, orig_w, orig_h, rotation_deg=theta)
+    inv_w = 1.0 / float(orig_w)
+    inv_h = 1.0 / float(orig_h)
+    base = np.array(
+        [_bilerp(float(pt[0]) * inv_w, float(pt[1]) * inv_h) for pt in src_corners],
+        dtype=np.float64,
+    )
+    if abs(sx - 1.0) < 1e-6 and abs(sy - 1.0) < 1e-6:
+        return base
+    mid = base.mean(axis=0)
+    eu = 0.5 * ((base[1] - base[0]) + (base[2] - base[3]))
+    ev = 0.5 * ((base[3] - base[0]) + (base[2] - base[1]))
+    hu = 0.5 * eu * sx
+    hv = 0.5 * ev * sy
     return np.array(
-        [_bilerp(u0, v0), _bilerp(u1, v0), _bilerp(u1, v1), _bilerp(u0, v1)],
+        [mid - hu - hv, mid + hu - hv, mid + hu + hv, mid - hu + hv],
         dtype=np.float64,
     )
 
@@ -380,7 +692,13 @@ def _to_uint8(arr: np.ndarray) -> np.ndarray:
     return np.clip(arr, 0, 255).astype(np.uint8)
 
 
-def _clamp_crop_box(crop_box: tuple[int, int, int, int] | None, width: int, height: int) -> tuple[int, int, int, int] | None:
+def _clamp_crop_box(
+    crop_box: tuple[int, int, int, int] | None,
+    width: int,
+    height: int,
+    *,
+    rotation_deg: float = 0.0,
+) -> tuple[int, int, int, int] | None:
     if crop_box is None:
         return None
     x0, y0, x1, y1 = (int(round(float(v))) for v in crop_box)
@@ -388,11 +706,22 @@ def _clamp_crop_box(crop_box: tuple[int, int, int, int] | None, width: int, heig
         x0, x1 = x1, x0
     if y0 > y1:
         y0, y1 = y1, y0
-    x0 = max(0, min(width - 1, x0))
-    y0 = max(0, min(height - 1, y0))
-    x1 = max(x0 + 1, min(width, x1))
-    y1 = max(y0 + 1, min(height, y1))
-    return (x0, y0, x1, y1)
+    if abs(normalize_rotation_deg(rotation_deg)) <= 1e-6:
+        x0 = max(0, min(width - 1, x0))
+        y0 = max(0, min(height - 1, y0))
+        x1 = max(x0 + 1, min(width, x1))
+        y1 = max(y0 + 1, min(height, y1))
+        return (x0, y0, x1, y1)
+    # Oriented crop: keep centre inside source bounds and allow rotated extents
+    # without squashing wide/tall boxes when rotated 90 degrees.
+    max_dim = max(width, height) * 2
+    cw = max(1, min(max_dim, x1 - x0))
+    ch = max(1, min(max_dim, y1 - y0))
+    cx = max(0.0, min(float(width), 0.5 * (x0 + x1)))
+    cy = max(0.0, min(float(height), 0.5 * (y0 + y1)))
+    nx0 = int(round(cx - 0.5 * cw))
+    ny0 = int(round(cy - 0.5 * ch))
+    return (nx0, ny0, nx0 + cw, ny0 + ch)
 
 
 def _apply_polygon_mask_roi(
@@ -400,6 +729,8 @@ def _apply_polygon_mask_roi(
     cut_polygons: list[tuple[str, list[tuple[float, float]]]],
     feather_px: float,
     crop_box: tuple[int, int, int, int] | None,
+    *,
+    rotation_deg: float = 0.0,
 ) -> np.ndarray:
     """Rasterize keep/erase polygons in source space (cropped to padded ROI for speed)."""
     keep_polys: list[list[tuple[float, float]]] = []
@@ -422,12 +753,21 @@ def _apply_polygon_mask_roi(
     sigma = feather * 0.5
 
     if crop_box is not None:
-        x0, y0, x1, y1 = crop_box
-        pad = int(math.ceil(sigma * 3.0)) + 2 if feather > 0.0 else 0
+        if abs(normalize_rotation_deg(rotation_deg)) > 1e-6:
+            corners = oriented_crop_corners(crop_box, src_w, src_h, rotation_deg=rotation_deg)
+            x0 = int(math.floor(float(corners[:, 0].min())))
+            y0 = int(math.floor(float(corners[:, 1].min())))
+            x1 = int(math.ceil(float(corners[:, 0].max())))
+            y1 = int(math.ceil(float(corners[:, 1].max())))
+        else:
+            x0, y0, x1, y1 = crop_box
+        pad = (int(math.ceil(sigma * 3.0)) + 2 if feather > 0.0 else 0) + (2 if abs(rotation_deg) > 1e-6 else 0)
         rx0 = max(0, x0 - pad)
         ry0 = max(0, y0 - pad)
         rx1 = min(src_w, x1 + pad)
         ry1 = min(src_h, y1 + pad)
+        if rx1 <= rx0 or ry1 <= ry0:
+            return alpha
     else:
         rx0, ry0, rx1, ry1 = 0, 0, src_w, src_h
 
@@ -588,7 +928,21 @@ def apply_recipe(
     arr = _normalize_rgba(rgba)
     src_h, src_w = arr.shape[:2]
 
-    actual_crop = _clamp_crop_box(recipe.crop_box, src_w, src_h)
+    rot = normalize_rotation_deg(recipe.rotation_deg)
+    raw_sx = float(recipe.scale_x)
+    raw_sy = float(recipe.scale_y)
+    raw_up = float(recipe.upscale)
+    if not math.isfinite(raw_sx) or raw_sx <= 0.0:
+        raise ValueError(f"recipe.scale_x must be positive and finite, got {recipe.scale_x!r}")
+    if not math.isfinite(raw_sy) or raw_sy <= 0.0:
+        raise ValueError(f"recipe.scale_y must be positive and finite, got {recipe.scale_y!r}")
+    if not math.isfinite(raw_up) or raw_up <= 0.0:
+        raise ValueError(f"recipe.upscale must be positive and finite, got {recipe.upscale!r}")
+    sx = float(np.clip(raw_sx, 0.25, 4.0))
+    sy = float(np.clip(raw_sy, 0.25, 4.0))
+    up = float(np.clip(raw_up, 0.25, 4.0))
+
+    actual_crop = _clamp_crop_box(recipe.crop_box, src_w, src_h, rotation_deg=rot)
 
     # 1. Polygon keep/erase mask + optional feather in source pixel space
     if recipe.cut_polygons:
@@ -597,27 +951,48 @@ def apply_recipe(
             recipe.cut_polygons,
             recipe.feather_px,
             actual_crop,
+            rotation_deg=rot,
         )
 
-    # 2. Crop
-    if actual_crop is not None:
-        x0, y0, x1, y1 = actual_crop
-        arr = np.ascontiguousarray(arr[y0:y1, x0:x1])
-    crop_h, crop_w = arr.shape[:2]
+    # 2 & 3. Crop + Rotate + Scale / Upscale
+    geom = _compute_output_geometry(
+        src_w,
+        src_h,
+        actual_crop,
+        rotation_deg=rot,
+        scale_x=sx,
+        scale_y=sy,
+        upscale=up,
+        max_out_side=_MAX_OUTPUT_SIDE,
+    )
+    out_w, out_h = geom.out_w, geom.out_h
+    actual_k = math.sqrt(geom.kx * geom.ky)
+    upscaled_gt_1 = actual_k > 1.0 + 1e-4
 
-    # 3. Upscale / resample with Pillow LANCZOS (alpha premultiplied internally)
-    k = float(np.clip(recipe.upscale, 0.25, 4.0))
-    upscaled_gt_1 = False
-    if abs(k - 1.0) > 1e-4:
-        out_w = max(1, int(round(crop_w * k)))
-        out_h = max(1, int(round(crop_h * k)))
-        im_resized = Image.fromarray(arr, mode="RGBA").resize((out_w, out_h), Image.LANCZOS)
-        arr = np.ascontiguousarray(np.asarray(im_resized, dtype=np.uint8))
-        actual_k = float(out_w) / float(crop_w)
-        upscaled_gt_1 = actual_k > 1.0 + 1e-4
+    is_axis_aligned = (
+        abs(rot) <= 1e-5
+        and (
+            actual_crop is None
+            or (0 <= actual_crop[0] and actual_crop[2] <= src_w and 0 <= actual_crop[1] and actual_crop[3] <= src_h)
+        )
+    )
+    if is_axis_aligned:
+        if actual_crop is not None:
+            x0, y0, x1, y1 = actual_crop
+            arr = np.ascontiguousarray(arr[y0:y1, x0:x1])
+        crop_h, crop_w = arr.shape[:2]
+        if (out_w, out_h) != (crop_w, crop_h):
+            im_resized = Image.fromarray(arr, mode="RGBA").resize((out_w, out_h), Image.LANCZOS)
+            arr = np.ascontiguousarray(np.asarray(im_resized, dtype=np.uint8))
     else:
-        out_w, out_h = crop_w, crop_h
-        actual_k = 1.0
+        im_src = Image.fromarray(arr, mode="RGBA")
+        im_xform = im_src.transform(
+            (out_w, out_h),
+            Image.AFFINE,
+            geom.affine_edge,
+            resample=Image.BICUBIC,
+        )
+        arr = np.ascontiguousarray(np.asarray(im_xform, dtype=np.uint8))
 
     # 4. Pixel enhancements (RGB float32, alpha preserved)
     denoise = float(np.clip(recipe.denoise, 0.0, 100.0))
@@ -693,7 +1068,15 @@ def apply_recipe(
 
     # 5. Location-locked georeference update
     if geo is not None and recipe.location_locked:
-        out_geo = transform_georef(geo, actual_crop, upscale=actual_k, new_size=(out_w, out_h))
+        out_geo = transform_georef(
+            geo,
+            actual_crop,
+            upscale=up,
+            new_size=(out_w, out_h),
+            rotation_deg=rot,
+            scale_x=sx,
+            scale_y=sy,
+        )
         out_geo.locked = True
     else:
         out_geo = None

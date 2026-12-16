@@ -157,6 +157,7 @@ def test_mainwindow_manual_framing_e2e(qapp):
     from postterra_sketchmapper.gui import MainWindow
 
     win = MainWindow()
+    win._may_close = lambda: True  # unsaved work: the question would wait for an answer for ever
     try:
         win.new_scene()
         assert hasattr(win.top_bar, "frame_btn")

@@ -2180,7 +2180,7 @@ DESIGNS = (
                _P("motif", "Motif (1 vine, 2 crocodile, 3 hornbill, 4 diamond, 5 bands)", 1, 1, 5, 1, "", 0),
                _P("repeats", "Repeats or bands", 3, 1, 12, 1, "", 0),
                _P("border", "Tumpal border (0 off, 1 on)", 0, 0, 1, 1, "", 0))),
-    ds.Design("iban_pandong_altar", KIND, "Pandong bamboo festival altar", "ground",
+    ds.Design("iban_pandong_altar", KIND, "Pandong festival altar", "ground",
               "A pandong: the Gawai offering altar of tied bamboo poles with split, frayed tops, hung with pua kumbu "
               "cloths and woven ornaments, its offerings on a tray inside.",
               (_P("height", "Height", 2.6, 1.8, 3.5, 0.05),

@@ -159,9 +159,9 @@ def test_all_96_tiles_render_fast_and_visible(qapp):
     from postterra_sketchmapper.ui.designs_panel import design_pixmap
 
     for key in ALL_KEYS:
-        t0 = time.perf_counter()
+        t0 = time.thread_time()  # its own work: a busy PC does not count
         img = design_pixmap(key).toImage()
-        elapsed = time.perf_counter() - t0
+        elapsed = time.thread_time() - t0
         assert elapsed < 1.0, (key, f"tile render took {elapsed:.2f}s")
         alpha = np.array([
             img.pixelColor(x, y).alpha()

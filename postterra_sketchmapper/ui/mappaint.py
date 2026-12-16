@@ -327,9 +327,6 @@ class MapPaintTools:
     def _alt_held(self) -> bool:
         return bool(QtWidgets.QApplication.keyboardModifiers() & Qt.AltModifier)
 
-    def _shift_held(self) -> bool:
-        return bool(QtWidgets.QApplication.keyboardModifiers() & Qt.ShiftModifier)
-
     def map_material_chosen(self) -> str | None:
         """'satellite' / 'streets' when the current material is a map, else None."""
         return MAP_MATERIALS.get(self.t_source.currentText())
@@ -554,7 +551,7 @@ class MapPaintTools:
                 self._hint("This is the map itself · click any building roof or 3D model to paste the map onto it")
                 return False
 
-            shift = self._shift_held()
+            shift = self._shift_held()  # SuKeys'
             hb, hm = ([], [m.id])
             if prj.groups:
                 hb, hm = self._hit_items(None, m.id)

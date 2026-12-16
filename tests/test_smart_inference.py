@@ -534,3 +534,22 @@ def test_qa_regressions_render_count_ortho_osnap_vcb_and_load_reset(win, monkeyp
     assert len(win._infer_mem.points) == 0
     assert win._infer_lock is None
     assert win._infer_result is None
+
+
+def test_a_move_along_an_axis_still_snaps_its_distance():
+    """Snap 1 m: pulled 10.06 m along red it goes 10 m; onto a corner it goes exactly there (it was 10.06 m)."""
+    from types import SimpleNamespace
+
+    from postterra_sketchmapper.ui.inference_tools import InferenceTools
+
+    def move(kind, to, step):
+        res = SimpleNamespace(kind=kind, point=np.array(to, float))
+        host = SimpleNamespace(inference_on=True, _infer_neighbor_geometry=lambda *a: None, _infer_render=lambda *a: None,
+                               _infer_resolve_ground=lambda *a, **k: res, _snap_step=lambda: step)
+        return InferenceTools._infer_move_snap(host, {"pos": (2.0, 1.0, 0.0)}, to, 0.0)[:2]
+
+    assert np.allclose(move("axis_x", (12.06, 1.0), 1.0), (10, 0))
+    assert np.allclose(move("axis_y", (2.0, -3.4), 1.0), (0, -4))
+    assert np.allclose(move("parallel", (2 + 3 * 1.02, 1 + 4 * 1.02), 1.0), (3, 4))
+    assert np.allclose(move("end", (12.06, 1.0), 1.0), (10.06, 0))
+    assert np.allclose(move("axis_x", (12.06, 1.0), 0.0), (10.06, 0))  # Snap off

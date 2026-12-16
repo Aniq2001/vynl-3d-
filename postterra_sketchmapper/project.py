@@ -1210,6 +1210,7 @@ class Project(GroupOps):
     def _apply_pose(self, base, poly_fn, sticker_fn, solid_fn=None, matrix=None):
         """*matrix*: the 4x4 move the buildings make (a roof piece goes with them); without it a roof piece locked
         to its walls is fitted to them again (_refit_roofs), and a free one stays where it is."""
+        base_ft = base.get("face_textures") or {}
         for i, b in enumerate(self.buildings):
             if b.id in base["buildings"]:
                 b0 = base["buildings"][b.id]
@@ -1220,6 +1221,10 @@ class Project(GroupOps):
                 if b0.roof is not None and matrix is not None:
                     nb = replace(nb, roof=b0.roof.transformed(matrix))
                 self.buildings[i] = nb
+                if matrix is None:
+                    src_ft = base_ft.get(b0.id) if b0.id in base_ft else self.building_face_textures.get(b0.id)
+                    if src_ft:
+                        self._migrate_face_textures(b0, nb, source_textures=src_ft, target_id=b0.id)
         for i, (c, n) in base["stickers"].items():
             if i < len(self.stickers):
                 self.stickers[i].center, self.stickers[i].normal = sticker_fn(c.copy(), n.copy())
@@ -2002,6 +2007,7 @@ class Project(GroupOps):
         self.checkpoint()
         nb = replace(b, solid=None, top_z=None)
         self.buildings = [nb if x.id == b.id else x for x in self.buildings]
+        self._migrate_face_textures(b, nb)
         self._rebuild()
         return nb
 
@@ -3560,8 +3566,30 @@ class Project(GroupOps):
     def preview_objects(self, bid: int, V, F, kinds) -> list:
         """Surfaces that draw building *bid* as the mesh (V, F, kinds) in place of its own (a Cut being pushed or
         pulled), with its own textures and colours, as model_objects would draw it."""
+        V = np.asarray(V, float)
         F = np.asarray(F, np.int64).reshape(-1, 3)
-        bm = BuildingMesh(np.asarray(V, float), F, np.asarray(kinds, np.uint8), np.full(len(F), int(bid), np.int32))
+        bid = int(bid)
+        fks = None
+        fov = self.building_face_textures.get(bid)
+        if fov and len(F):
+            b = self.building(bid)
+            recs = [rec for rec in self._face_records(b) if rec[0] in fov] if b is not None else []
+            if recs:
+                fks = np.full(len(F), "", dtype=object)
+                p0, p1, p2 = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+                tc = (p0 + p1 + p2) / 3.0
+                tn = np.cross(p1 - p0, p2 - p0)
+                tlen = np.linalg.norm(tn, axis=1, keepdims=True)
+                valid = tlen[:, 0] > 1e-12
+                tn[valid] /= tlen[valid]
+                for fk, _k, fn, fc, flo, fhi, _rf in recs:
+                    align = (tn @ fn) > 0.96
+                    pdist = np.abs((tc - fc) @ fn) <= 0.15
+                    in_box = np.all((tc >= flo - 0.15) & (tc <= fhi + 0.15), axis=1)
+                    hit = valid & align & pdist & in_box & (fks == "")
+                    if hit.any():
+                        fks[hit] = fk
+        bm = BuildingMesh(V, F, np.asarray(kinds, np.uint8), np.full(len(F), bid, np.int32), face_keys=fks)
         return self._mesh_objects(bm)
 
     def _mesh_objects(self, bm, hidden=None, plain: bool = False) -> list:

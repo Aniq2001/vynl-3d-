@@ -5913,6 +5913,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self.project.set_face_texture(bid, face_key, img, self.t_w.value(), self.t_h.value(), name)
             kind = self.project._face_key_kind(bid, face_key)
             face_label = "wall face" if kind == "walls" else ("roof face" if kind == "roof" else "floor face")
+            if getattr(self, "edit_path", None) and hasattr(self, "_components_after_change"):
+                self._components_after_change()
             self.render_model()
             self.statusBar().showMessage(
                 f"Painted {face_label} of building #{bid} with {name} · "
@@ -5922,6 +5924,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         kind = self.project.surface_kind_at(bid, hit["pos"], hit["normal"])  # a spire is roof
         self.project.set_surface_texture(kind, img, self.t_w.value(), self.t_h.value(), name,
                                          building_ids=[bid])
+        if getattr(self, "edit_path", None) and hasattr(self, "_components_after_change"):
+            self._components_after_change()
         self.render_model()
         self.statusBar().showMessage(f"Painted the {kind} of building #{bid} with {name} (Ctrl+Z to undo)")
         return True

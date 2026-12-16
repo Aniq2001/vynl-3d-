@@ -578,3 +578,117 @@ def test_vtk_pick_populates_face_key_and_paints_single_wall(qapp):
     assert prj.face_texture_at(b.id, (5.0, 8.0, 2.0), (0.0, 1.0, 0.0)) is None
     assert prj.face_texture_at(b.id, (5.0, 4.0, 4.0), (0.0, 0.0, 1.0)) is None
 
+
+# ===========================================================================
+# 12. Audit regressions: push_pull_wall, curve_wall, make_block, preview_objects
+# ===========================================================================
+def test_push_pull_wall_curve_wall_make_block_and_preview_preserve_face_textures():
+    prj = Project()
+    prj.new_scene()
+    b = prj.add_building(box(0, 0, 10, 8), 4.0, base_z=0.0)
+    bid = b.id
+    hits = _box_wall_hits(bid, 0, 0, 10, 8)
+    fk_s = prj.face_key_at(bid, hits["south"]["pos"], hits["south"]["normal"])
+    fk_e = prj.face_key_at(bid, hits["east"]["pos"], hits["east"]["normal"])
+    fk_n = prj.face_key_at(bid, hits["north"]["pos"], hits["north"]["normal"])
+
+    prj.set_face_texture(bid, fk_s, _solid_img((210, 60, 40)), 2.0, 2.0, "Brick")
+    prj.set_face_texture(bid, fk_e, _solid_img((60, 160, 210)), 2.0, 2.0, "Concrete")
+
+    # 1. push_pull_wall on East wall (edge 0 of oriented box) preserves BOTH South Brick and pushed East Concrete
+    prj.push_pull_wall(bid, 0, 0, 2.0)
+    assert prj.face_texture_at(bid, (6.0, 0.0, 2.0), (0.0, -1.0, 0.0)).name == "Brick"
+    assert prj.face_texture_at(bid, (12.0, 4.0, 2.0), (1.0, 0.0, 0.0)).name == "Concrete"
+    assert prj.face_texture_at(bid, (6.0, 8.0, 2.0), (0.0, 1.0, 0.0)) is None
+
+    # 2. preview_objects preserves per-face wall textures (no gray flash during Cut drag preview)
+    V, F, K = prj.building_triangles(bid)
+    pobjs = prj.preview_objects(bid, V, F, K)
+    wall_pobjs = [o for o in pobjs if o.name.startswith("walls") and o.image is not None]
+    assert len(wall_pobjs) == 2
+
+    # 3. curve_wall on East edge keeps untouched painted South & North walls intact
+    prj.undo()  # back to 10x8
+    prj.set_face_texture(bid, fk_n, _solid_img((50, 200, 90)), 2.0, 2.0, "NorthGreen")
+    prj.curve_wall(bid, 0, 0, 1.5, per_turn=12)
+    assert prj.face_texture_at(bid, (5.0, 0.0, 2.0), (0.0, -1.0, 0.0)).name == "Brick"
+    assert prj.face_texture_at(bid, (5.0, 8.0, 2.0), (0.0, 1.0, 0.0)).name == "NorthGreen"
+
+    # 4. make_block migrates Solid per-face textures back to plain wall:* keys with zero orphaned solid:* keys
+    prj.undo()  # back to straight walls
+    prj.push_pull_face(bid, (5.0, 0.0, 2.0), (0.0, -1.0, 0.0), 1.0)
+    assert prj.building(bid).solid is not None
+    prj.make_block(bid)
+    assert prj.building(bid).solid is None
+    assert prj.face_texture_at(bid, (5.0, -1.0, 2.0), (0.0, -1.0, 0.0)).name == "Brick"
+    assert all(not k.startswith("solid:") for k in prj.building_face_textures.get(bid, {}))
+
+
+# ===========================================================================
+# 13. Audit regressions: map_texture_copy & mapphoto clear stale per-face overrides
+# ===========================================================================
+def test_map_texture_copy_and_mapphoto_clear_stale_per_face_overrides():
+    from postterra_sketchmapper import map_texture_copy, mapphoto
+
+    prj = Project()
+    prj.new_scene()
+    b = prj.add_building(box(0, 0, 10, 8), 4.0, base_z=0.0)
+    hits = _box_wall_hits(b.id)
+    fk_s = prj.face_key_at(b.id, hits["south"]["pos"], hits["south"]["normal"])
+    fk_r = prj.face_key_at(b.id, hits["roof"]["pos"], hits["roof"]["normal"])
+
+    prj.set_face_texture(b.id, fk_s, _solid_img((210, 50, 50)), 2.0, 2.0, "PerFaceBrick")
+    prj.set_face_texture(b.id, fk_r, _solid_img((50, 50, 210)), 2.0, 2.0, "PerFaceRoof")
+
+    # Ctrl+Shift+V paste onto walls clears per-face wall override while keeping roof override
+    sample = map_texture_copy.MapTextureSample(
+        kind="material",
+        label="PastedConcrete",
+        image=_solid_img((140, 140, 140)),
+        tile=(2.0, 2.0),
+    )
+    assert map_texture_copy.apply_sample_to_building(prj, b.id, sample, surface="walls")
+    assert prj.face_texture_at(b.id, hits["south"]["pos"], hits["south"]["normal"]).name == "PastedConcrete"
+    assert fk_s not in prj.building_face_textures.get(b.id, {})
+    assert prj.face_texture_at(b.id, hits["roof"]["pos"], hits["roof"]["normal"]).name == "PerFaceRoof"
+
+    # mapphoto.apply_map_photo clears per-face roof override so aerial map shows cleanly
+    mapphoto.apply_map_photo(prj, {b.id: (_solid_img((30, 160, 70)), 10.0, 8.0)}, "AerialMap")
+    assert prj.face_texture_at(b.id, hits["roof"]["pos"], hits["roof"]["normal"]).name == "AerialMap"
+    assert b.id not in prj.building_face_textures
+
+
+# ===========================================================================
+# 14. Audit regressions: live component sync & scoped Shift+click inside open group
+# ===========================================================================
+def test_open_component_live_sync_and_scoped_shift_paint(qapp):
+    win = _make_window(qapp)
+    prj = win.project
+    prj.new_scene()
+    b = prj.add_building(box(0, 0, 10, 8), 4.0, base_z=0.0)
+    outside = prj.add_building(box(0, 25, 10, 33), 4.0, base_z=0.0)
+    _cdef, g1 = prj.make_component([b.id], [], name="WallComp")
+    g2 = prj.place_component("WallComp", matrix=np.array([[1, 0, 0, 30], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], float))
+    win.render_model()
+
+    # Open g1 and 1-click paint South wall -> sibling copy g2 updates IMMEDIATELY while still open!
+    win.open_group(g1.id)
+    b1_id = g1.buildings[0]
+    hits1 = _box_wall_hits(b1_id, 0, 0, 10, 8)
+    win.choose_material("Brick")
+    assert _paint_click_hit(win, hits1["south"])
+
+    b2_id = g2.buildings[0]
+    assert prj.face_texture_at(b2_id, (35.0, 0.0, 2.0), (0.0, -1.0, 0.0)).name == "Brick"
+
+    # Shift+click unpainted East wall inside open g1 -> paints matching walls in g1 (& syncs g2),
+    # MUST NOT paint faded outside building!
+    win.choose_material("Concrete")
+    assert _paint_click_hit(win, hits1["east"], shift=True)
+    assert prj.face_texture_at(b1_id, hits1["east"]["pos"], hits1["east"]["normal"]).name == "Concrete"
+    b2_id = g2.buildings[0]
+    assert prj.face_texture_at(b2_id, (40.0, 4.0, 2.0), (1.0, 0.0, 0.0)).name == "Concrete"
+    assert prj.face_texture_at(outside.id, (5.0, 25.0, 2.0), (0.0, -1.0, 0.0)) is None
+    win.close_group()
+
+

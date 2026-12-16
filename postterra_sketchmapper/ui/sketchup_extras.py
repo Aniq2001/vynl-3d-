@@ -1133,6 +1133,9 @@ class SketchUpExtras:
             scope, where = sorted(self._connected_buildings(bid)), "on the connected buildings"
         else:
             scope, where = [bid], f"on building #{bid}"
+        if getattr(self, "edit_path", None):
+            in_ctx, _ = prj.group_items(self.edit_context)
+            scope = [i for i in scope if i in in_ctx]
 
         # Collect matching faces per building; collapse to whole-surface override when all faces of a kind match.
         plan = []  # ("surface", bid, kind, all_fks) | ("faces", bid, kind, matched_fks)
@@ -1177,6 +1180,8 @@ class SketchUpExtras:
                 fov = prj.building_face_textures.setdefault(ii, {})
                 for fk in fks:
                     fov[fk] = tex
+        if getattr(self, "edit_path", None) and hasattr(self, "_components_after_change"):
+            self._components_after_change()
         self.render_model()
         n = len(touched_b)
         self.statusBar().showMessage(f"{name} on {face_count} face(s) of {n} building(s) that had the same "

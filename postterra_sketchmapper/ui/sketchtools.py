@@ -26,6 +26,7 @@ from .back_edges import BackEdges
 from .cadtools import _Ask, _lines
 from .ngon import ROUND_MODES, EqualPolygon
 from .sketchup_extras import parse_array
+from .tag_dashes import TagDashes
 
 FACE_STYLES = (("textured", "Shaded with textures"), ("shaded", "Shaded"), ("mono", "Monochrome"),
                ("hidden", "Hidden line"), ("wire", "Wireframe"), ("xray", "X-ray"))
@@ -161,7 +162,7 @@ def classify_face_line_snap(poly, prev, q, tol: float, step: float = 0.0, lock_d
     return None, None, None
 
 
-class SketchTools(EqualPolygon, BackEdges):
+class SketchTools(EqualPolygon, BackEdges, TagDashes):
     """Mixed into MainWindow (see the module docstring)."""
 
     # ------------------------------------------------------------------ state and setup
@@ -307,7 +308,7 @@ class SketchTools(EqualPolygon, BackEdges):
         self.plotter.remove_actor("style_edges", render=False)
         if self.face_style not in EDGE_STYLES and not self._back_edges_wanted():
             return
-        polys = self._model_edge_meshes()
+        polys = [mesh for _m, mesh in self._model_edges(lambda m: not self._dashed_model(m))]  # ui/tag_dashes.py
         if polys:
             edges = polys[0].merge(polys[1:]) if len(polys) > 1 else polys[0]
             colour = self._edge_colour_hex(self.view_style.outline)
@@ -316,13 +317,17 @@ class SketchTools(EqualPolygon, BackEdges):
 
     def _model_edge_meshes(self) -> list:
         """The edges of every model shown: where its faces fold by more than the Soften angle."""
+        return [mesh for _m, mesh in self._model_edges()]
+
+    def _model_edges(self, wanted=None) -> list:
+        """[(model, its edges)] of the models shown (those *wanted*(model) says yes to)."""
         from .. import khubaib as kb
 
         hb, hm = self._hidden_now()
         polys = []
         outfit = self._outfit() if hasattr(self, "_outfit") else ""
         for m in getattr(self.project, "models", []):
-            if m.id in hm or m.id in self.hidden_models:
+            if m.id in hm or m.id in self.hidden_models or (wanted is not None and not wanted(m)):
                 continue
             angle = float(getattr(self, "soften_angle", 30.0))  # Soften / Smooth: folds below it are not drawn
             worn = kb.worn(m, outfit)  # Khubaib's edges are his costume's
@@ -334,8 +339,8 @@ class SketchTools(EqualPolygon, BackEdges):
                 mesh = pv.PolyData(v, np.column_stack([np.full(len(f), 3), f]).ravel())
                 self._edge_cache[key] = mesh.extract_feature_edges(feature_angle=angle, boundary_edges=True,
                                                                    non_manifold_edges=False, manifold_edges=False)
-            polys.append(self._edge_cache[key])
-        return [p for p in polys if p.n_points]
+            polys.append((m, self._edge_cache[key]))
+        return [(m, p) for m, p in polys if p.n_points]
 
     def _sketch_after_render(self):
         """render_model() calls this: edges for the face style, the section cut, text labels and the scene tabs."""
@@ -390,7 +395,8 @@ class SketchTools(EqualPolygon, BackEdges):
             plane.SetOrigin(*self.section["origin"])
             plane.SetNormal(*self.section["normal"])
         actors = [*self.model_actors, *self.sticker_actors.values(), self.points_actor, self.outline_actor,
-                  self.highlight_actor, self.plotter.actors.get("style_edges"), self.plotter.actors.get("back_edges")]
+                  self.highlight_actor, self.plotter.actors.get("style_edges"), self.plotter.actors.get("back_edges"),
+                  self.plotter.actors.get("tag_dashes")]
         for a in actors:
             if a is None:
                 continue
@@ -503,7 +509,7 @@ class SketchTools(EqualPolygon, BackEdges):
             return
         self._ngon_aim(xy)
         ring = np.asarray(self._round_outline(c, r).exterior.coords)
-        z = p[2] + 0.05
+        z = self._ground_preview_z(p[2]) if hasattr(self, "_ground_preview_z") else p[2] + 0.05
         self._show_preview([np.column_stack([ring, np.full(len(ring), z)]), np.array([[*c, z], [*xy, z]])],
                            [[*(c + xy) / 2, z]], [f"r = {r:.2f} m"])
 
@@ -679,7 +685,8 @@ class SketchTools(EqualPolygon, BackEdges):
             return
         xy = self._cad_xy(p[:2], None, (x, y))[0]
         poly = self._shape_poly(xy)
-        z0, z1 = p[2] + 0.05, p[2] + float(self.new_h.value())
+        z0 = self._ground_preview_z(p[2]) if hasattr(self, "_ground_preview_z") else p[2] + 0.05
+        z1 = p[2] + float(self.new_h.value())
         lines = []
         for r in [poly.exterior, *poly.interiors]:
             c = np.asarray(r.coords)[:, :2]
@@ -710,13 +717,14 @@ class SketchTools(EqualPolygon, BackEdges):
         if length < 1e-6:
             return True
         far = b + d / length * (length * 1.3 + 2.0)
+        gz = self._ground_preview_z(z, offset=0.04) if hasattr(self, "_ground_preview_z") else z + 0.04
         dashes = []
         for t in np.arange(0.0, 1.0, 0.04):
             a0, a1 = b + (far - b) * t, b + (far - b) * min(1.0, t + 0.025)
-            dashes.append(np.array([[*a0, z + 0.04], [*a1, z + 0.04]]))
+            dashes.append(np.array([[*a0, gz], [*a1, gz]]))
         self.plotter.add_mesh(_lines(dashes), color=AXIS_COLOURS[axis], line_width=2, pickable=False,
                               name="axis_guide", reset_camera=False, lighting=False)
-        self.plotter.add_point_labels(np.array([[*xy, z + 0.04]]), [AXIS_NAMES[axis]], name="axis_label",
+        self.plotter.add_point_labels(np.array([[*xy, gz]]), [AXIS_NAMES[axis]], name="axis_label",
                                       font_size=11, text_color="white", shape_color=AXIS_COLOURS[axis],
                                       shape_opacity=0.9, show_points=False, always_visible=True,
                                       reset_camera=False)

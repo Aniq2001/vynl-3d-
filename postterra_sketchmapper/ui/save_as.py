@@ -85,10 +85,17 @@ def save_as(win, path, ext: str | None = None) -> None:
         win.cmd_bar.log(f"Saved {name}")
 
     if ext == ".ptsm":  # straight away, as before: the project mustn't change while it is written
+        from .safe_save import backup_path
+
+        old = backup_path(path) if win.project.has_unsaved_changes else None  # nothing new: the backup stays
         try:
-            win.project.save(path)
+            win.project.save(path, backup=old)
         except Exception as e:
-            return win.error(str(e))
+            return win.error(f"The project was not saved: {e}")
+        if hasattr(win, "project_saved"):
+            win.project_saved(path)
+        if hasattr(win, "_remember_file"):
+            win._remember_file(path)
         bar = getattr(win, "top_bar", None)
         if bar is not None:  # the open file is now this one, as after opening it (drawing sheets name it)
             bar.set_file_name(name)

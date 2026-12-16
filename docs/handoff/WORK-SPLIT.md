@@ -43,6 +43,15 @@ Freehand, Arc, Pie, Outliner, Two-Point Perspective, Hidden Objects and the Fog 
   what it wrote. If you forget, the app draws that piece itself as before (slower) and a test says so.
 - Building a piece's shape for a tile goes to a second process (`ui/tile_worker.py`), so the window never waits.
 
+## Done, 2026-12-16, by Claude: six faults and safe saving
+- `ui/safe_save.py` (mixin `SafeSave`): Ctrl+S goes to `project.file_path`, `save_project_as()` (Ctrl+Shift+S) asks;
+  `name.backup.ptsm`; `Autosaver`, started only by `gui.main`. Tests: `tests/test_safe_save.py`.
+- What replaces the design must ask first: `if not self._may_close(name): return`.
+- A new list kept in the file but not in an undo step that counts (as scenes and guides are) goes in
+  `Project._side_state()`, or closing gives no warning. A new top-level key still goes in `KNOWN_KEYS`.
+- `dims_follow.py`: dimensions follow a building that changes shape, from `checkpoint()` and `_rebuild()`.
+- `ui/tag_dashes.py`: the dash style of a tag in the 3D view.
+
 ## Pushing: to `origin` only (asked for by Aniq's session, 2026-12-16)
 - Push to `origin` (Anthony03s/postterra-sketchmapper) only. Aniq's auto-sync copies it to Aniq's own copy.
 - Do not push the same work to Aniq's copy separately: it arrives there as a second commit and that sync gets stuck.

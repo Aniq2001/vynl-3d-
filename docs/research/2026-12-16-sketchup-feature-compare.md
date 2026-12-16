@@ -4,7 +4,7 @@
 
 The areas overlap a little (units, E57 and video appear more than once), so the counts are a guide, not a score.
 
-## Faults found on the way
+## Faults found on the way (all fixed the same day, with autosave, backup and straight Ctrl+S)
 
 | Fault | How it was checked |
 |---|---|

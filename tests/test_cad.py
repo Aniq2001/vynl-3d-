@@ -314,7 +314,7 @@ EXPECTED_COMMANDS = {
     "lasso": (), "tag": (), "dimension": ("dim",), "pipe": (), "copypath": ("cpath",), "curtain": ("cw",),
     "lattice": (), "union": (), "subtract": (), "intersect": (), "trim": (), "split": (), "shell": (),
     "checksolid": ("cs",), "fixsolid": (), "round": (), "stretch": (), "purge": (), "nopaint": (),
-    "help": ("?",), "new": (), "open": (), "save": (),
+    "help": ("?",), "new": (), "open": (), "save": (), "saveas": (),
 }
 
 

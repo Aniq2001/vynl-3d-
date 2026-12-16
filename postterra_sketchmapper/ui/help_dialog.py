@@ -135,6 +135,39 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                     "and <b>Fog</b> for crisp architectural elevation presentations."
                 ),
             },
+            {
+                "title": "Extensions, Plugin Manager & Python Console",
+                "badge": "EXTENSIONS",
+                "intro": (
+                    "Extend PostTerra SketchMapper 100% offline with built-in SketchUp-equivalent extensions, "
+                    "custom Python plugins (<code>.ptx</code>, <code>.zip</code>, <code>.py</code>), and an "
+                    "interactive Python Console (SketchUp Ruby Console equivalent)."
+                ),
+                "items": [
+                    "<b>Extension Manager</b> (<b>☰ Extensions › Extension Manager…</b>): Search, filter by category, "
+                    "and hot-enable or disable built-in and user plugins live—changes immediately update the "
+                    "<b>☰ Extensions</b> menu and CAD command autocomplete.",
+                    "<b>Install Custom Python Plugins</b> (<b>☰ Extensions › Install Extension…</b>): Install packaged "
+                    "<code>.ptx</code> or <code>.zip</code> plugin archives (<code>manifest.json</code> + "
+                    "<code>plugin.py</code>) or standalone <code>.py</code> scripts. SketchUp <code>.rbz</code> Ruby "
+                    "archives are detected safely with guidance on built-in Python equivalents.",
+                    "<b>Built-in SketchUp-Equivalent Extension Pack</b>: Ships ready out of the box with "
+                    "<b>Solid Inspector</b> (Check Solid / Fix Solid), <b>RoundCorner &amp; Bevel</b>, "
+                    "<b>Pipe &amp; Copy Along Path</b>, <b>Curtain Wall &amp; Lattice</b>, "
+                    "<b>1001bit Architectural Tools</b> (<code>ARRAYGRID</code>, <code>DIVIDEEDGE</code>, "
+                    "<code>LOUVRES</code>, <code>DROPGC</code>), <b>CleanUp³</b> (<code>CLEANUP3</code>), "
+                    "<b>Selection Toys</b> (<code>INVERTSEL</code>), and <b>Material Takeoff</b> "
+                    "(<code>TAKEOFF</code> — exact m² / m³ areas &amp; volumes with CSV export).",
+                    "<b>Developer Tools &amp; Python Console</b> (<b>☰ Extensions › Developer › Python Console…</b>): "
+                    "Run Python scripts live against pre-bound <code>win</code>, <code>project</code>, "
+                    "<code>api</code>, and <code>np</code> (press [[Ctrl+Return]] to execute and auto-refresh the 3D "
+                    "view), or click <b>Create Sample Plugin…</b> to scaffold a working starter extension.",
+                ],
+                "tip": (
+                    "Search <i>Extension Manager</i>, <i>Install Extension</i>, or <i>Python Console</i> anytime in "
+                    "<b>Find a tool…</b> ([[Ctrl+K]])."
+                ),
+            },
         ],
     ),
     (
@@ -545,7 +578,10 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                 ],
                 "tip": (
                     "Use <b>Save Project</b> ([[Ctrl+S]]) to keep all buildings, custom manual roofs, projected map "
-                    "textures, stickers, escalator animations, and GeoTIFF layers together in one file."
+                    "textures, stickers, escalator animations, and GeoTIFF layers together in one file. "
+                    "After the first time it saves straight to that file and keeps the version before as "
+                    "<b>name.backup.ptsm</b>; [[Ctrl+Shift+S]] saves under another name. Unsaved work is also copied "
+                    "about every 2 minutes and offered again after a crash."
                 ),
             },
         ],
@@ -687,6 +723,7 @@ SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
             ("F1", "User Manual", "Open this searchable User Manual & Keyboard Shortcuts window"),
             ("Ctrl+/", "Keyboard Shortcuts", "Jump directly to the Keyboard Shortcuts & CAD Commands reference"),
             ("Ctrl+N / Ctrl+O / Ctrl+S", "New / Open / Save", "Start a new model, open a project, or save the active project"),
+            ("Ctrl+Shift+S", "Save as", "Save under another name, or as GDB, SLPK, OBJ, KMZ, DAE, SKP or 3DML"),
             ("Ctrl+Shift+O / Ctrl+I", "Open Scan / Import 3D", "Open LAS/LAZ/BIN/OBJ scan (Ctrl+Shift+O) or import 3D model (Ctrl+I)"),
             ("Ctrl+E / Ctrl+Alt+E", "Export / Export 3D", "Open Export dialog (Ctrl+E) or Export 3D Model directly (Ctrl+Alt+E)"),
             ("Ctrl+Shift+A", "Smart Automations", "Open the 1-click offline Smart Automations hub (Floor Plans, Roofs, Site)"),
@@ -721,6 +758,13 @@ CAD_COMMANDS_GUIDE: list[tuple[str, str, str]] = [
     ("MAPROOFS", "Textures", "Paint every building roof in the scene from the underlying map / aerial photo"),
     ("TIFFSTUDIO", "PHOTOSHOP", "Open the Location-Locked TIFF / GeoTIFF Photo Studio (Crop, Polygon Cutout, Enhance, Upscale)"),
     ("ESCANIM", "ESCALATORANIM", "Toggle or configure live 30 fps 3D Escalator & Travelator Animation"),
+    ("ARRAYGRID", "1001bit", "Copy selected buildings/models in a rectangular rows × cols grid: ARRAYGRID [rows cols dx dy]"),
+    ("DIVIDEEDGE", "1001bit", "Place equal-spaced division guide points along selected building edges: DIVIDEEDGE [segments]"),
+    ("LOUVRES", "1001bit", "Build 3D vertical or horizontal shading louvre fins on a building wall: LOUVRES [wall count depth thick orient]"),
+    ("DROPGC", "1001bit", "Drop selected buildings and 3D models straight down onto terrain/ground elevation"),
+    ("CLEANUP3", "CleanUp³", "Purge unused tags/components, simplify collinear building vertices, and remove tiny degenerate footprints"),
+    ("INVERTSEL", "Selection Toys", "Invert the current building and 3D model selection across all visible scene items"),
+    ("TAKEOFF", "Material Takeoff", "Compute Material Area & Volume Calculator (m² walls/roof/floor, m³ volume) with CSV export"),
     ("LOCATE", "Map", "Search and jump to a real-world address or latitude/longitude on the map"),
     ("AROUND", "Modeling", "Draw a level band line around all walls of the selected building for Push/Pull sculpting"),
     ("MANUAL", "USERMANUAL", "Open this searchable User Manual window"),
@@ -741,6 +785,15 @@ _SECTION_ALIASES: dict[str, str] = {
     "tags": "quickstart",
     "twopoint": "quickstart",
     "2pp": "quickstart",
+    "extensions": "quickstart",
+    "extension": "quickstart",
+    "plugins": "quickstart",
+    "plugin": "quickstart",
+    "console": "quickstart",
+    "python": "quickstart",
+    "1001bit": "quickstart",
+    "cleanup3": "quickstart",
+    "takeoff": "quickstart",
     "modeling": "modeling",
     "model": "modeling",
     "draw": "modeling",

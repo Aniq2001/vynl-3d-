@@ -71,10 +71,11 @@ from .ui.mappaint import MAP_MATERIALS, MapPaintTools
 from .ui.sketchup_extras import SketchUpExtras, parse_array
 from .ui.sketchup_tools import CLICK_TOOLS as SU_CLICK_TOOLS, SketchUpTools
 from .ui.extension_tools import EXT_CLICK_TOOLS, ExtensionTools
+from .ui.extension_manager import ExtensionManagerTools
 from .ui.survey_tools import SurveyTools
 from .ui.roomtool import RoomTools
 from .ui.scalegrips import ScaleGrips
-from .ui.photo_grips import PhotoGrips, is_only_photo_grounds
+from .ui.photo_grips import PhotoGrips, is_only_photo_grounds, is_photo_ground
 from .ui.inference_tools import InferenceTools
 from .ui.pinpoint_tools import PinpointTools
 from .ui.turntools import TurnTools
@@ -96,6 +97,7 @@ from .ui.freemove_tools import FreeMoveTools
 from .ui.rectaxes import RectAxes
 from . import rectdraw
 from .ui.selectmove import SelectMove
+from .ui.safe_save import SafeSave  # Ctrl+S, Save as, the backup and the automatic copies
 from .ui.stickertools import StickerTools  # placed stickers: select again, move, grips, Stickers in scene
 from .ui.sizeboxes import SizeBox, SizeBoxes
 from .ui.cuttools import CutTools
@@ -479,10 +481,10 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
-                 SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
+                 SafeSave, SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
                  QtWidgets.QMainWindow):
     def paintEvent(self, e):
         """The soft colour backdrop that the glass panels let through."""
@@ -675,6 +677,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                 self._place_bar(which, place)  # the edge the user dragged the tool bar / panel icons to last time
         self._init_panel_layout()
         self.arrange_tools_menu()  # ☰ Tools in SketchUp's order, the Extensions menu filled (ui/extension_tools.py)
+        self._init_extension_manager()  # Extension Manager, built-in plugin pack & Python Console (ui/extension_manager.py)
         self._init_room_tool()  # Room tool (Shift+M) after Roof, behind features "rooms" (ui/roomtool.py)
         self._init_scale_grips()  # Scale's stretch grips, as SketchUp's (ui/scalegrips.py)
         self._init_photo_grips()  # Ground photo direct resize/rotate grips & 2-click placement (ui/photo_grips.py)
@@ -1127,6 +1130,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self.rail.retint(pal["text"], pal["accent_text"])
         if getattr(self, "customize_toolbar_act", None) is not None:
             self.customize_toolbar_act.setIcon(th.icon("adjustments", pal["text"]))
+        if hasattr(self, "_em_retint"):
+            self._em_retint(name)
         for bar in self._bars().values():
             bar.retint_grip(pal["muted"])
         if hasattr(self, "tray_rail"):
@@ -1801,7 +1806,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
 
     def _open_recent(self, item):
         path = item.data(Qt.UserRole)
-        if path:
+        if path and (Path(path).suffix.lower() not in (*PROJECT_EXTS, *SCAN_EXTS) or self._may_close(Path(path).name)):
             self.open_data(path)
 
     def _remember_file(self, path):
@@ -2280,7 +2285,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         m = mb.addMenu("&File")
         m.addAction("New model…", lambda: self.new_model_dialog(), QtGui.QKeySequence.New)
         m.addAction("Open project…", lambda: self.open_project(), QtGui.QKeySequence.Open)
-        m.addAction("Save project…", self.save_project, QtGui.QKeySequence.Save)
+        m.addAction("Save project…", self.save_project, QtGui.QKeySequence.Save)  # ui/safe_save.py
+        m.addAction("Save as…", self.save_project_as, QtGui.QKeySequence("Ctrl+Shift+S"))
         m.addSeparator()
         m.addAction("Open a scan… (LAS, LAZ, BIN, OBJ)", lambda: self.open_scan(), QtGui.QKeySequence("Ctrl+Shift+O"))
         m.addAction("Import 3D model…", lambda: self.import_model_dialog(), QtGui.QKeySequence("Ctrl+I"))
@@ -2936,7 +2942,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self.leave_present()
         if path is None:
             path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Open a scan", "", SCAN_FILTER)
-            if not path:
+            if not path or not self._may_close(Path(path).name):
                 return
         self.cancel_command(quiet=True)
         up = {0: "auto", 1: "z", 2: "y"}[self.up_axis.currentIndex()]
@@ -3436,6 +3442,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._back_edges_sync()  # Present hides them (ui/back_edges.py)
         show = (self.show_outlines.isChecked() or self.face_style in EDGE_STYLES or self.back_edges) \
             and not presenting
+        dashed = []
         if saved and show:  # the lines exactly as saved, in their own colours
             default = QtGui.QColor(vs.outline).getRgb()[:3]
             self.outline_actor = self.plotter.add_mesh(saved_lines_mesh(saved, self.theme_name, default),
@@ -3449,20 +3456,26 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             kept.keep_only({b.id for b in blds})
             soft = float(getattr(self, "soften_angle", 20.0))
             blocks, cols, by_layer = [], [], {}
+            dashes = self._dashed_tags()  # tags with a dash style: their edges apart (ui/tag_dashes.py)
             for b in blds:
                 if b.id in on_hidden_layers:
                     continue
-                blocks.append(kept.get(b, self._live_solid(b), soft, lambda b=b: self._outline_polylines([b])))
+                block = kept.get(b, self._live_solid(b), soft, lambda b=b: self._outline_polylines([b]))
                 layer = getattr(b, "layer", "0")
                 if layer not in by_layer:
                     c = self._layer_outline_colour(layer)
                     by_layer[layer] = default if c is None else c
+                if layer in dashes:
+                    dashed.append((dashes[layer], *block, by_layer[layer]))
+                    continue
+                blocks.append(block)
                 cols.append(by_layer[layer])
             mesh = joined(blocks, cols)
             if mesh is not None:
                 self.outline_actor = self.plotter.add_mesh(mesh, scalars="rgb", rgb=True, line_width=2,
                                                            pickable=False, name="outlines", reset_camera=False,
                                                            lighting=False)
+        self._draw_tag_dashes(dashed if show else None)
         sel = set(self._selected_building_ids())
         hb = [b for b in blds if b.id in sel]
         rb = self.selected_roof_building()  # a roof piece selected on its own (ui/roofsel.py): just its lines
@@ -5465,11 +5478,12 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             return self._room_click(x, y, ctrl)
         if mode == "cut":  # a shape on a wall, then pushed in, pulled out or through (ui/cuttools.py)
             return self._cut_click(x, y, ctrl)
-        if mode == "line" and self._face_draw is None and (
-                self._in_plan(x, y) or not self.model_actors or self._model_hit(x, y) is None):
-            self.set_mode("poly")  # SketchUp's Line on open ground: an outline that closes into a new building
-            self._hint("Line on the ground draws a new building · click the corners, then the first corner or Enter")
-            return self._poly_click(x, y)
+        if mode == "line" and self._face_draw is None:
+            hit = None if (self._in_plan(x, y) or not self.model_actors) else self._model_hit(x, y)
+            if hit is None or hit.get("bid") is None or hit.get("mid") is not None:
+                self.set_mode("poly")  # SketchUp's Line on open ground / GeoTIFF: closes into a new building
+                self._hint("Line on the ground draws a new building · click the corners, then the first corner or Enter")
+                return self._poly_click(x, y)
         if self._in_plan(x, y):
             if mode in ("pushpull", "paint", "place", "move", "section", "line", "offset"):
                 self._hint("Use the 3D view for this tool")
@@ -5673,6 +5687,27 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self.plotter.remove_actor(name, render=False)
         self.plotter.render()
 
+    def _ground_preview_z(self, base_z=None, offset: float = 0.05) -> float:
+        """Z elevation for ground drawing previews so cyan lines stay cleanly above any visible GeoTIFF / photo ground."""
+        z = float(self.project.ground_z() if base_z is None else base_z)
+        top = z
+        hidden = set(getattr(self, "hidden_models", ()))
+        if hasattr(self, "_hidden_now"):
+            try:
+                hidden |= set(self._hidden_now()[1])
+            except Exception:
+                pass
+        for m in getattr(self.project, "models", ()):
+            if m.id in hidden or not is_photo_ground(m):
+                continue
+            try:
+                hi_z = float(m.bounds()[1][2])
+                if np.isfinite(hi_z) and hi_z > top:
+                    top = hi_z
+            except Exception:
+                pass
+        return top + float(offset)
+
     def _show_preview(self, lines, label_pts, labels):
         mesh = lines_mesh(lines)
         kept_ren, line, label = getattr(self, "_preview_kept", None) or (None, None, None)
@@ -5685,6 +5720,9 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         else:  # both pieces first, then one frame (each add would otherwise draw a whole frame of its own)
             line = self.plotter.add_mesh(mesh, color="#00e5ff", line_width=3, pickable=False, name="preview",
                                          reset_camera=False, lighting=False, render=False)
+            mapper = line.GetMapper()
+            if mapper is not None and hasattr(mapper, "SetRelativeCoincidentTopologyLineOffsetParameters"):
+                mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-2.0, -8.0)
             label = self.plotter.add_point_labels(np.asarray(label_pts, float), labels, name="preview_label",
                                                   font_size=13, text_color="white", shape_color="#00718a",
                                                   shape_opacity=0.85, show_points=False, always_visible=True,
@@ -5706,7 +5744,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         p = self._ground_point(x, y)
         if p is None or not self._draw_pts:
             return
-        z = p[2] + 0.05
+        z = self._ground_preview_z(p[2])
         anchor = self._draw_pts[0] if self.click_mode == "rect" else self._draw_pts[-1]
         cur = self._cad_xy(p[:2], np.array([*anchor, p[2]]), (x, y))[0]
         first = self._draw_pts[0]
@@ -6529,19 +6567,14 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
 
         return open_tiff_studio_dialog(self, path=path, model=model)
 
-    def save_project(self):
-        """Save as: the project (.ptsm), or the design as GDB, SLPK, OBJ, KMZ, DAE or SKP (ui/save_as.py)."""
-        from .ui import save_as
-
-        path, ext = save_as.ask_path(self)
-        if path:
-            save_as.save_as(self, path, ext)
-
     def open_project(self, path=None):
         if self.is_presenting:
             self.leave_present()
         if path is None:  # several files can be picked (Ctrl+A picks all): each opens in turn
             paths = self._ask_open_paths("Open project (or pick several files to open them all)", OPEN_FILTER)
+            new = next((p for p in paths if Path(p).suffix.lower() in (*PROJECT_EXTS, *SCAN_EXTS)), None)
+            if new and not self._may_close(Path(new).name):  # it takes the place of work that isn't saved
+                return
             if len(paths) > 1:
                 return self.open_many(paths)
             path = paths[0] if paths else ""
@@ -6566,6 +6599,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         if path:
             self.top_bar.set_file_name(Path(path).name)
             self._remember_file(path)
+            self.project_file_is(path)
         self._sync_color_buttons()
         self.render_all()
         self._refresh_building_list()
@@ -6744,6 +6778,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self._save_panel_layout()  # each side open or folded, and its width, for the next start
         except Exception:  # never let a settings problem stop the window from closing
             pass
+        self.stop_autosave()  # closed on purpose: the automatic copy goes (ui/safe_save.py)
         self._stop_nav_motion()
         self._drag_proxy_cleanup()
         if hasattr(self, "stop_present_explore"):
@@ -7891,7 +7926,13 @@ def main(argv=None, start_card=None) -> int:
     QtCore.QTimer.singleShot(splash.LATER_MS, _load_later)  # what placing a first window needs, while users look round
     if checking:  # once that has run: draw, render, save and open a project, write the result, end (start_check.py)
         start_check.after_start(win, checking)
+    recovered = False
+    if not checking:
+        win.start_autosave()
+        recovered = win.offer_recovered()  # unsaved work of a start that ended in a crash
     for arg in argv[1:]:
+        if recovered and Path(arg).suffix.lower() in (*PROJECT_EXTS, *SCAN_EXTS):
+            continue  # it would take the place of the work just brought back
         if not arg.startswith("--"):
             win.open_dropped(arg)  # a small model goes on the mouse; projects, scans ... open as before
     if "--open" in argv[1:]:  # the launcher's "Open a file..." button: a project or a 3D model

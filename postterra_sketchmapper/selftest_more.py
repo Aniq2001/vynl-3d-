@@ -3725,7 +3725,7 @@ def check_compact_models_keep_their_textures(win, files):
     file_menu = next(a.menu() for a in win.main_menu.actions() if a.menu() is not None
                      and a.text().replace("&", "") == "File")
     names = [a.text() for a in file_menu.actions()]
-    assert names.index("Make the model compact…") == names.index("Save project…") + 1, names
+    assert names.index("Make the model compact…") == names.index("Save as…") + 1, names
 
     win.new_scene()
     prj = win.project

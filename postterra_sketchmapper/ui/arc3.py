@@ -200,8 +200,13 @@ class ThreePointArc:
         if q is None:
             return True
         fd = st["face"]
-        lift = (np.asarray(fd["normal"], float) * 0.02) if fd is not None else np.array([0.0, 0.0, 0.05])
         pts = st["pts"]
+        if fd is not None:
+            lift = np.asarray(fd["normal"], float) * 0.02
+        else:
+            gz = float(pts[0][2])
+            dz = (self._ground_preview_z(gz) - gz) if hasattr(self, "_ground_preview_z") else 0.05
+            lift = np.array([0.0, 0.0, dz])
         if len(pts) == 1:
             line = np.array([pts[0], q]) + lift
             self._show_preview([line], [line[1]], [f"{np.linalg.norm(q - pts[0]):.2f} m"])

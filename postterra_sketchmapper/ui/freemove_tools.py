@@ -882,16 +882,47 @@ class FreeMoveTools:
 
         cam = self.plotter.camera
         view_dir = np.asarray(cam.focal_point, float) - np.asarray(cam.position, float)
-        delta = free_move_delta(
-            d["pos"], o, ray, view_dir,
-            axis_lock=axis_lock,
-            snap_pos=snap_pos,
-            free_3d=free_3d,
-            step=step,
-        )
-        dx, dy, dz = float(delta[0]), float(delta[1]), float(delta[2])
-        if getattr(self, "ortho_on", False) and axis_lock is None and snap_pos is None and not free_3d:
-            dx, dy = (dx, 0.0) if abs(dx) >= abs(dy) else (0.0, dy)
+        infer_res = None
+        if not free_3d and axis_lock is None and not photo_only and hasattr(self, "_infer_move_snap"):
+            hit = ray_plane_z(o, ray, float(d["pos"][2]))
+            if hit is not None:
+                ortho = bool(getattr(self, "ortho_on", False))
+                dx, dy, infer_res = self._infer_move_snap(
+                    d,
+                    hit[:2],
+                    float(d["pos"][2]),
+                    (x, y),
+                    allow_axis=not ortho,
+                    allow_parallel=not ortho,
+                    allow_from_point=not ortho,
+                    allow_perp=not ortho,
+                )
+                dz = 0.0
+                if infer_res is None:
+                    dx, dy = _snap(dx, step), _snap(dy, step)
+                    if ortho:
+                        dx, dy = (dx, 0.0) if abs(dx) >= abs(dy) else (0.0, dy)
+            else:
+                if hasattr(self, "_infer_clear"):
+                    self._infer_result = None
+                    self._infer_clear(render=False)
+                dx = dy = dz = 0.0
+        else:
+            if hasattr(self, "_infer_clear"):
+                self._infer_result = None
+                if axis_lock is not None:
+                    self._infer_lock = None
+                self._infer_clear(render=False)
+            delta = free_move_delta(
+                d["pos"], o, ray, view_dir,
+                axis_lock=axis_lock,
+                snap_pos=snap_pos,
+                free_3d=free_3d,
+                step=step,
+            )
+            dx, dy, dz = float(delta[0]), float(delta[1]), float(delta[2])
+            if getattr(self, "ortho_on", False) and axis_lock is None and snap_pos is None and not free_3d:
+                dx, dy = (dx, 0.0) if abs(dx) >= abs(dy) else (0.0, dy)
 
         self.project.move_items(d["ids"], d.get("mids", []), dx, dy, dz, checkpoint=False, base=d["base"])
         d["last"] = (dx, dy, dz)
@@ -912,6 +943,8 @@ class FreeMoveTools:
             return f"Snapped 3D to ({snap_pos[0]:.2f}, {snap_pos[1]:.2f}, Z={snap_pos[2]:.2f} m) · Δ=({dx:+.2f}, {dy:+.2f}, {dz:+.2f}){suffix}"
         if free_3d:
             return f"Free 3D move {dist:.2f} m (Δx={dx:+.2f}, Δy={dy:+.2f}, Δz={dz:+.2f} m) · type dx,dy,dz or z=height{suffix}"
+        if infer_res is not None:
+            return f"Moved {math.hypot(dx, dy):.2f} m · {infer_res.label} · type distance or dx,dy,dz{suffix}"
         return f"Moved {math.hypot(dx, dy):.2f} m · type a distance or dx,dy,dz{suffix}"
 
     # ------------------------------------------------------------------ VCB typed 3D moves & elevations

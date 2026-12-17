@@ -118,8 +118,8 @@ def test_push_pull_a_free_face_gives_a_solid(win):
     win._after_model_change()
     win.set_mode("pushpull")
     assert push(win, (2, 2, 0), (2, 2, 3)) and win._typed_after_drag("2")
-    s = prj.buildings[0].solid
-    assert s.is_closed() and s.volume() == pytest.approx(32) and len(s.faces) == 6
+    b = prj.buildings[0]
+    assert b.solid is None and b.area == pytest.approx(16) and b.height == pytest.approx(2)  # a plain block
 
 
 def test_push_pull_says_why_not(win):

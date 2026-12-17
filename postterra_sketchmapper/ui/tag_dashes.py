@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 import pyvista as pv
 
-from .. import group_tags
+from .. import group_tags, line_erase
 
 # the tag's style: (pixels from one dash to the next like it, the parts drawn of each such stretch)
 PATTERNS = {
@@ -80,13 +80,14 @@ class TagDashes:
         from .sketchtools import EDGE_STYLES
 
         tags = self._dashed_tags()
-        if not tags or (self.face_style not in EDGE_STYLES and not self._back_edges_wanted()):
+        if not tags:
             return []
+        every = self.face_style in EDGE_STYLES or self._back_edges_wanted()
         from PySide6 import QtGui
 
         rgb = np.array(QtGui.QColor(self._edge_colour_hex(self.view_style.outline)).getRgbF()[:3])
         out = []
-        for m, mesh in self._model_edges(self._dashed_model):
+        for m, mesh in self._model_edges(lambda m: self._dashed_model(m) and (every or line_erase.is_drawn_face(m))):
             ends = np.asarray(mesh.lines).reshape(-1, 3)[:, 1:]  # every line of these is two points
             pts = np.asarray(mesh.points, float)
             out.append((tags[group_tags.tag_of(self.project, "model", m.id)], (pts[ends[:, 0]], pts[ends[:, 1]]), rgb))

@@ -2634,8 +2634,10 @@ class Project(GroupOps):
             raise ValueError(f"Building #{bid} is on a locked layer.")
         s0 = _solid_of(b0)
         out = fn(s0)
-        if s0.marks and out.marks is None:  # softened / hardened lines that are still there stay so
-            out = out.with_marks(out.carried_marks(s0.marks))
+        if s0.marks and out.marks is None:  # softened / hidden lines stay so, also when a pushed face moved them
+            from .line_erase import followed_marks
+
+            out = out.with_marks(followed_marks(s0, out))
         nb = _with_solid(b0, out)
         roof_note = ""
         if nb.roof is not None and roof_fn is not None:
@@ -3416,9 +3418,13 @@ class Project(GroupOps):
                 if hit_r is not None:
                     _rf, rpt, rn = hit_r
                     return self._push_both(b0, point, rpt, rn, distance, soft, checkpoint, base=base)
+            from . import line_erase
+
             follow = bool(sits_flush and b0.roof is not None and b0.roof.parametric)
-            return self._face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft, copy),
-                                   checkpoint, base, follow_roof=follow)
+            sheet = line_erase.is_level_sheet(b0)
+            nb = self._face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft, copy),
+                                 checkpoint, base, follow_roof=follow)
+            return line_erase.settled_block(self, nb.id, b0.base_z) if sheet else nb  # a drawn face is a block now
         is_flush_merged = (
             not roof_alone
             and sits_flush

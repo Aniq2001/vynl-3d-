@@ -19,7 +19,7 @@ Protractor and Rotated Rectangle.
   is then the red axis), then click or type the angle (``30``, ``-45`` or a slope like ``1:2``): a guide line at that
   angle (the drawing tools snap to it; Edit > Delete Guides removes it). It turns in 15° steps while snapping is on.
 * **Rotated Rectangle** (☰ Tools): click two corners for one side at any angle (or type its length), then click or
-  type the width: a building of the New height.
+  type the width: a flat face, or a building when New height is set.
 """
 from __future__ import annotations
 

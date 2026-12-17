@@ -2,7 +2,7 @@
 
 * **Freehand** (``mode == "freehand"``): press and drag to sketch a smooth freehand stroke (or click points and press
   Enter to close). On the ground it simplifies jitter with Ramer-Douglas-Peucker, closes into a valid polygon and
-  builds a 3D volume of ``New height`` in one undo step; on a wall or roof face it splits the face edge-to-edge or
+  makes a flat face (a block when ``New height`` is set) in one undo step; on a wall or roof face it splits the face edge-to-edge or
   draws a freehand shape on the face. Type a tolerance (e.g. ``0.05`` or ``10cm``) to adjust simplification.
 * **Arc** (``mode == "arc_center"``, Center-Point Arc): click the centre, click (or type) the radius/start point, then
   click (or type) the sweep angle in degrees (``90``, ``180``, ``-45``). On the ground the arc hands off to the
@@ -10,7 +10,7 @@
   or draws an arc shape. Type ``24s`` any time for the segment count.
 * **Pie** (``mode == "pie"``, Center-Point Pie / Sector): click the centre, click (or type) the radius/start point,
   then click (or type) the sweep angle (``90``, ``120``, ``270``). On the ground it immediately closes
-  ``[centre, start, ...arc...]`` into a wedge 3D building of ``New height`` in one undo step; on a wall or roof face
+  ``[centre, start, ...arc...]`` into a flat wedge (a block when ``New height`` is set) in one undo step; on a wall or roof face
   it draws a closed sector shape on the face. Type ``24s`` for the segment count.
 
 Hooks for ``gui.py`` (every method is prefixed ``_su_draw_`` / ``commit_`` so zero name clashes with any other
@@ -43,8 +43,8 @@ ARC_CENTER_LABEL = "Arc"
 PIE_LABEL = "Pie"
 
 FREEHAND_HINT = (
-    "Freehand: press and drag to sketch (or click points and press Enter to close) · on the ground makes a building "
-    "of New height; on a wall splits edge-to-edge or draws a shape · type a tolerance (e.g. 0.05) · Esc cancels"
+    "Freehand: press and drag to sketch (or click points and press Enter to close) · on the ground makes a flat face "
+    "that Push/Pull (P) pulls up; on a wall splits edge-to-edge or draws a shape · type a tolerance (e.g. 0.05) · Esc cancels"
 )
 ARC_CENTER_HINT = (
     "Arc: click the centre, click or type the radius, then click or type the sweep angle (90, -45) · on the ground "
@@ -58,7 +58,7 @@ PIE_HINT = (
 FREEHAND_INSTRUCTOR = (
     "Draw irregular freehand curves and closed shapes (SketchUp's Freehand).",
     [
-        "Press and drag on the ground to sketch a loop, then release to build a 3D shape of New height.",
+        "Press and drag on the ground to sketch a loop, then release: a flat face. Push/Pull (P) pulls it up.",
         "Or click individual points and press Enter (or click the first point) to close.",
         "On a wall or roof: drag edge-to-edge to split the face, or sketch inside to draw a Push/Pull shape.",
     ],
@@ -81,7 +81,7 @@ PIE_INSTRUCTOR = (
         "Click the centre point on the ground, a wall or a roof.",
         "Click the start point (or type the radius).",
         "Click the end point (or type the sweep angle, e.g. 90, 120, 270).",
-        "On the ground it immediately creates a wedge building of New height; on a face it draws a sector shape.",
+        "On the ground it makes a flat wedge that Push/Pull (P) pulls up; on a face it draws a sector shape.",
     ],
     ["24s: 24 arc segments", "90 / 270: sweep angle", "Esc: cancel"],
 )
@@ -396,12 +396,16 @@ class SketchUpDrawTools:
             bar.log(msg)
 
     def _su_draw_commit_polygon(self, poly: Polygon | None, label: str) -> int | None:
-        """Create a 3D building of New height from *poly* in 1 undo step, returning its building id or None."""
+        """*poly* as a flat face on the ground, or a building when New height is set, in 1 undo step. Returns the
+        model id of the face or the building id, or None."""
         if poly is None:
             self._hint(f"{label}: shape is too small or self-intersecting · try again")
             return None
         if not self._create_building(poly):
             return None
+        if not self.new_h.value():  # a flat face
+            self._su_draw_log(f"{label}: flat face ({poly.area:,.1f} m²)")
+            return self.project.models[-1].id if self.project.models else 0
         bid = self.project.buildings[-1].id if self.project.buildings else None
         if bid is not None:
             self._su_draw_log(f"{label}: Building #{bid} ({poly.area:,.1f} m²)")
@@ -409,8 +413,8 @@ class SketchUpDrawTools:
 
     # ------------------------------------------------------------------ programmatic commit helpers
     def commit_freehand(self, pts_xy, *, tol=None) -> int | None:
-        """Simplify 2D/3D ground points with Ramer-Douglas-Peucker, close into a valid polygon, and create a 3D
-        building of ``New height`` in 1 undo step. Returns the new building id or None."""
+        """Simplify 2D/3D ground points with Ramer-Douglas-Peucker, close into a valid polygon, and make a flat
+        face (or a building of ``New height``) in 1 undo step. Returns its id or None."""
         arr = np.asarray(pts_xy, dtype=float)
         if arr.ndim != 2 or len(arr) < 3:
             self._hint("Freehand: need at least 3 points to form a building · try again")
@@ -450,8 +454,8 @@ class SketchUpDrawTools:
         return self._su_draw_commit_polygon(poly, f"Arc (r={r:.2f} m, {sweep:.1f}°)")
 
     def commit_pie(self, centre, start, sweep_deg, *, pieces=None) -> int | None:
-        """Build and commit a closed Pie / Wedge 3D building of ``New height`` in 1 undo step. Returns the new
-        building id or None."""
+        """Build and commit a closed Pie / Wedge face (or building of ``New height``) in 1 undo step. Returns the
+        new id or None."""
         use_pieces = self._su_draw_pieces if pieces is None else pieces
         try:
             ring, r, sweep = pie_sector_points(

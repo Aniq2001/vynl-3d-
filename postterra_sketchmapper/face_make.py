@@ -348,6 +348,43 @@ def _split_face(prj, P, faces) -> dict | None:
     return None
 
 
+def _on_plane(plane, other, poly: Polygon) -> Polygon:
+    """*poly* of the plane *other*, in the coordinates of *plane* (the same plane)."""
+    return Polygon(plane.flat(other.world(np.asarray(poly.exterior.coords))),
+                   [plane.flat(other.world(np.asarray(r.coords))) for r in poly.interiors])
+
+
+def _crossed(prj, plane, poly, faces) -> tuple | None:
+    """A new outline that lies partly over a drawn face, as SketchUp does it: the part they share becomes a face of
+    its own, cut out of both. ([ids of the new faces], [what is left of the outline]), or None when none is crossed."""
+    for m, other, shape in faces:
+        if not other.same(plane, plane.world(_corners(poly))):
+            continue
+        mine = _on_plane(plane, other, shape)
+        both = [c for c in _polygons(shapely.intersection(mine, poly, grid_size=GRID)) if c.area > 1e-5]
+        size = sum(c.area for c in both)
+        if not both or size > poly.area * (1 - 1e-6) or size > mine.area * (1 - 1e-6):
+            continue
+        corners = np.vstack([_corners(mine), _corners(poly)])
+        kept = sorted((c for c in _polygons(shapely.difference(mine, poly, grid_size=GRID)) if c.area > 1e-5),
+                      key=lambda c: -c.area)
+        rest = [_snapped(c, corners) for c in _polygons(shapely.difference(poly, mine, grid_size=GRID))
+                if c.area > 1e-5]
+        if not kept or not rest:
+            continue
+        pieces = [_on_plane(other, plane, _snapped(c, corners)) for c in kept + both]
+        _put(prj, _with_polygon(m, pieces[0]))
+        owner, ids = prj.group(prj.owner_of("model", m.id)), []
+        for c in pieces[1:]:
+            x = replace(_with_polygon(m, c), id=prj._next_model_id(), name=prj._unique_model_name(m.name))
+            prj.models.append(x)
+            ids.append(x.id)
+        if owner is not None:
+            owner.models = list(owner.models) + ids
+        return ids, rest
+    return None
+
+
 def _corners(poly) -> np.ndarray:
     return np.vstack([np.asarray(r.coords)[:-1] for r in (poly.exterior, *poly.interiors)])
 
@@ -462,8 +499,17 @@ def auto_face(prj, points, closed: bool = False, hidden=()) -> dict | None:
                 break
     if not new:
         return None
-    made, cut, drawn = [], 0, 0
-    for plane, poly in new:
+    made, cut, drawn, todo = [], 0, 0, list(new)
+    while todo:
+        plane, poly = todo.pop(0)
+        left = _crossed(prj, plane, poly, faces)
+        if left is not None:  # it lay partly over a drawn face: that part is a face of its own now
+            extra, rest = left
+            made += extra
+            cut += 1
+            todo = [(plane, c) for c in rest] + todo
+            faces = _own_faces(prj, hidden)
+            continue
         within = []
         for m, other, shape in faces:
             if not other.same(plane, plane.world(_corners(poly))):

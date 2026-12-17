@@ -167,6 +167,22 @@ class MapPaintTools:
     def set_map_paint_ground(self, on: bool):
         store.settings().setValue("map/paint_ground", bool(on))
 
+    def geotiff_auto_follow(self) -> bool:
+        return bool(getattr(self.project, "auto_geotiff_follow", True))
+
+    def set_geotiff_auto_follow(self, on: bool) -> None:
+        on = bool(on)
+        self.project.auto_geotiff_follow = on
+        box = getattr(self, "geotiff_follow_box", None)
+        if box is not None and box.isChecked() != on:
+            box.blockSignals(True)
+            box.setChecked(on)
+            box.blockSignals(False)
+        if on:
+            updated = mtc.refresh_geotiff_textures(self.project)
+            if updated and hasattr(self, "_after_model_change"):
+                self._after_model_change()
+
     # ------------------------------------------------------------------ where the photo comes from
     def _map_place_key(self) -> str:
         offset = np.round(np.asarray(self.project.offset, float), 3).tolist()
@@ -254,18 +270,19 @@ class MapPaintTools:
     def paint_roofs_from_map(self, ids=None, source: str | None = None, ground: bool | None = None, done=None,
                              note: str = "") -> bool:
         """Give roofs the map's picture of their place: the buildings *ids* (None: the selected ones, else all),
-        from *source* ('satellite' or 'streets'; None: the Materials panel's choice), with *ground* the map is
+        from a local GeoTIFF / ground photo when one overlaps them (offline, instant, live-following), else from
+        *source* ('satellite' or 'streets'; None: the Materials panel's choice), with *ground* the map is
         laid on the ground under them too. One undo step. True when it started (the tiles may still be coming)."""
         prj = self.project
-        if not prj.location.is_set:
+        explicit_source = source if source in SOURCES else None
+        local_grounds = [m for m in mtc.find_map_models(prj) if mtc.is_local_geotiff_model(m)]
+        if not prj.location.is_set and not local_grounds:
             self.error(NEED_PLACE)
             return False
         if prj.building_mesh is None or not prj.buildings:
             self.error("Roofs from the map paints the roofs of buildings: draw one, or Find outlines and Build 3D "
                        "blocks in a scan.")
             return False
-        source = source if source in SOURCES else self.map_paint_source()
-        ground = self.map_paint_ground() if ground is None else bool(ground)
         if ids is None:
             ids = self._selected_building_ids() or [b.id for b in prj.buildings]
         editable = getattr(self, "_editable", lambda _bid: True)
@@ -274,6 +291,43 @@ class MapPaintTools:
         if not blds:
             self.error("Those buildings are on a locked layer: unlock it to paint their roofs.")
             return False
+
+        # Offline-first: prioritize overlapping local GeoTIFF / ground-photo models over online tiles
+        # (unless caller explicitly requested Street map while an online location is set).
+        if local_grounds and (explicit_source != "streets" or not prj.location.is_set):
+            samples = [s for s in (mtc.sample_from_ground_model(m) for m in local_grounds) if s is not None]
+            if samples:
+                overlapping = []
+                for b in blds:
+                    bb = mtc._building_roof_bounds(b)
+                    if bb is not None and any(s.overlap_area(bb) > 0.0 for s in samples):
+                        overlapping.append((b, bb))
+                if overlapping and (len(overlapping) == len(blds) or not prj.location.is_set):
+                    prj.checkpoint()
+                    painted = 0
+                    for b, bb in overlapping:
+                        chosen = mtc._best_sample_for_bounds(samples, bb)
+                        if mtc.apply_sample_to_building(prj, b.id, chosen, surface="roof", checkpoint=False,
+                                                        follow=True):
+                            painted += 1
+                    if painted:
+                        self._after_model_change()
+                        follow_note = " (live-following)" if self.geotiff_auto_follow() else ""
+                        msg = (f"Painted {painted} roof{'s' if painted != 1 else ''} from GeoTIFF{follow_note}"
+                               f"{note} (Ctrl+Z to undo)")
+                        self.statusBar().showMessage(msg)
+                        if hasattr(self, "cmd_bar"):
+                            self.cmd_bar.log(msg)
+                        res = {"roofs": painted, "plate": None, "source": "geotiff"}
+                        if done is not None:
+                            done(res)
+                        return True
+
+        if not prj.location.is_set:
+            self.error(NEED_PLACE)
+            return False
+        source = explicit_source if explicit_source is not None else self.map_paint_source()
+        ground = self.map_paint_ground() if ground is None else bool(ground)
         margin = mapphoto.GROUND_MARGIN if ground else mapphoto.EDGE
         bounds = mapphoto.site_bounds([b.polygon for b in blds], margin)
 
@@ -1105,6 +1159,13 @@ class MapPaintTools:
                 btn.blockSignals(True)
                 btn.setChecked(picking)
                 btn.blockSignals(False)
+        fbox = getattr(self, "geotiff_follow_box", None)
+        if fbox is not None:
+            want_follow = self.geotiff_auto_follow()
+            if fbox.isChecked() != want_follow:
+                fbox.blockSignals(True)
+                fbox.setChecked(want_follow)
+                fbox.blockSignals(False)
 
     def _map_paint_card(self, lay):
         """The Materials panel's SketchUp Copy/Paste Map Texture controls and 'Roofs from the map' card."""
@@ -1151,14 +1212,25 @@ class MapPaintTools:
         btn_row.addWidget(self.paste_tex_btn)
         cv.addLayout(btn_row)
 
-        self.map_retex_btn = QtWidgets.QPushButton("Retexture from Map")
+        self.map_retex_btn = QtWidgets.QPushButton("Match GeoTIFF / Map")
         self.map_retex_btn.setObjectName("MapRetexBtn")
         self.map_retex_btn.setToolTip(
             "1-click shortcut: automatically finds the GeoTIFF / ground photo or map plate in the scene and projects "
-            "it directly onto the selected building(s) and 3D model(s) — zero extra steps (MAPTEX)."
+            "it directly onto the selected building(s) and 3D model(s) with live GeoTIFF following (MAPTEX)."
         )
         self.map_retex_btn.clicked.connect(lambda: self.retexture_selected_from_map())
         cv.addWidget(self.map_retex_btn)
+
+        self.geotiff_follow_box = QtWidgets.QCheckBox("Auto-follow GeoTIFF texture")
+        self.geotiff_follow_box.setObjectName("GeoTiffFollowChk")
+        self.geotiff_follow_box.setToolTip(
+            "Automatically re-sample projected GeoTIFF / map roof textures whenever buildings are moved, "
+            "rotated, scaled, resized, roofed, or when the GeoTIFF is edited in TIFF Studio."
+        )
+        self.geotiff_follow_box.setChecked(self.geotiff_auto_follow())
+        self.geotiff_follow_box.toggled.connect(self.set_geotiff_auto_follow)
+        cv.addWidget(self.geotiff_follow_box)
+
         lay.addWidget(cg)
         self._sync_copied_texture_ui()
 

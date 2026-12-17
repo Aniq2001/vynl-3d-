@@ -332,7 +332,7 @@ class ScaleGrips:
             self._after_model_change()
             self._grip_last = dict(st, top=self.project._undo[-1] if self.project._undo else None)
             self.statusBar().showMessage(sg.describe(f, st["lo"], st["hi"], st["key"], st["uniform"])
-                                         + " · type a value like 2 or 2,1,1 to make it exact")
+                                         + " · type a value like 2, -1 or 2,1,1 to make it exact")
         self._grip_hot = None
         self._grip_refresh(force=True)
 
@@ -378,6 +378,8 @@ class ScaleGrips:
             else:
                 self._after_model_change()
                 self._grip_refresh(force=True)
+                self.statusBar().showMessage(sg.describe(f, st["lo"], st["hi"], st["key"], st["uniform"])
+                                             + " (Ctrl+Z to undo)")
         return True
 
     # ---- the VTK side (gui.py's interactor)

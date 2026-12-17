@@ -947,9 +947,9 @@ def _sidecar(p: Path) -> Path:
 
 
 def _model_exts() -> set:
-    from .loaders import MODEL_EXTS
+    from .loaders import MODEL_EXTS, OWN_EXTS
 
-    return set(MODEL_EXTS)
+    return MODEL_EXTS | OWN_EXTS
 
 
 def _sha1(path: Path) -> str:

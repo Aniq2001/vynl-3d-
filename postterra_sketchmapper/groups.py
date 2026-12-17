@@ -803,6 +803,8 @@ class GroupOps:
             d = self.definition(name)
             if d is not None:
                 stack += [r["definition"] for r in d.content.get("groups", []) if r.get("definition")]
+                made = d.attributes.get("options_of")  # made by its options from another one, which stays too
+                stack += [o.name for o in self.definitions if made and o.attributes.get("options_id") == made]
         return used
 
     def purge_definitions(self) -> list:

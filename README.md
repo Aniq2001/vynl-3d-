@@ -443,6 +443,11 @@ Every function is in a menu and has a typed command (in brackets). HELP lists th
   (WELDLINES, BREAKCURVE, DIVIDECURVE, MEETLINES, ROUNDLINES), the centre of an arc (ARCCENTRE), lines where things cross
   (CROSSLINES), RING, LOFT between outlines, smooth or simplify a model (SMOOTHMODEL, SIMPLIFYMODEL) and SOFTEDGES.
   Free lines are exported with the 3D outlines as DXF (or LINESDXF).
+- **Tools › Materials and pictures:** Materials in the model (MATERIALS: change one and every face that has it changes,
+  areas, replace, save the list), RAL Classic colours (RAL, approximate), one picture over the whole selection
+  (SPREADPICTURE), a texture round the walls (WRAPWALLS) and Paint on a surface with a brush (SURFACEPAINT).
+- **Edit › Component options…** (COMPOPTIONS, COMPSETUP): a component with its own sizes, choices, copies and formulas.
+- **File › Import building model (IFC)…** (IFCIN); FBX, 3DS, USDZ and USDA open as other 3D models do; export USDZ (USDZ).
 - **Tools › Scan:** several scans in one design (SCANS, SCANADD), snap to scan points (SCANSNAP), a box or a thin slice of
   the points (SCANBOX, SCANSLICE, SCANALL), check the model against the scan in colours (CHECKSCAN), cut and fill volumes
   (CUTFILL) and ground with break lines from survey points (BREAKLINES).

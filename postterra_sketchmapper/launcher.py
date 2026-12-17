@@ -59,7 +59,8 @@ REQUIRED = [("numpy", "numpy"), ("scipy", "scipy"), ("shapely", "shapely"), ("co
 KINDS = {".las": "LAS point cloud", ".laz": "LAZ point cloud", ".bin": "BIN scan", ".xyz": "XYZ points",
          ".pts": "PTS points", ".ply": "PLY model", ".obj": "OBJ model", ".stl": "STL model", ".glb": "glTF model",
          ".gltf": "glTF model", ".off": "OFF model", ".3mf": "3MF model", ".dae": "Collada model",
-         ".skp": "SketchUp model", ".dxf": "AutoCAD drawing", ".ptsm": "Project", ".vynl": "Project (older)"}
+         ".fbx": "FBX model", ".3ds": "3DS model", ".usdz": "USDZ model", ".usda": "USD model",
+         ".ifc": "IFC building model", ".skp": "SketchUp model", ".dxf": "AutoCAD drawing", ".ptsm": "Project", ".vynl": "Project (older)"}
 
 DEMOS = {  # kind: (file the demo writers make, title, what it is)
     "las": ("demo.las", "LiDAR scan", "Classified points with trees: open it, then Find outlines"),

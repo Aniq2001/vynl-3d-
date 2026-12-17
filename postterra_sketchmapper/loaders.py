@@ -10,6 +10,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .other_models import EXTS as OWN_EXTS  # IFC and more: our own readers, in metres and Z up
+
 POINT_EXTS = {".las", ".laz", ".bin", ".xyz", ".pts"}
 MESH_EXTS = {".obj", ".ply", ".stl", ".glb", ".gltf", ".off", ".dae"}
 SUPPORTED_EXTS = POINT_EXTS | MESH_EXTS
@@ -424,6 +426,10 @@ def load_mesh(path, up_axis: str = "auto"):
         from .skp import load_skp
 
         return load_skp(path)
+    if ext in OWN_EXTS:
+        from .other_models import read
+
+        return read(path)
     auto = up_axis == "auto"
     if up_axis == "auto":
         up_axis = "y" if ext in (".obj", ".gltf", ".glb", ".dae") else "z"

@@ -35,7 +35,7 @@ from . import storeys as st_mod
 from . import units as units_mod
 from .geo import GeoFrame, Location
 from .groups import ComponentDef, Group, GroupOps, content_signature
-from .loaders import MODEL_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
+from .loaders import MODEL_EXTS, OWN_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
 from .modeling import bend_edge, edge_geometry, push_pull_polygon, rotate_xy
 from .solid import ROOF_EDGE_THICKNESS, FaceError, Solid, _polygons
 from .storeys import Storey
@@ -68,7 +68,7 @@ KNOWN_KEYS = frozenset({
     "display_unit", "storeys", "active_storey_id",
     "pbr_overrides", "scene_lights", "lighting_preset",
     "section_planes", "section_plane", "section_fill_enabled", "section_fill_color",
-    "ifc_types", "ifc_seed", "report_prices", "more_scans", "soft_models",
+    "ifc_types", "ifc_seed", "report_prices", "more_scans", "soft_models", "materials",
 })
 DEFAULT_SECTION_FILL_COLOR = "#262b33"
 DEFAULT_LAYER = "0"
@@ -962,6 +962,7 @@ class Project(GroupOps):
         self.textures: dict[str, SurfaceTexture] = {}  # surface name -> texture, all buildings
         self.building_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> overrides
         self.building_face_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> {face_key: tex}
+        self.materials: list[SurfaceTexture] = []  # kept in the design, used or not (materials.py)
         self.ifc_types: dict[tuple, str] = {}  # ("building" | "model", id) -> IFC element type (ifc_export.py)
         self.soft_models: dict[int, float] = {}  # model id -> folds up to this many degrees look round (smooth_mesh.py)
         self.report_prices: dict = {}  # prices typed in Generate Report (ui/measure_make_dialogs.py)
@@ -1057,6 +1058,7 @@ class Project(GroupOps):
             "colors": dict(self.colors),
             "ifc_types": dict(self.ifc_types),
             "soft_models": dict(self.soft_models),
+            "materials": list(self.materials),
             "models": [_copy_model(m) for m in self.models],
             "layers": [replace(lay) for lay in self.layers],
             "current_layer": self.current_layer,
@@ -1089,6 +1091,7 @@ class Project(GroupOps):
     def _restore(self, s: dict):
         self.ifc_types = dict(s.get("ifc_types", {}))
         self.soft_models = dict(s.get("soft_models", {}))
+        self.materials = list(s.get("materials", []))
         self.buildings = [replace(b) for b in s["buildings"]]
         self.building_mesh = s["building_mesh"]
         self.textures = dict(s["textures"])
@@ -1290,6 +1293,7 @@ class Project(GroupOps):
         self.ifc_types, self.ifc_seed, self.report_prices = {}, "", {}
         self.more_scans, self.scan_main, self.scan_clouds = [], dict(scans.MAIN), {}
         self.soft_models = {}
+        self.materials = []
         self.compact = None
         self.models = []
         self.groups = []
@@ -3566,8 +3570,8 @@ class Project(GroupOps):
         if is_gdb_path(path):
             raise ValueError(f"{path.name} is an Esri File Geodatabase: bring it in with ☰ File → Import File "
                              "Geodatabase (GDB)…, or open it, so its buildings go to their place on the map.")
-        if ext not in MODEL_EXTS:
-            kinds = ", ".join(sorted(MODEL_EXTS))
+        if ext not in MODEL_EXTS and ext not in OWN_EXTS:
+            kinds = ", ".join(sorted(MODEL_EXTS | OWN_EXTS))
             raise ValueError(f"{path.name}: {ext or 'this'} files can't be imported. Use one of {kinds}.")
         scale = _num(unit_scale, "unit scale")
         if scale <= 0:
@@ -6219,6 +6223,8 @@ class Project(GroupOps):
                         str(bid): {fk: w.texture(t) for fk, t in overrides.items()}
                         for bid, overrides in self.building_face_textures.items() if overrides
                     }
+                if self.materials:
+                    doc["materials"] = [w.texture(t) for t in self.materials]
                 doc["stickers"] = [w.sticker(st) for st in self.stickers]
                 doc["models"] = [w.model(m) for m in self.models]
                 doc["definitions"] = [w.definition(d) for d in self.definitions]
@@ -6298,6 +6304,7 @@ class Project(GroupOps):
             for bid, overrides in doc.get("building_face_textures", {}).items():
                 if isinstance(overrides, dict):
                     prj.building_face_textures[int(bid)] = {str(fk): reader.texture(t) for fk, t in overrides.items()}
+            prj.materials = reader.kept_materials(doc.get("materials"))
 
             prj.layers = [Layer.from_dict(lay) for lay in doc.get("layers", []) if isinstance(lay, dict) and "name" in lay]
             prj.tag_folders = _clean_tag_folders(doc.get("tag_folders"))

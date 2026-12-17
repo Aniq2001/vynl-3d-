@@ -42,7 +42,7 @@ SHOW_EVERY_MS = 60  # finished pictures are put on the tiles together, at most t
 SAVE_FIRST = (1 << 30) + 1  # thread-pool priorities: a model being saved, then a model file the user is waiting for,
 LOAD_FIRST = 1 << 30  # then the warm-up, then pictures
 WARM = 1 << 29
-FILE_FILTER = "3D models (*.skp *.dae *.kmz *.glb *.zip *.obj *.stl *.ply *.3mf *.off)"
+FILE_FILTER = "3D models (*.skp *.dae *.kmz *.glb *.zip *.obj *.stl *.ply *.3mf *.off *.fbx *.3ds *.usdz *.usda *.ifc)"
 
 
 def _image(data) -> QtGui.QImage | None:

@@ -19,6 +19,8 @@ from PySide6.QtCore import Qt
 
 from .. import cad
 from ..cad import CadInputError
+from ..other_models import EXTS as OWN_EXTS
+from ..other_models import IFC_EXTS, NO_UNIT
 
 UNITS = (("Auto (as the file says, else metres)", None), ("Metres", 1.0), ("Centimetres", 0.01),
          ("Millimetres", 0.001), ("Inches", 0.0254), ("Feet", 0.3048))
@@ -31,7 +33,7 @@ TYPE_KEYS = set("0123456789@-.,<+/*")  # / and * start SketchUp's /5 and *5 arra
 
 def model_exts() -> list:
     from .. import loaders
-    return sorted(getattr(loaders, "MODEL_EXTS", loaders.MESH_EXTS))
+    return sorted(loaders.MODEL_EXTS | loaders.OWN_EXTS)
 
 
 def export_formats() -> dict:
@@ -1928,6 +1930,8 @@ class CadTools:
             return
         up = {0: "auto", 1: "z", 2: "y"}[self.up_axis.currentIndex()]
         unit = self.import_units.currentData()
+        if Path(path).suffix.lower() in OWN_EXTS - NO_UNIT:  # its reader gives metres
+            unit = 1.0
         if unit is None:  # Auto: 3MF files say millimetres, Collada files say their unit; others are metres
             from ..loaders import declared_unit_scale
             unit = declared_unit_scale(path) or 1.0
@@ -1946,6 +1950,10 @@ class CadTools:
 
         def work():
             try:
+                if Path(path).suffix.lower() in IFC_EXTS:  # each wall, window ... as a thing of its own
+                    from ..ifc_import import bring_in
+
+                    return bring_in(prj, path), None
                 return prj.import_model(path, up_axis=up, unit_scale=unit), None
             except Exception as e:  # reported on the main thread, and the queue goes on
                 return None, e
@@ -1968,6 +1976,8 @@ class CadTools:
         self.run_task(f"Importing {Path(path).name}…", work, done)
 
     def _model_imported(self, m, path):
+        if Path(path).suffix.lower() in IFC_EXTS:
+            return self._mt_ifc_imported(m, path)
         self._remember_file(path)
         self._after_model_change()
         self.selected_models = {m.id}

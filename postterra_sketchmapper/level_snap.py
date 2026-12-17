@@ -1,0 +1,122 @@
+"""Level snap: SketchUp's inference along a drag line, for Push/Pull and Move (pure geometry, no Qt).
+
+* **Point to snap**: while a face, an edge or an item is dragged along a line, the point pointed at (a corner, an
+  edge's middle, an edge across the drag, a face parallel to the dragged one) gives the drag its level:
+  ``level_along(pos, direction, point)``.
+* **Magnet**: a parallel face near the dragged face (or the moving items) pulls it flush when it comes within a few
+  pixels (``magnet_level``); only faces near it count (``near_faces``), so a whole city does not pull.
+* **Flush slide**: a building slid sideways goes flush with a neighbour's parallel wall (``flush_slide``).
+
+The window side (picking, the dotted line, the status note) is ui/level_snap_tools.py.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, replace
+
+import numpy as np
+
+PARALLEL_DEG = 1.0  # two faces are parallel (either way round) within this
+EDGE_MIN_DEG = 60.0  # an edge counts as a target only when it crosses the drag line by more than this
+MAGNET_PX = 8.0  # the magnet / flush pull, in screen pixels
+NEAR_REACH_M = 1.0  # magnet / flush candidates: outlines (seen along the drag line) within this of the moving ones
+SLIDE_MAX_DEG = 60.0  # a horizontal move keeps its inferred direction for a flush only within this of the wall normal
+POINT_KINDS_2D = frozenset({"end", "mid", "int", "cen"})  # 2D move inferences that win over a flush slide
+
+
+@dataclass(frozen=True)
+class LevelTarget:
+    """What the cursor points at during a line drag: its point gives the drag's level."""
+
+    point: np.ndarray
+    kind: str  # "endpoint" | "midpoint" | "intersection" | "center" | "guide" | "on_edge" | "on_face"
+    label: str  # "Endpoint", "On Face", ...
+    owner: str  # "Building #2", a model's name ...
+
+
+@dataclass(frozen=True)
+class FlushFace:
+    """A flat face the magnet can pull to: a point on it, its unit normal and its outer outline (N, 3)."""
+
+    point: np.ndarray
+    normal: np.ndarray
+    outline: np.ndarray
+    owner: str
+    name: str = ""
+    key: tuple = ()
+
+
+def _unit(v) -> np.ndarray | None:
+    v = np.asarray(v, float).ravel()
+    n = float(np.linalg.norm(v))
+    return v / n if n > 1e-12 else None
+
+
+def level_along(pos, direction, point) -> float:
+    """How far along *direction* (in its own units) from *pos* the point's level is."""
+    d = np.asarray(direction, float)
+    return float(np.dot(np.asarray(point, float) - np.asarray(pos, float), d) / np.dot(d, d))
+
+
+def is_parallel(normal, direction, tol_deg: float = PARALLEL_DEG) -> bool:
+    """Is *normal* along *direction*, either way round, within *tol_deg*?"""
+    a, b = _unit(normal), _unit(direction)
+    if a is None or b is None:
+        return False
+    return abs(float(np.dot(a, b))) >= math.cos(math.radians(tol_deg))
+
+
+def edge_crosses(a, b, direction, min_deg: float = EDGE_MIN_DEG) -> bool:
+    """Does the edge a–b cross the drag line by more than *min_deg* (so it gives a near-constant level)?"""
+    e, d = _unit(np.asarray(b, float) - np.asarray(a, float)), _unit(direction)
+    if e is None or d is None:
+        return False
+    return abs(float(np.dot(e, d))) < math.cos(math.radians(min_deg))
+
+
+def _near_any(pts: np.ndarray, drop: np.ndarray) -> np.ndarray:
+    if len(pts) == 0 or len(drop) == 0:
+        return np.zeros(len(pts), bool)
+    return np.any(np.all(np.abs(pts[:, None, :] - drop[None, :, :]) <= 1e-6, axis=2), axis=1)
+
+
+def _keep_owners(owners: tuple, keep: np.ndarray) -> tuple:
+    return tuple(o for o, k in zip(owners, keep) if k) if len(owners) == len(keep) else owners
+
+
+def crossing_scene(snap, direction, min_deg: float = EDGE_MIN_DEG, drop_points=()):
+    """A copy of the pinpoint scene (pinpoint3d.SceneSnap3D) for a drag along *direction*: only edges that cross it,
+    and none of *drop_points* (the points being moved), nor the edges touching them."""
+    drop = np.asarray(drop_points, float).reshape(-1, 3)
+    ends = np.asarray(snap.endpoints, float).reshape(-1, 3)
+    mids = np.asarray(snap.midpoints, float).reshape(-1, 3)
+    A = np.asarray(snap.edges_a, float).reshape(-1, 3)
+    B = np.asarray(snap.edges_b, float).reshape(-1, 3)
+    keep_e = ~_near_any(ends, drop)
+    keep_m = ~_near_any(mids, drop)
+    keep_edges = np.array([edge_crosses(a, b, direction, min_deg) for a, b in zip(A, B)], bool)
+    if len(A):
+        keep_edges &= ~(_near_any(A, drop) | _near_any(B, drop))
+    return replace(
+        snap,
+        endpoints=ends[keep_e], endpoint_owners=_keep_owners(snap.endpoint_owners, keep_e),
+        midpoints=mids[keep_m], midpoint_owners=_keep_owners(snap.midpoint_owners, keep_m),
+        edges_a=A[keep_edges], edges_b=B[keep_edges], edge_owners=_keep_owners(snap.edge_owners, keep_edges),
+    )
+
+
+def accept_face_hit(hit_pos, hit_normal, pos, direction, t_now, tol_deg: float = PARALLEL_DEG,
+                    eps: float = 1e-3) -> bool:
+    """A face picked under the cursor counts as a target: parallel to the dragged face, and not the dragged face
+    itself where it is now (its level along the drag is *t_now*)."""
+    if not is_parallel(hit_normal, direction, tol_deg):
+        return False
+    return abs(level_along(pos, direction, hit_pos) - float(t_now)) > eps
+
+
+def with_level_note(msg: str, note: str | None) -> str:
+    """*msg* with the snap's note before its typing hint (`` · type ...``), else at its end."""
+    if not note:
+        return msg
+    i = msg.find(" · type")
+    return f"{msg} · {note}" if i < 0 else f"{msg[:i]} · {note}{msg[i:]}"

@@ -56,6 +56,12 @@ class Host(CutTools, QtWidgets.QWidget):
     def _hint(self, text):
         self.hints.append(text)
 
+    def _held_undone(self):
+        return False  # nothing follows the mouse (ui/click_drags.py)
+
+    def _select_drawn_roof(self, b, faces_before):
+        pass  # a roof made by the cut is selected (ui/roofobject.py): not part of cutting
+
     def _snap_step(self):
         return 0.0
 
@@ -433,7 +439,6 @@ def test_the_windows_undo_and_redo_cancel_a_cut_under_way_first(host):
     from postterra_sketchmapper import gui
 
     host._drag = None
-    host._held_undone = lambda: False  # nothing follows the mouse (ui/click_drags.py)
     close_a_circle(host)
     push_to(host, -0.2)
 

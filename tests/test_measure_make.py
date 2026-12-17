@@ -719,7 +719,7 @@ def test_the_face_tool(win):
 
 
 def test_the_cut_list_window(win, tmp_path):
-    import pypdf
+    pypdf = pytest.importorskip("pypdf")  # only reads the PDF back: the app does not need it
 
     prj = win.project
     boards = [_model(prj, (0.6, 0.4, 0.018), "Shelf", at=(0, k, 0)) for k in range(30)]
@@ -746,7 +746,7 @@ def test_the_cut_list_window(win, tmp_path):
 
 
 def test_many_sheets_make_many_pages(qapp, tmp_path):
-    import pypdf
+    pypdf = pytest.importorskip("pypdf")  # only reads the PDF back: the app does not need it
 
     from postterra_sketchmapper.ui.measure_make_dialogs import write_cut_pdf
 

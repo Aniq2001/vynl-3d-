@@ -55,6 +55,22 @@ def _no_window_left_open(_postterra_home):
         QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _no_shared_window_left_open():
+    """A main window that a whole test file shares (its own fixture closes it) is deleted once the file is done.
+
+    Not closed here: the file's own settings folder is gone by now, and closing writes settings.
+    """
+    yield
+    from PySide6 import QtCore, QtWidgets
+
+    app = QtWidgets.QApplication.instance()
+    for w in _main_windows(app):
+        w.deleteLater()
+    if app is not None:
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+
+
 @pytest.fixture(autouse=True)
 def _no_real_feedback_page(monkeypatch):
     """Tests never send to the team's real feedback page: no receiving address unless a test sets its own."""

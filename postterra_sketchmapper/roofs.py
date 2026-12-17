@@ -13,9 +13,10 @@ import numpy as np
 import shapely
 from shapely.geometry import Point, Polygon
 from shapely.geometry.polygon import orient
+from shapely.ops import snap
 
 from .outlines import ROOF, WALL
-from .solid import FaceError, Solid, _polygons
+from .solid import WELD, FaceError, Solid, _polygons
 
 KINDS = ("flat", "shed", "gable", "hip", "pyramid", "mansard", "gambrel", "butterfly", "sawtooth",
          "dutch_gable", "multi_tier")
@@ -53,7 +54,7 @@ class RoofSpec:
     ridge: tuple = ()
     extra: dict = field(default_factory=dict)
     from_kind: str = ""
-    locked: bool = True  # locked to its walls by default: fitted to them when they change; free (False) stays where it is
+    locked: bool = False  # locked to its walls: fitted to them when they change; free (False) stays where it is
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -62,7 +63,8 @@ class RoofSpec:
         if "addons" in extra and extra["addons"]:
             extra["addons"] = [dict(a, xy=[float(a["xy"][0]), float(a["xy"][1])]) for a in extra["addons"]]
         d["extra"] = extra
-        d["locked"] = bool(self.locked)
+        if not self.locked:  # saved only when locked: a free roof saves as before the lock (old files: free)
+            del d["locked"]
         return d
 
     @classmethod
@@ -929,6 +931,7 @@ def joined(walls: Solid, roof: Solid) -> Solid:
     if not top or not seat:
         return two_shells
     A, B = area(walls, top), area(roof, seat)
+    B = snap(B, A, WELD).buffer(0)
     verts = [walls.vertices, roof.vertices]
     n0 = len(walls.vertices)
     n = n0 + len(roof.vertices)
@@ -936,6 +939,8 @@ def joined(walls: Solid, roof: Solid) -> Solid:
     faces += [[[i + n0 for i in loop] for loop in roof.faces[f]] for f in range(len(roof.faces)) if f not in set(seat)]
     for geom, up in ((A.difference(B), True), (B.difference(A), False)):
         for part in _polygons(geom, 1e-8):
+            if part.buffer(-WELD).is_empty:
+                continue
             part = orient(part, 1.0)
             face = []
             for ring in [part.exterior, *part.interiors]:

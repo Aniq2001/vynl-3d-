@@ -401,7 +401,10 @@ class TrayPanels:
                tuple(self.edit_path))
         if key == "entity":
             label = getattr(self, "selected_label_now", lambda: None)()  # a picked label (ui/labelpick.py)
+            measures = tuple(getattr(self, "selected_measurements_now", lambda: ())())
+            gl, gp = getattr(self, "selected_guides_now", lambda: ((), ()))()
             return base + sel + (tuple(sorted(self.hidden_ids)), tuple(sorted(self.hidden_models)), label,
+                                 measures, (tuple(gl), tuple(gp)),
                                  getattr(self, "selected_roof", None))  # a roof selected on its own (roofsel.py)
         if key == "outliner":
             return base + sel + (

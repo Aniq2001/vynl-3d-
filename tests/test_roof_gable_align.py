@@ -72,11 +72,11 @@ def _assert_solids_match(a, b, tol=1e-4):
 
 # =========================================================================== 1. Default alignment & wall push/pull
 @pytest.mark.parametrize("kind", ["gable", "shed", "gambrel", "butterfly", "hip", "flat"])
-def test_new_roofs_default_to_locked_aligned(kind):
+def test_new_roofs_default_to_sitting_flush_aligned(kind):
     prj = Project()
     b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
     nb = prj.set_roof(b.id, RoofSpec(kind))
-    assert nb.roof.spec.locked is True
+    assert nb.roof.spec.locked is False
     assert nb.roof.fits(*roofs.walls_top(nb.solid, nb.polygon, nb.roof_z))
 
 
@@ -187,11 +187,35 @@ def test_live_push_pull_preview_matches_committed_solid_with_zero_snap_back(
     committed_solid = win.project.view_solid(bid)
 
     _assert_solids_match(preview_solid, committed_solid)
-    if locked:
-        _assert_gable_ends_flush_with_walls(committed_b)
-    else:
-        # Free roof must stay untouched both during drag and after release
-        assert np.allclose(committed_b.roof.solid.vertices, roof_verts_before, atol=1e-5)
+    # Both locked and sitting-flush free roofs stay flush with the walls during preview and commit
+    _assert_gable_ends_flush_with_walls(committed_b)
+
+
+@pytest.mark.parametrize("kind", ["gable", "shed"])
+def test_live_push_pull_preview_leaves_detached_free_roof_stationary(win, kind):
+    hit_pos = (10.0, 3.0, 3.0)
+    normal = (1.0, 0.0, 0.0)
+    b = win.project.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
+    win.project.set_roof(b.id, RoofSpec(kind, locked=False))
+    win.project.move_items([b.id], [], 2.0, 0.0, 0.0, base=win.project.roof_pose(b.id))
+    win._after_model_change()
+    win.set_mode("pushpull")
+    hit = {"bid": b.id, "mid": None, "pos": np.asarray(hit_pos, float), "normal": np.asarray(normal, float)}
+    d = win._begin_face_drag(hit, win.project.building(b.id))
+    assert d is not None
+    d["base"] = win.project.building_pose([b.id])
+    roof_verts_before = win.project.building(b.id).roof.solid.vertices.copy()
+    sx0, sy0 = _screen(hit_pos)[:2]
+    o, ray = _ray(sx0 + 200.0, sy0)
+
+    win._face_drag_update(d, o, ray, lambda v: v)
+    preview_solid = win._live["solid"]
+    win._face_drag_commit(d)
+    committed_b = win.project.building(b.id)
+    committed_solid = win.project.view_solid(b.id)
+
+    _assert_solids_match(preview_solid, committed_solid)
+    assert np.allclose(committed_b.roof.solid.vertices, roof_verts_before, atol=1e-5)
 
 
 @pytest.mark.parametrize("kind", ["gable", "shed"])
@@ -220,11 +244,10 @@ def test_align_roof_to_walls_snaps_detached_free_roof_flush_with_one_undo_step(k
     prj = Project()
     b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
     prj.set_roof(b.id, RoofSpec(kind, locked=False))
-    # Push wall out 3 m while roof is unlocked -> roof detaches at x=10
-    prj.push_pull_face(b.id, (10.0, 3.0, 3.0), (1.0, 0.0, 0.0), 3.0)
+    # Detach free roof by moving it 3 m off the walls
+    prj.move_items([b.id], [], 3.0, 0.0, 0.0, base=prj.roof_pose(b.id))
     detached = prj.building(b.id)
     detached_verts = detached.roof.solid.vertices.copy()
-    assert detached.polygon.bounds[2] == pytest.approx(13.0)
     assert not detached.roof.fits(*roofs.walls_top(detached.solid, detached.polygon, detached.roof_z))
 
     steps = len(prj._undo)
@@ -264,7 +287,7 @@ def test_align_roof_to_walls_snaps_moved_hand_made_roof_back():
 def test_save_load_round_trips_both_locked_and_free_roofs(tmp_path):
     prj = Project()
     b_locked = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
-    prj.set_roof(b_locked.id, RoofSpec("gable"))  # default locked=True
+    prj.set_roof(b_locked.id, RoofSpec("gable", locked=True))
     b_free = prj.add_building(box(20, 0, 30, 6), 6.0, base_z=0.0)
     prj.set_roof(b_free.id, RoofSpec("shed", locked=False))
 

@@ -16,7 +16,8 @@ def _house(spec=RoofSpec("gable"), locked=False):
     prj = Project()
     b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
     prj.set_roof(b.id, spec)
-    prj.set_roof_locked(b.id, bool(locked))
+    if locked:
+        prj.set_roof_locked(b.id, True)
     return prj, prj.building(b.id)
 
 
@@ -58,11 +59,9 @@ def _span(piece, axis):
 
 
 # =========================================================================== the lock
-def test_a_new_roof_is_locked_by_default():
-    prj = Project()
-    b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
-    nb = prj.set_roof(b.id, RoofSpec("gable"))
-    assert nb.roof.spec.locked is True
+def test_a_new_roof_is_free():
+    _prj, b = _house()
+    assert b.roof.spec.locked is False
 
 
 def test_a_free_roof_stays_where_it_is_when_the_walls_are_raised():
@@ -82,9 +81,21 @@ def test_a_locked_roof_is_fitted_to_raised_walls():
     assert nb.roof.eave == pytest.approx(8.0) and nb.roof.spec.locked is True
 
 
-def test_a_wall_pushed_out_leaves_a_free_roof_as_it_is():
+def test_a_wall_pushed_out_brings_a_sitting_flush_free_roof_along():
     prj, b = _house()
-    before = b.roof.solid.vertices.copy()
+    c = np.asarray(b.polygon.exterior.coords)
+    edge = next(i for i in range(len(c) - 1) if abs(c[i, 0] - 10) < 1e-9 and abs(c[i + 1, 0] - 10) < 1e-9)
+    prj.push_pull_wall(b.id, 0, edge, 2.0)
+    nb = prj.building(b.id)
+    assert nb.polygon.bounds[2] == pytest.approx(12.0)
+    assert float(nb.roof.solid.vertices[:, 0].max()) == pytest.approx(12.4, abs=1e-6)
+    assert nb.roof.spec.locked is False
+
+
+def test_a_wall_pushed_out_leaves_a_detached_free_roof_as_it_is():
+    prj, b = _house()
+    prj.move_items([b.id], [], 2.0, 0.0, 0.0, base=prj.roof_pose(b.id))
+    before = prj.building(b.id).roof.solid.vertices.copy()
     c = np.asarray(b.polygon.exterior.coords)
     edge = next(i for i in range(len(c) - 1) if abs(c[i, 0] - 10) < 1e-9 and abs(c[i + 1, 0] - 10) < 1e-9)
     prj.push_pull_wall(b.id, 0, edge, 2.0)
@@ -120,26 +131,22 @@ def test_a_building_without_a_roof_piece_has_no_roof_to_lock():
 def test_a_new_type_keeps_the_lock():
     prj, b = _house(locked=True)
     assert prj.set_roof(b.id, RoofSpec("hip")).roof.spec.locked is True
-    prj2, b2 = _house(locked=False)
-    assert prj2.set_roof(b2.id, RoofSpec("hip")).roof.spec.locked is False
 
 
-def test_free_and_locked_roofs_round_trip_through_save_rows():
-    _prj, fb = _house(locked=False)
-    frow = _building_row(fb)
-    assert frow["roof"]["spec"]["locked"] is False
-    assert _building_from_row(frow).roof.spec.locked is False
+def test_a_free_roof_saves_as_before_and_a_locked_one_says_so():
+    _prj, b = _house()
+    assert "locked" not in _building_row(b)["roof"]["spec"]
     _prj, lb = _house(locked=True)
-    lrow = _building_row(lb)
-    assert lrow["roof"]["spec"]["locked"] is True
-    assert _building_from_row(lrow).roof.spec.locked is True
+    row = _building_row(lb)
+    assert row["roof"]["spec"]["locked"] is True
+    assert _building_from_row(row).roof.spec.locked is True
 
 
-def test_old_files_without_locked_open_aligned(tmp_path):
+def test_old_files_open_with_free_roofs(tmp_path):
     prj, b = _house(locked=True)
     row = _building_row(b)
-    del row["roof"]["spec"]["locked"]  # legacy file without locked key
-    assert _building_from_row(row).roof.spec.locked is True
+    del row["roof"]["spec"]["locked"]  # as saved before the lock
+    assert _building_from_row(row).roof.spec.locked is False
 
 
 def test_moving_the_whole_building_takes_a_free_roof_along():

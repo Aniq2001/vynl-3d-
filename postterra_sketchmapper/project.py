@@ -282,11 +282,23 @@ def _copy_guides(guides) -> list[dict]:
     """Copies of Tape Measure / Protractor guide lines {"p", "u", "z"} (plus optional 3D "p3", "u3") for undo."""
     out = []
     for g in guides:
-        row = {"p": np.array(g["p"], float)[:2], "u": np.array(g["u"], float)[:2], "z": float(g["z"])}
+        row = {}
+        if "p" in g and "u" in g:
+            row["p"] = np.array(g["p"], float)[:2]
+            row["u"] = np.array(g["u"], float)[:2]
+            row["z"] = float(g.get("z", 0.0))
         if g.get("p3") is not None:
             row["p3"] = np.array(g["p3"], float)[:3]
         if g.get("u3") is not None:
             row["u3"] = np.array(g["u3"], float)[:3]
+        if "p" not in row and "p3" in row:
+            p3 = row["p3"]
+            u3 = row.get("u3", np.array([1.0, 0.0, 0.0], float))
+            u2 = u3[:2].copy()
+            u2n = float(np.linalg.norm(u2))
+            row["p"] = p3[:2].copy()
+            row["u"] = (u2 / u2n) if u2n > 1e-9 else np.array([1.0, 0.0], float)
+            row["z"] = float(p3[2])
         out.append(row)
     return out
 
@@ -922,6 +934,32 @@ class Project(GroupOps):
         self._view_checkpoint()
         del self.measurements[index]
 
+    def remove_measurements(self, indices) -> int:
+        """Several measurements go together (one undo step). Returns how many went."""
+        idxs = sorted({int(i) for i in indices if 0 <= int(i) < len(self.measurements)}, reverse=True)
+        if not idxs:
+            return 0
+        self._view_checkpoint()
+        for i in idxs:
+            del self.measurements[i]
+        return len(idxs)
+
+    def remove_measurements_and_guides(self, measure_indices=(), line_indices=(), point_indices=()) -> int:
+        """Several measurements and/or guides go together in one undo step. Returns how many went."""
+        ms = sorted({int(i) for i in measure_indices if 0 <= int(i) < len(self.measurements)}, reverse=True)
+        lines = sorted({int(i) for i in line_indices if 0 <= int(i) < len(self.guides)}, reverse=True)
+        points = sorted({int(i) for i in point_indices if 0 <= int(i) < len(self.guide_points)}, reverse=True)
+        if not ms and not lines and not points:
+            return 0
+        self._view_checkpoint()
+        for i in ms:
+            del self.measurements[i]
+        for i in lines:
+            del self.guides[i]
+        for i in points:
+            del self.guide_points[i]
+        return len(ms) + len(lines) + len(points)
+
     def clear_measurements(self, undo: bool = True) -> bool:
         """Every measurement goes (one undo step, or none: *undo* False when a change of its own was just made)."""
         if not self.measurements:
@@ -960,7 +998,7 @@ class Project(GroupOps):
         return len(self.guides) - 1
 
     def add_guide_3d(self, p3, u3) -> int:
-        """A full 3D Tape Measure / wall ruler guide line through *p3* along direction *u3* (one undo step)."""
+        """A full 3D Tape Measure / wall ruler / protractor guide line through *p3* along direction *u3* (one undo step)."""
         p_arr = np.asarray(p3, float).ravel()
         u_arr = np.asarray(u3, float).ravel()
         if len(p_arr) < 3 or len(u_arr) < 3:
@@ -1698,6 +1736,43 @@ class Project(GroupOps):
         """Soften (kind "soft": the line is not drawn), harden ("hard": drawn even on a soft fold) or reset (None)
         the edge from *a* to *b* of the building's walls (the Eraser with Ctrl / Alt). A block becomes faces."""
         return self._face_edit(bid, lambda s: s.marked(a, b, kind), checkpoint)
+
+    def erase_face_edge(self, bid: int, a, b, *, roof_part: bool = False, checkpoint: bool = True) -> bool:
+        """Erase an interior coplanar split edge *(a, b)* on building *bid* (or its roof piece when *roof_part*
+        is True) and heal the two coplanar faces back into one surface. Returns True when an edge was erased."""
+        bid = int(bid)
+        bld = self.building(bid)
+        if bld is None or bid in self.locked_items()[0]:
+            return False
+        if roof_part:
+            if bld.roof is None or bld.roof.solid is None:
+                return False
+            s = bld.roof.solid
+            ns = s.erase_coplanar_edge(a, b)
+            if ns is None or len(ns.faces) >= len(s.faces):
+                return False
+            if s.marks and ns.marks is None:
+                ns = ns.with_marks(ns.carried_marks(s.marks))
+            if checkpoint:
+                self.checkpoint()
+            nb = replace(bld, roof=bld.roof.with_solid(ns))
+            self.buildings = [nb if x.id == bid else x for x in self.buildings]
+            self._rebuild()
+            return True
+        if bld.solid is None:
+            return False
+        s = bld.solid
+        ns = s.erase_coplanar_edge(a, b)
+        if ns is None or len(ns.faces) >= len(s.faces):
+            return False
+        if s.marks and ns.marks is None:
+            ns = ns.with_marks(ns.carried_marks(s.marks))
+        nb = _with_solid(bld, ns)
+        if checkpoint:
+            self.checkpoint()
+        self.buildings = [nb if x.id == bid else x for x in self.buildings]
+        self._rebuild()
+        return True
 
     def view_solid(self, bid: int, base=None) -> Solid:
         """Building *bid* as one solid, its walls and its roof piece (roofs.whole): where the face tools find faces

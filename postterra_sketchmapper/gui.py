@@ -1021,6 +1021,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self.delete_act.setEnabled(not self.is_presenting and (self._has_selection()
                                                                or self.current_sticker() is not None
                                                                or self.selected_label_now() is not None
+                                                               or bool(self.selected_measurements_now())
                                                                or any(self.selected_guides_now())))
         self.refresh_steps()  # stickers, undo and redo change which steps are done
         if hasattr(self, "make_group_act"):
@@ -4932,6 +4933,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._pg_mode_changed(mode)  # Live 3D On-Face Protractor gizmo (ui/protractor_gizmo.py)
         if hasattr(self, "_pp_clear"):
             self._pp_clear()
+        if hasattr(self, "_clear_label_hover"):
+            self._clear_label_hover(render=False)
 
     def render_guides(self, render=True):
         """Render both legacy 2D (p, u, z) guides and 3D (p3, u3) on-face angled guides cleanly."""
@@ -5168,12 +5171,20 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self._abort("press")
         if self._drag is not None and hasattr(self, "_pp_clear"):
             self._pp_clear()
+        if self._drag is not None and hasattr(self, "_clear_label_hover"):
+            self._clear_label_hover(render=False)
 
     def _on_mouse_leave(self, _obj, _event):
         if hasattr(self, "_pp_clear"):
             self._pp_clear()
-        actors = getattr(getattr(self, "plotter", None), "actors", {})
         need_render = False
+        if hasattr(self, "_clear_label_hover"):
+            if getattr(self, "_hover_label", None) is not None or "label_hover_box" in getattr(getattr(self, "plotter", None), "actors", {}):
+                self._clear_label_hover(render=False)
+                need_render = True
+            else:
+                self._clear_label_hover(render=False)
+        actors = getattr(getattr(self, "plotter", None), "actors", {})
         if hasattr(self, "_infer_clear"):
             if getattr(self, "_infer_render_key", None) is not None or "infer_label-labels" in actors:
                 self._infer_clear(render=False)
@@ -5227,6 +5238,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self._cut_move(x, y)
             self._room_move(x, y)  # the Room tool's second corner (ui/roomtool.py)
             self._mf_mouse_move(x, y)  # Manual 3D Framing stick preview (ui/manual_framing_dialog.py)
+            if self.click_mode in ("select", "eraser") and hasattr(self, "_hover_label_update"):
+                self._hover_label_update(x, y)
         # Live 3D inference pinpoint dot overlay (zero extra VTK redraws; _tape_point already updated it mid-measure)
         if not (self.click_mode == "tape" and self._tape_start is not None and getattr(self, "_guide", None) is None):
             self._pp_hover(x, y)
@@ -5257,9 +5270,19 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._last_mouse = (x, y)
         # Fast path when moving the cursor idly in passive modes with no active drawing/handles/CAD prompt:
         # avoids context-manager and glass-hold churn at 60-120 Hz.
+        _label_hover_needed = (
+            self.click_mode in ("select", "eraser")
+            and (
+                bool(getattr(self.project, "measurements", ()))
+                or bool(getattr(self.project, "guides", ()))
+                or bool(getattr(self.project, "guide_points", ()))
+                or getattr(self, "_hover_label", None) is not None
+            )
+        )
         if (
             self.click_mode in ("select", "present", "orbit", "pan", "zoom", "look", "walk",
                                 "paint", "place", "eraser", "roof")
+            and not _label_hover_needed
             and not self._draw_pts
             and self._tape_start is None
             and self._face_draw is None
@@ -5529,7 +5552,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             return self._place_click(x, y)
         if mode == "select" and self._size_box_click(x, y):  # a size box of the selected building: type its size
             return True
-        if mode == "select" and self.select_label_at(x, y):  # a measurement, dimension or text label (labelpick.py)
+        if mode == "select" and self.select_label_at(x, y, toggle=ctrl):  # a measurement, dimension or text label (labelpick.py)
             return True
         if mode in CAMERA_MODES:  # Orbit, Pan, Zoom: the drag is the whole tool
             return False

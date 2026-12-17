@@ -84,7 +84,7 @@ class RoofObject:
         ctr, pos = (lo[:2] + hi[:2]) / 2, np.asarray(hit["pos"], float)
         kind = {"movebld": "move", "rotatebld": "rotate", "scalebld": "scale"}[self.click_mode]
         if kind == "scale":  # SketchUp: a corner holds the opposite corner still, Ctrl the middle
-            ctr = self._scale_origin(lo[:2], hi[:2], pos, ctr)
+            ctr = self._scale_origin(lo[:2], hi[:2], pos, ctr, base)
         self.project.checkpoint()
         self._drag = {"kind": kind, "ids": [b.id], "mids": [], "pos": pos, "origin": ctr, "copy": None,
                       "a0": float(np.arctan2(pos[1] - ctr[1], pos[0] - ctr[0])),

@@ -6630,7 +6630,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             # In Scale mode, pressing inside a flat ground photo away from its green grips moves it immediately
             kind = "move"
         if kind == "scale":  # SketchUp: a corner holds the opposite corner still, Ctrl the middle
-            ctr = self._scale_origin(lo, hi, pos, ctr)
+            ctr = self._scale_origin(lo, hi, pos, ctr, self.project.item_pose(list(bids), list(mids)))
         copy = None
         if self._copy_wanted():  # SketchUp's Ctrl: the drag moves (or turns) a copy, the originals stay
             copy = (list(bids), list(mids))

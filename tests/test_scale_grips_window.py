@@ -6,6 +6,7 @@ The 3D view is mapped as an oblique drawing: world (X, Y, Z) is drawn at screen 
 deeper; a mouse ray runs along (-0.3, 1, -0.3)."""
 import numpy as np
 import pytest
+from shapely import affinity
 from shapely.geometry import box
 
 D = np.array([-0.3, 1.0, -0.3]) / np.linalg.norm([-0.3, 1.0, -0.3])
@@ -147,3 +148,16 @@ def test_the_grips_of_a_turned_building_are_on_its_own_walls(win):
     feet = np.array([p[:2] for k, p in win._grip_list if 0 not in k and k[2] == -1])
     assert len(feet) == 4 and all(np.min(np.linalg.norm(feet - p, axis=1)) < 1e-6 for p in P)
     assert win._grip_box[2].turn == pytest.approx(25)
+
+
+def test_a_press_near_a_turned_corner_holds_the_opposite_one_still(win):
+    bid = win.project.add_building(affinity.rotate(box(0, 0, 6, 4), 25, origin=(0, 0)), 3.0).id
+    win._after_model_change()
+    win._select_building(bid)
+    win.set_mode("scalebld")
+    walls = np.asarray(win.project.building(bid).polygon.exterior.coords)[:-1]
+    pos = np.array([*walls[2] * 0.99, 1.0])
+    win._model_hit = lambda x, y: {"bid": bid, "mid": None, "pos": pos, "normal": np.array([0, 0, 1.0])}
+    assert win._begin_item_drag({"bid": bid, "mid": None, "pos": pos})
+    assert np.allclose(win._drag["origin"], walls[0], atol=1e-6)
+    win._drag = None

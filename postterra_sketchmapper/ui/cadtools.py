@@ -28,6 +28,7 @@ TOGGLES = (("SNAP", "F9", "Snap to the grid step and to corners"), ("GRID", "F7"
            ("ORTHO", "F8", "Keep lines straight along X or Y"),
            ("OSNAP", "F3", "Snap to ends, middles, centres and crossings of edges"))
 SNAP_COLOUR = "#22c55e"
+NEAR_GROUND = 1.0  # m: a dot on an edge this near the ground is where a shape drawn on the ground goes
 TYPE_KEYS = set("0123456789@-.,<+/*")  # / and * start SketchUp's /5 and *5 arrays
 
 
@@ -1091,7 +1092,15 @@ class CadTools:
         if hit is None or hit.kind not in ("endpoint", "midpoint", "intersection", "center", "on_edge"):
             return None
         p = np.asarray(hit.point, float)
-        return p[:2].copy() if abs(p[2] - self._ground_surface_z()) <= NEAR_GROUND else None
+        if abs(p[2] - self._ground_surface_z()) > NEAR_GROUND:
+            return None
+        wall = self._model_hit(*screen)
+        if wall is not None:  # an edge on the far side of what the mouse is on: not shown, not meant
+            o, d = (np.asarray(a, float) for a in self._display_ray(*screen))
+            d = d / np.linalg.norm(d)
+            if float((p - o) @ d) > float((np.asarray(wall["pos"], float) - o) @ d) + 0.5:
+                return None
+        return p[:2].copy()
 
     def _ortho_xy(self, base, xy):
         """Ortho: *xy* on the X or Y line through *base*, whichever is nearer (turned drawing axes: ui/rectaxes.py)."""

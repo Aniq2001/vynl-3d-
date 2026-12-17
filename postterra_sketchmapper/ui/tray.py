@@ -26,6 +26,8 @@ from .sizes_editor import sizes_editor_for
 from .escalator_anim_tools import escalator_anim_widget_for
 from .toolrail import RailBar, ToolRail
 
+USER_MATERIAL_ROLE = Qt.UserRole + 11  # key (str) of a copied user-folder material item in mat_list
+
 PANELS = (  # key, title, Tabler icon, tooltip
     ("entity", "Entity Info", "info-circle", "What is selected: name, tag, size, group and component settings"),
     ("outliner", "Outliner", "list-tree", "Tree of every group, component, building and model"),
@@ -139,9 +141,15 @@ INSTRUCTOR = {  # tool -> (what it does, steps, keys)
                 "Ctrl+Z: undo"]),
     "tape": ("Measure distances.", ["Click the first point.", "Click the second point: the distance shows."],
              []),
-    "text": ("Add a text label.", ["Click a wall, roof or the ground.", "Type the text."], []),
-    "section": ("Cut the model open to see inside.", ["Click a wall or roof to cut there.", "Drag to move the cut."],
-                ["Display panel: show or hide the cut"]),
+    "text": ("Add a leader-arrow text callout or note.",
+             ["Click a face (auto area), edge (auto length) or corner (auto 3D coords).",
+              "Click where to place the label (or press Enter for default offset), or click empty space for a note."],
+             ["Enter: place at default offset", "Esc: cancel", "Entity Info / right-click: Edit Text"]),
+    "section": ("Cut the model open with named section planes and live 3D poche cut fill.",
+                ["Click a wall or roof to add a named section plane and drag to position it.",
+                 "Manage multiple section planes, Reverse Cut, Align View, and Section Fill in the Display panel "
+                 "or by right-clicking a section plane."],
+                ["Display panel: Active / Visible / Reverse / Align View / Fill color"]),
     "paint": ("Paint faces with a material.", ["Pick a material in the Materials panel.",
                                                "Click a wall or roof: that building's walls or roof take it.",
                                                "Click a group: the whole group takes it.",
@@ -405,7 +413,11 @@ class TrayPanels:
                tuple(self.edit_path))
         if key == "entity":
             label = getattr(self, "selected_label_now", lambda: None)()  # a picked label (ui/labelpick.py)
-            return base + sel + (tuple(sorted(self.hidden_ids)), tuple(sorted(self.hidden_models)), label,
+            measures = tuple(getattr(self, "selected_measurements_now", lambda: ())())
+            gl, gp = getattr(self, "selected_guides_now", lambda: ((), ()))()
+            return base + sel + (tuple(sorted(self.hidden_ids)), tuple(sorted(self.hidden_models)),
+                                 tuple(sorted(getattr(self, "hidden_roof_ids", ()))), label,
+                                 measures, (tuple(gl), tuple(gp)),
                                  getattr(self, "selected_roof", None), getattr(prj, "display_unit", "m"),
                                  getattr(prj, "active_storey_id", None))  # a roof selected on its own (roofsel.py)
         if key == "outliner":
@@ -413,9 +425,14 @@ class TrayPanels:
                 tuple(sorted(getattr(self, "hidden_ids", ()))),
                 tuple(sorted(getattr(self, "hidden_buildings", ()))),
                 tuple(sorted(getattr(self, "hidden_models", ()))),
+                tuple(sorted(getattr(self, "hidden_roof_ids", ()))),
+                getattr(self, "selected_roof", None),
                 tuple((g.id, g.name, g.definition, g.parent, g.locked,
                        tuple(g.buildings), tuple(g.models)) for g in prj.groups),
-                tuple((b.id, b.name, getattr(b, "locked", False)) for b in prj.buildings),
+                tuple((b.id, b.name, getattr(b, "locked", False),
+                       getattr(b, "roof", None) is not None,
+                       bool(b.roof.spec.locked) if getattr(b, "roof", None) is not None else False)
+                      for b in prj.buildings),
                 tuple((m.id, m.name, getattr(m, "locked", False)) for m in prj.models),
             )
         if key == "fog":
@@ -441,7 +458,30 @@ class TrayPanels:
                 len(getattr(prj, "rooms", ())),
             )
         if key == "scenes":
-            return base + tuple(s["name"] for s in prj.scenes)
+            anim_sig = tuple(sorted(getattr(prj, "animation_settings", {}).items()))
+            return base + (getattr(self, "_current_scene", None), anim_sig) + tuple(
+                (
+                    s.get("id", ""),
+                    s["name"],
+                    bool(s.get("include_in_animation", True)),
+                    bool(s.get("include_camera", True)),
+                    bool(s.get("include_hidden", True)),
+                    bool(s.get("include_tags", True)),
+                    bool(s.get("include_section", True)),
+                    bool(s.get("include_style", True)),
+                    bool(s.get("include_shadows", True)),
+                    bool(s.get("include_axes", True)),
+                )
+                for s in prj.scenes
+            )
+        if key == "display":
+            return base + (
+                tuple((sp["id"], sp["name"], sp["symbol"], sp["active"], sp["visible"])
+                      for sp in getattr(prj, "section_planes", ())),
+                bool(getattr(prj, "section_fill_enabled", True)),
+                str(getattr(prj, "section_fill_color", "#262b33")),
+                getattr(self, "_selected_section_id", None),
+            )
         if key == "modelinfo":
             return base + (prj.title, prj.description, len(prj.buildings), len(prj.models), len(prj.groups),
                            str(prj.location.to_dict()), getattr(prj, "display_unit", "m"),
@@ -450,6 +490,18 @@ class TrayPanels:
             return (str(self._library_dir()),)
         if key == "styles":
             return (self.face_style, self.theme_name)
+        if key == "materials":
+            return base + sel + (len(getattr(prj, "pbr_overrides", {})), repr(getattr(prj, "pbr_overrides", {})))
+        if key == "display":
+            lights_sig = tuple(
+                (lt.id, lt.enabled, lt.kelvin, lt.intensity, lt.cone_angle)
+                for lt in getattr(prj, "scene_lights", ())
+            )
+            return base + (
+                getattr(prj, "lighting_preset", "Daylight"),
+                bool(getattr(self, "show_light_gizmos", True)),
+                lights_sig,
+            )
         return base
 
     # ------------------------------------------------------------------ Entity Info
@@ -934,15 +986,24 @@ class TrayPanels:
             it.setData(Qt.UserRole, name)
             self.mat_list.addItem(it)
         self._map_material_items(self.mat_list)  # Satellite photo, Street map
-        self.mat_list.itemClicked.connect(lambda it: self.choose_material(it.data(Qt.UserRole)))
+        self._refresh_user_material_items()  # previously copied user folder textures
+        self.mat_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.mat_list.customContextMenuRequested.connect(self._user_material_context_menu)
+        self.mat_list.itemClicked.connect(self._on_material_item_clicked)
         lay.addWidget(self.mat_list)
-        row = QtWidgets.QHBoxLayout()
+        btns = QtWidgets.QGridLayout()
+        btns.setSpacing(4)
         colour = QtWidgets.QPushButton("Colour…")
         colour.setToolTip("A plain colour material")
         colour.clicked.connect(self._pick_colour_material)
         image = QtWidgets.QPushButton("Image…")
         image.setToolTip("A material from a picture (a photo of brick, tiles…)")
         image.clicked.connect(lambda: self._image_material())
+        folder = QtWidgets.QPushButton("Folder…")
+        folder.setObjectName("MaterialFolder")
+        folder.setToolTip("Copy textures from a local folder into your Materials library")
+        folder.clicked.connect(lambda: self._pick_user_material_folder())
+        self.mat_folder_btn = folder
         paste_img = QtWidgets.QPushButton("Paste")
         paste_img.setToolTip("Paste an image from your clipboard (browser Copy image, Win+Shift+S, or image file)")
         paste_img.clicked.connect(lambda: self.paste_clipboard_into_materials())
@@ -950,11 +1011,12 @@ class TrayPanels:
         share.setObjectName("MaterialShare")
         share.setToolTip("Share your own material (a picture, a copied texture) with the community")
         share.clicked.connect(lambda: self.share_material())
-        row.addWidget(colour)
-        row.addWidget(image)
-        row.addWidget(paste_img)
-        row.addWidget(share)
-        lay.addLayout(row)
+        btns.addWidget(colour, 0, 0)
+        btns.addWidget(image, 0, 1)
+        btns.addWidget(folder, 0, 2)
+        btns.addWidget(paste_img, 1, 0)
+        btns.addWidget(share, 1, 1, 1, 2)
+        lay.addLayout(btns)
         self.mat_apply_mdl_btn = QtWidgets.QPushButton("Apply to selected model")
         self.mat_apply_mdl_btn.setToolTip("Apply the active material above directly onto all selected 3D models "
                                           "(Ctrl+Z to undo)")
@@ -976,8 +1038,14 @@ class TrayPanels:
         self.mat_note.setWordWrap(True)
         self.mat_note.setProperty("muted", True)
         lay.addWidget(self.mat_note)
+        if hasattr(self, "_build_pbr_materials_section"):
+            self._build_pbr_materials_section(lay)
         self._ambientcg_box(lay)  # Free materials (ambientCG)
         self._map_paint_card(lay)  # Roofs from the map
+
+    def _fill_materials(self):
+        if hasattr(self, "_sync_pbr_panel"):
+            self._sync_pbr_panel()
 
     def _ambientcg_box(self, lay):
         """Free materials from ambientCG.com (CC0): search, then a click paints with one at its real size."""
@@ -1000,13 +1068,244 @@ class TrayPanels:
         self.set_mode("paint")
         self.mat_note.setText(f"Painting with {title} ({size_m[0]:g} × {size_m[1]:g} m): click a wall or roof.")
 
+    def _user_material_library(self):
+        """Return the persistent user-folder materials store under ``store.app_data_dir() / 'user_materials'``."""
+        from ..user_materials import UserMaterialLibrary
+
+        root = store.app_data_dir() / "user_materials"
+        lib = getattr(self, "_user_materials_lib", None)
+        if lib is None or lib.root != root:
+            lib = UserMaterialLibrary(root)
+            self._user_materials_lib = lib
+        return lib
+
+    def _refresh_user_material_items(self) -> list[QtWidgets.QListWidgetItem]:
+        """Reload all copied user-folder materials into ``self.mat_list`` with 56×56 thumbnails."""
+        mat_list = getattr(self, "mat_list", None)
+        if mat_list is None:
+            return []
+        from ..gui import thumb_icon
+
+        active_key = getattr(self, "_active_user_material_key", None)
+        # Remove previous user-folder entries while keeping built-in presets and map materials intact
+        for row in range(mat_list.count() - 1, -1, -1):
+            it = mat_list.item(row)
+            if it is not None and it.data(USER_MATERIAL_ROLE):
+                mat_list.takeItem(row)
+
+        lib = self._user_material_library()
+        added: list[QtWidgets.QListWidgetItem] = []
+        active_item = None
+        for item in lib.list_materials():
+            try:
+                img = lib.load_image(item.key)
+            except Exception:
+                continue
+            lw = QtWidgets.QListWidgetItem(thumb_icon(img, 56), item.name)
+            lw.setData(Qt.UserRole, f"user:{item.key}")
+            lw.setData(USER_MATERIAL_ROLE, item.key)
+            src_detail = item.source_path or item.source_folder or str(lib.item_path(item))
+            folder_line = f"Folder: {item.source_folder}" if item.source_folder else ""
+            tip_lines = [item.name, f"Source: {src_detail}"]
+            if folder_line and item.source_folder != src_detail:
+                tip_lines.append(folder_line)
+            tip_lines.append("Right-click to refresh, open folder, or remove")
+            lw.setToolTip("\n".join(tip_lines))
+            mat_list.addItem(lw)
+            added.append(lw)
+            if active_key and item.key == active_key:
+                active_item = lw
+
+        if active_item is not None:
+            mat_list.setCurrentItem(active_item)
+        if hasattr(self, "_dt_apply_mat_view") and getattr(self, "mat_tabs", None) is not None:
+            self._dt_apply_mat_view()
+        return added
+
+    def _on_material_item_clicked(self, item: QtWidgets.QListWidgetItem):
+        if item is None:
+            return
+        user_key = item.data(USER_MATERIAL_ROLE)
+        if user_key:
+            self.choose_user_material(str(user_key))
+            return
+        self.choose_material(item.data(Qt.UserRole))
+
+    def choose_user_material(self, key: str) -> bool:
+        """Activate a copied user-folder material for the Paint Bucket tool and model texturing."""
+        lib = self._user_material_library()
+        item = lib.get(key)
+        if item is None:
+            return False
+        try:
+            img = lib.load_image(key)
+        except Exception as exc:
+            self.statusBar().showMessage(f"Could not load material '{item.name}': {exc}")
+            return False
+        self._paint_projected_active = False
+        self._active_user_material_key = key
+        self._set_material(item.name, img, tile=(item.tile_w, item.tile_h))
+        self.set_mode("paint")
+        if getattr(self, "mat_note", None) is not None:
+            self.mat_note.setText(
+                f"Painting with {item.name}: click a wall, roof or 3D model (Alt+click takes a face's material)."
+            )
+        mat_list = getattr(self, "mat_list", None)
+        if mat_list is not None:
+            for row in range(mat_list.count()):
+                lw = mat_list.item(row)
+                if lw is not None and lw.data(USER_MATERIAL_ROLE) == key:
+                    mat_list.setCurrentItem(lw)
+                    mat_list.scrollToItem(lw)
+                    break
+        if hasattr(self, "_dt_sync_swatch"):
+            self._dt_sync_swatch()
+        return True
+
+    def _pick_user_material_folder(self):
+        s = store.settings()
+        last_dir = str(s.value("materials/last_folder", "") or "")
+        folder = QtWidgets.QFileDialog.getExistingDirectory(
+            self,
+            "Copy textures from folder",
+            last_dir,
+        )
+        if not folder:
+            return None
+        s.setValue("materials/last_folder", folder)
+        s.sync()
+        return self.import_user_material_folder(folder)
+
+    def import_user_material_folder(self, folder_path, *, recursive: bool = True):
+        """Copy texture images from *folder_path* into Materials, refresh thumbnails, and select the first one."""
+        from .tray_heads import HOME_LIBRARY
+
+        lib = self._user_material_library()
+        folder = Path(folder_path)
+        folder_name = folder.name or str(folder)
+        try:
+            summary = lib.import_from_folder(folder, recursive=recursive)
+        except OSError as exc:
+            self.statusBar().showMessage(f"Could not read folder '{folder_name}': {exc}")
+            return None
+
+        self._refresh_user_material_items()
+        if getattr(self, "mat_library", None) is not None and self.mat_library.currentText() != HOME_LIBRARY:
+            self.mat_library.setCurrentText(HOME_LIBRARY)
+        if getattr(self, "mat_tabs", None) is not None and self.mat_tabs.currentIndex() != 0:
+            self.mat_tabs.setCurrentIndex(0)
+
+        target_key = None
+        if summary.items:
+            target_key = summary.items[0].key
+        elif summary.skipped > 0:
+            norm_folder = str(folder.resolve())
+            for existing in lib.list_materials():
+                if existing.source_folder == norm_folder:
+                    target_key = existing.key
+                    break
+        if target_key is not None:
+            self.choose_user_material(target_key)
+
+        if summary.added > 0:
+            noun = "texture" if summary.added == 1 else "textures"
+            msg = f"Copied {summary.added} {noun} from {folder_name} into Materials"
+            extras = []
+            if summary.skipped:
+                extras.append(f"{summary.skipped} already in Materials")
+            if summary.failed:
+                extras.append(f"{summary.failed} unreadable")
+            if extras:
+                msg += f" ({', '.join(extras)})"
+        elif summary.skipped > 0:
+            noun = "texture" if summary.skipped == 1 else "textures"
+            msg = f"All {summary.skipped} {noun} from {folder_name} are already in Materials"
+        elif summary.failed > 0:
+            msg = f"Could not read {summary.failed} image file(s) in {folder_name}"
+        else:
+            msg = f"No supported texture images found in {folder_name}"
+        self.statusBar().showMessage(msg)
+        return summary
+
+    def refresh_user_material_folder(self, folder_path: str | None = None):
+        """Re-scan a previously imported user folder (or all imported folders) for newly added textures."""
+        lib = self._user_material_library()
+        summary = lib.refresh_folders(folder_path=folder_path)
+        self._refresh_user_material_items()
+        if summary.items:
+            self.choose_user_material(summary.items[0].key)
+        label = Path(folder_path).name if folder_path else "material folders"
+        if summary.added > 0:
+            noun = "texture" if summary.added == 1 else "textures"
+            self.statusBar().showMessage(f"Refreshed {label}: copied {summary.added} new {noun} into Materials")
+        else:
+            self.statusBar().showMessage(f"{label} is up to date")
+        return summary
+
+    def open_user_materials_folder(self) -> Path:
+        """Open SketchMapper's local copied user materials folder in the system file manager."""
+        folder = self._user_material_library().root
+        folder.mkdir(parents=True, exist_ok=True)
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(folder)))
+        return folder
+
+    def remove_user_material(self, key: str) -> bool:
+        """Delete a user-folder material from the local library and refresh ``self.mat_list``."""
+        lib = self._user_material_library()
+        item = lib.get(key)
+        if item is None:
+            return False
+        name = item.name
+        ok = lib.remove_material(key)
+        if ok:
+            if getattr(self, "_active_user_material_key", None) == key:
+                self._active_user_material_key = None
+            self._refresh_user_material_items()
+            self.statusBar().showMessage(f"Removed '{name}' from Materials")
+        return ok
+
+    def _build_user_material_context_menu(self, key: str) -> QtWidgets.QMenu | None:
+        lib = self._user_material_library()
+        item = lib.get(key)
+        if item is None:
+            return None
+        from . import theme as th
+
+        menu = QtWidgets.QMenu(self.mat_list)
+        menu.addAction(
+            "Refresh from folder",
+            lambda _c=False, folder=item.source_folder or None: self.refresh_user_material_folder(folder),
+        )
+        menu.addAction("Open materials folder", lambda _c=False: self.open_user_materials_folder())
+        menu.addSeparator()
+        menu.addAction("Remove from Materials", lambda _c=False, k=key: self.remove_user_material(k))
+        return th.round_menu(menu) if hasattr(th, "round_menu") else menu
+
+    def _user_material_context_menu(self, pos: QtCore.QPoint) -> None:
+        it = self.mat_list.itemAt(pos)
+        if it is None:
+            return
+        key = it.data(USER_MATERIAL_ROLE)
+        if not key:
+            return
+        menu = self._build_user_material_context_menu(str(key))
+        if menu is None:
+            return
+        menu.exec(self.mat_list.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+
     def choose_material(self, name):
-        """Use this preset material and switch to the Paint tool, as clicking a material does in SketchUp."""
+        """Use this preset material (or user-folder material) and switch to the Paint tool."""
+        if isinstance(name, str) and name.startswith("user:"):
+            return self.choose_user_material(name[5:])
+        self._active_user_material_key = None
         i = self.t_source.findText(name)
         if i >= 0:
             self.t_source.setCurrentIndex(i)
         self.set_mode("paint")
         self.mat_note.setText(f"Painting with {name}: click a wall or roof (a group takes it all).")
+        if hasattr(self, "_dt_sync_swatch"):
+            self._dt_sync_swatch()
 
     def _pick_colour_material(self):
         c = QtWidgets.QColorDialog.getColor(QtGui.QColor(200, 200, 200), self, "Colour material")
@@ -1016,18 +1315,31 @@ class TrayPanels:
     def use_colour_material(self, rgb):
         rgb = tuple(int(v) for v in rgb[:3])
         name = "Colour #%02x%02x%02x" % rgb
+        self._paint_projected_active = False
+        self._active_user_material_key = None
         self._custom_texture = (name, np.full((8, 8, 3), rgb, np.uint8))
+        self._paint_projected_active = False
         self.t_source.blockSignals(True)
         self.t_source.setCurrentIndex(self.t_source.count() - 1)  # "Custom image…" without asking for a file
         self.t_source.blockSignals(False)
         self.set_mode("paint")
         self.mat_note.setText(f"Painting with {name}: click a wall or roof.")
+        if hasattr(self, "_dt_sync_swatch"):
+            self._dt_sync_swatch()
 
     def _image_material(self):
-        self.t_source.setCurrentIndex(self.t_source.count() - 1)  # asks for the image
+        last = self.t_source.count() - 1
+        if self.t_source.currentIndex() == last:
+            self._texture_source_changed()
+        else:
+            self.t_source.setCurrentIndex(last)  # asks for the image
         if getattr(self, "_custom_texture", None):
+            self._paint_projected_active = False
+            self._active_user_material_key = None
             self.set_mode("paint")
             self.mat_note.setText(f"Painting with {self._custom_texture[0]}: click a wall or roof.")
+            if hasattr(self, "_dt_sync_swatch"):
+                self._dt_sync_swatch()
 
     # ------------------------------------------------------------------ Styles
     def _tray_styles(self, lay):
@@ -1400,36 +1712,133 @@ class TrayPanels:
 
     # ------------------------------------------------------------------ Scenes
     def _tray_scenes(self, lay):
+        self._filling_scenes = False
+        self._scene_props_busy = False
         self.scene_list = QtWidgets.QListWidget()
+        self.scene_list.setObjectName("ScenesListWidget")
         self.scene_list.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
-        self.scene_list.setMinimumHeight(140)
+        self.scene_list.setMinimumHeight(120)
         self.scene_list.itemDoubleClicked.connect(lambda it: self.go_to_scene(self.scene_list.row(it)))
+        self.scene_list.itemChanged.connect(self._on_scene_include_toggled)
+        self.scene_list.currentRowChanged.connect(lambda _row: self._sync_scene_prop_checks())
         lay.addWidget(self.scene_list)
         grid = QtWidgets.QGridLayout()
-        buttons = (("Add", lambda: (self.add_scene_now(), self._scenes_changed()), "Save this view as a scene"),
-                   ("Go to", lambda: self._scene_do(self.go_to_scene), "Show the scene (or double-click it)"),
-                   ("Update", lambda: self._scene_do(self._update_scene), "Save this view into the scene"),
-                   ("Rename…", lambda: self._scene_do(self._rename_scene), ""),
-                   ("Move up", lambda: self._scene_move(-1), ""), ("Move down", lambda: self._scene_move(1), ""),
-                   ("Delete", lambda: self._scene_do(self._delete_scene), ""))
+        grid.setSpacing(4)
+        buttons = (("Add", lambda: (self.add_scene_now(), self._scenes_changed()), "Save current state as a new scene"),
+                   ("Go to", lambda: self._scene_do(self.go_to_scene), "Switch to the selected scene (or double-click it)"),
+                   ("Update", lambda: self._scene_do(self._update_scene),
+                    "Recapture enabled properties into the selected scene (Ctrl+Z to undo)"),
+                   ("Rename…", lambda: self._scene_do(self._rename_scene), "Rename the selected scene"),
+                   ("Move up", lambda: self._scene_move(-1), "Move scene earlier in the tab bar"),
+                   ("Move down", lambda: self._scene_move(1), "Move scene later in the tab bar"),
+                   ("Delete", lambda: self._scene_do(self._delete_scene), "Delete the selected scene"))
         for i, (text, fn, tip) in enumerate(buttons):
             b = QtWidgets.QPushButton(text)
             b.setToolTip(tip)
+            b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(fn)
+            if text == "Update":
+                b.setObjectName("SceneUpdateBtn")
+                self.scene_update_btn = b
             grid.addWidget(b, i // 2, i % 2)
         lay.addLayout(grid)
+        if hasattr(self, "_build_walkthrough_controls"):
+            self._build_walkthrough_controls(lay)
+
+        props_sec = motion.CollapsibleSection("Properties to save", open_=True)
+        props_grid = QtWidgets.QGridLayout()
+        props_grid.setContentsMargins(0, 2, 0, 2)
+        props_grid.setHorizontalSpacing(8)
+        props_grid.setVerticalSpacing(3)
+        prop_specs = (
+            ("include_camera", "Camera", "Save and restore camera location & projection"),
+            ("include_hidden", "Hidden", "Save and restore hidden buildings, models & roofs"),
+            ("include_tags", "Tags", "Save and restore tag (layer) visibility states"),
+            ("include_section", "Section", "Save and restore active section plane & cut state"),
+            ("include_style", "Style / Fog", "Save and restore face style, X-Ray, Back Edges & Fog"),
+            ("include_shadows", "Shadows", "Save and restore shadows on/off, sun date, time & latitude"),
+            ("include_axes", "Axes", "Save and restore active drawing axes"),
+        )
+        self.scene_prop_checks = {}
+        for idx, (flag, label, tip) in enumerate(prop_specs):
+            chk = QtWidgets.QCheckBox(label)
+            chk.setObjectName(f"SceneProp_{flag}")
+            chk.setToolTip(tip)
+            chk.setChecked(True)
+            chk.setEnabled(False)
+            chk.toggled.connect(lambda on, f=flag: self._scene_prop_toggled(f, on))
+            props_grid.addWidget(chk, idx // 2, idx % 2)
+            self.scene_prop_checks[flag] = chk
+        props_sec.body_layout.addLayout(props_grid)
+        self.scene_props_section = props_sec
+        lay.addWidget(props_sec)
+
+    def _sync_scene_prop_checks(self):
+        checks = getattr(self, "scene_prop_checks", None)
+        if not checks:
+            return
+        row = self.scene_list.currentRow() if hasattr(self, "scene_list") else -1
+        scenes = getattr(self.project, "scenes", [])
+        has_scene = 0 <= row < len(scenes)
+        scene = scenes[row] if has_scene else None
+        self._scene_props_busy = True
+        try:
+            for flag, chk in checks.items():
+                chk.setEnabled(has_scene)
+                chk.setChecked(bool(scene.get(flag, True)) if scene is not None else True)
+            if getattr(self, "scene_update_btn", None) is not None:
+                self.scene_update_btn.setEnabled(has_scene)
+        finally:
+            self._scene_props_busy = False
+
+    def _scene_prop_toggled(self, flag: str, on: bool):
+        if getattr(self, "_scene_props_busy", False):
+            return
+        row = self.scene_list.currentRow()
+        scenes = getattr(self.project, "scenes", [])
+        if 0 <= row < len(scenes):
+            self.project.update_scene(row, **{flag: bool(on)})
 
     def _fill_scenes(self):
         row = self.scene_list.currentRow()
-        self.scene_list.clear()
-        for s in self.project.scenes:
-            self.scene_list.addItem(s["name"])
-        if self.scene_list.count():
-            self.scene_list.setCurrentRow(min(max(row, 0), self.scene_list.count() - 1))
+        if row < 0 and getattr(self, "_current_scene", None) is not None:
+            row = int(self._current_scene)
+        self._filling_scenes = True
+        self.scene_list.blockSignals(True)
+        try:
+            self.scene_list.clear()
+            for s in self.project.scenes:
+                it = QtWidgets.QListWidgetItem(s["name"])
+                it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                it.setCheckState(Qt.Checked if bool(s.get("include_in_animation", True)) else Qt.Unchecked)
+                it.setToolTip("Double-click to view · tick to include in walkthrough animation")
+                self.scene_list.addItem(it)
+            if self.scene_list.count():
+                self.scene_list.setCurrentRow(min(max(row, 0), self.scene_list.count() - 1))
+        finally:
+            self.scene_list.blockSignals(False)
+            self._filling_scenes = False
+        self._sync_scene_prop_checks()
+        if hasattr(self, "_sync_walkthrough_ui"):
+            self._sync_walkthrough_ui()
+
+    def _on_scene_include_toggled(self, item):
+        if getattr(self, "_filling_scenes", False):
+            return
+        i = self.scene_list.row(item)
+        scenes = self.project.scenes
+        if 0 <= i < len(scenes):
+            scenes[i]["include_in_animation"] = item.checkState() == Qt.Checked
+            if hasattr(self, "_sync_walkthrough_ui"):
+                self._sync_walkthrough_ui()
 
     def _scenes_changed(self):
         self._tray_sig.pop("scenes", None)
         self.refresh()
+        if hasattr(self, "_fill_scenes") and hasattr(self, "scene_list") and not self.tray_dock.isVisible():
+            self._fill_scenes()
+        if hasattr(self, "_sync_walkthrough_ui"):
+            self._sync_walkthrough_ui()
 
     def _scene_do(self, fn):
         i = self.scene_list.currentRow()
@@ -1460,12 +1869,169 @@ class TrayPanels:
         if hasattr(self, "section_cut_act"):
             v.addWidget(_mirror_check(QtWidgets.QCheckBox("Section cut"), self.section_cut_act))
             v.addWidget(_mirror_check(QtWidgets.QCheckBox("Section plane"), self.section_plane_act))
+        if hasattr(self, "section_fill_act"):
+            fill_row = QtWidgets.QHBoxLayout()
+            fill_row.setSpacing(6)
+            fill_row.addWidget(_mirror_check(QtWidgets.QCheckBox("Section fill"), self.section_fill_act))
+            self.section_fill_color_btn = QtWidgets.QPushButton("Color")
+            self.section_fill_color_btn.setFixedWidth(64)
+            self.section_fill_color_btn.setToolTip("Architectural poche fill colour for active section cuts")
+            self.section_fill_color_btn.clicked.connect(self.pick_section_fill_color)
+            fill_row.addWidget(self.section_fill_color_btn)
+            v.addLayout(fill_row)
+            sec_hdr = QtWidgets.QLabel("Section Planes")
+            sec_hdr.setProperty("muted", True)
+            v.addWidget(sec_hdr)
+            self.section_list = QtWidgets.QListWidget()
+            self.section_list.setMaximumHeight(120)
+            self.section_list.setToolTip("Named section planes (double-click to toggle Active cut)")
+            self.section_list.currentItemChanged.connect(self._section_list_selected)
+            self.section_list.itemDoubleClicked.connect(lambda *_: self._section_tray_toggle_active())
+            v.addWidget(self.section_list)
+            sec_r1 = QtWidgets.QHBoxLayout()
+            sec_r1.setSpacing(4)
+            self.sec_add_btn = QtWidgets.QPushButton("+ Add")
+            self.sec_add_btn.clicked.connect(self.add_section_plane_dialog)
+            self.sec_active_btn = QtWidgets.QPushButton("Active")
+            self.sec_active_btn.setToolTip("Toggle whether the selected section plane cuts the model")
+            self.sec_active_btn.clicked.connect(self._section_tray_toggle_active)
+            self.sec_vis_btn = QtWidgets.QPushButton("Visible")
+            self.sec_vis_btn.setToolTip("Show or hide the selected section plane frame")
+            self.sec_vis_btn.clicked.connect(self._section_tray_toggle_visible)
+            for btn in (self.sec_add_btn, self.sec_active_btn, self.sec_vis_btn):
+                sec_r1.addWidget(btn)
+            v.addLayout(sec_r1)
+            sec_r2 = QtWidgets.QHBoxLayout()
+            sec_r2.setSpacing(4)
+            self.sec_rev_btn = QtWidgets.QPushButton("Reverse")
+            self.sec_rev_btn.setToolTip("Flip the cut direction of the selected section plane")
+            self.sec_rev_btn.clicked.connect(self._section_tray_reverse)
+            self.sec_align_btn = QtWidgets.QPushButton("Align View")
+            self.sec_align_btn.setToolTip("Look straight into the selected section plane")
+            self.sec_align_btn.clicked.connect(self._section_tray_align)
+            self.sec_del_btn = QtWidgets.QPushButton("Delete")
+            self.sec_del_btn.setToolTip("Delete the selected section plane (Ctrl+Z to undo)")
+            self.sec_del_btn.clicked.connect(self._section_tray_delete)
+            for btn in (self.sec_rev_btn, self.sec_align_btn, self.sec_del_btn):
+                sec_r2.addWidget(btn)
+            v.addLayout(sec_r2)
+            self._fill_display()
         if hasattr(self, "rail_labels_act"):
             v.addWidget(_mirror_check(QtWidgets.QCheckBox("Tool names on the rail"), self.rail_labels_act))
         v.addWidget(_mirror_check(QtWidgets.QCheckBox("Animations"), self.motion_act))
         show = QtWidgets.QPushButton("Show everything hidden")
         show.clicked.connect(self._show_all_hidden)
         v.addWidget(show)
+        if hasattr(self, "_build_lighting_display_section"):
+            self._build_lighting_display_section(v)
+
+    def _fill_display(self):
+        if hasattr(self, "_sync_lighting_panel"):
+            self._sync_lighting_panel()
+
+    def _selected_tray_section_id(self) -> int | None:
+        lst = getattr(self, "section_list", None)
+        if lst is None:
+            return getattr(self, "_selected_section_id", None)
+        it = lst.currentItem()
+        if it is not None:
+            sid = it.data(Qt.UserRole)
+            if sid is not None:
+                return int(sid)
+        return getattr(self, "_selected_section_id", None)
+
+    def _section_list_selected(self, cur, _prev=None):
+        if cur is None:
+            return
+        sid = cur.data(Qt.UserRole)
+        if sid is not None and getattr(self, "_selected_section_id", None) != int(sid):
+            self._selected_section_id = int(sid)
+            sp = self.project.section_plane_by_id(int(sid))
+            if sp is not None:
+                self.section = {
+                    "id": int(sp["id"]),
+                    "name": str(sp["name"]),
+                    "symbol": str(sp["symbol"]),
+                    "origin": np.asarray(sp["origin"], float),
+                    "normal": np.asarray(sp["normal"], float),
+                    "active": bool(sp.get("active", True)),
+                    "visible": bool(sp.get("visible", True)),
+                }
+
+    def _section_tray_toggle_active(self):
+        sid = self._selected_tray_section_id()
+        if sid is None:
+            return
+        sp = self.project.section_plane_by_id(sid)
+        if sp is not None:
+            self.set_section_plane_active(sid, not sp.get("active", True))
+
+    def _section_tray_toggle_visible(self):
+        sid = self._selected_tray_section_id()
+        if sid is None:
+            return
+        sp = self.project.section_plane_by_id(sid)
+        if sp is not None:
+            self.set_section_plane_visible(sid, not sp.get("visible", True))
+
+    def _section_tray_reverse(self):
+        sid = self._selected_tray_section_id()
+        if sid is not None:
+            self.reverse_section_plane(sid)
+
+    def _section_tray_align(self):
+        sid = self._selected_tray_section_id()
+        if sid is not None:
+            self.align_view_to_section(sid)
+
+    def _section_tray_delete(self):
+        sid = self._selected_tray_section_id()
+        if sid is not None:
+            self.delete_section_plane(sid)
+
+    def _fill_display(self):
+        lst = getattr(self, "section_list", None)
+        if lst is None:
+            return
+        prj = self.project
+        color = str(getattr(prj, "section_fill_color", "#262b33"))
+        btn = getattr(self, "section_fill_color_btn", None)
+        if btn is not None:
+            qc = QtGui.QColor(color)
+            fg = "#ffffff" if qc.isValid() and qc.lightness() < 128 else "#111111"
+            btn.setStyleSheet(f"background:{color}; color:{fg}; border:1px solid #555; border-radius:4px;")
+        want_sid = getattr(self, "_selected_section_id", None)
+        lst.blockSignals(True)
+        lst.clear()
+        sel_row = -1
+        for i, sp in enumerate(getattr(prj, "section_planes", ())):
+            flags = []
+            if sp.get("active", True):
+                flags.append("Active")
+            else:
+                flags.append("Off")
+            if not sp.get("visible", True):
+                flags.append("Hidden")
+            item = QtWidgets.QListWidgetItem(f"[{sp['symbol']}] {sp['name']} ({' · '.join(flags)})")
+            item.setData(Qt.UserRole, int(sp["id"]))
+            lst.addItem(item)
+            if want_sid is not None and int(sp["id"]) == int(want_sid):
+                sel_row = i
+        if sel_row >= 0:
+            lst.setCurrentRow(sel_row)
+        elif lst.count():
+            lst.setCurrentRow(0)
+        lst.blockSignals(False)
+        has_planes = lst.count() > 0
+        for bname in ("sec_active_btn", "sec_vis_btn", "sec_rev_btn", "sec_align_btn", "sec_del_btn"):
+            w = getattr(self, bname, None)
+            if w is not None:
+                w.setEnabled(has_planes)
+
+    def _refresh_section_tray(self):
+        if hasattr(self, "_tray_sig"):
+            self._tray_sig.pop("display", None)
+        self._fill_display()
 
     def _show_axes(self, on):
         widget = getattr(self.plotter.renderer, "axes_widget", None)

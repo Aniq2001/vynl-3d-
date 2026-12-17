@@ -601,6 +601,164 @@ class GroupOps:
         self.checkpoint()
         g.locked = bool(locked)
 
+    # ------------------------------------------------------------------ reparenting (Outliner drag-and-drop)
+    def can_reparent(self, kind: str, item_id: int, target_gid: int | None = None) -> tuple[bool, str]:
+        """Validate moving a building, model, group or component into *target_gid* (None: top level).
+        Returns ``(allowed, reason)`` where ``reason == "noop"`` indicates the item is already at *target_gid*."""
+        k = str(kind or "").lower()
+        iid = int(item_id)
+        tgt = None if target_gid is None else int(target_gid)
+        target_group = None
+        if tgt is not None:
+            target_group = self.group(tgt)
+            if target_group is None:
+                return False, f"There is no target group #{tgt}."
+            if target_group.locked:
+                return False, f"'{self.group_label(tgt)}' is locked: unlock it first."
+
+        if k in ("group", "component"):
+            g = self.group(iid)
+            if g is None:
+                return False, f"There is no group #{iid}."
+            if g.locked:
+                return False, f"'{self.group_label(iid)}' is locked: unlock it first."
+            old_parent = self.group(g.parent)
+            if old_parent is not None and old_parent.locked:
+                return False, f"'{self.group_label(old_parent.id)}' is locked: unlock it first."
+            if tgt == g.id:
+                return False, "Cannot move a group into itself."
+            if tgt is not None:
+                subtree_ids = {x.id for x in self.subtree(g.id)}
+                if tgt in subtree_ids:
+                    return False, "Cannot move a group into its own descendant."
+                inner_defs = {x.definition for x in self.subtree(g.id) if x.definition}
+                if inner_defs & self._definitions_around(tgt):
+                    return False, "Cannot place a component inside a copy of itself."
+            if g.parent == tgt:
+                return False, "noop"
+            return True, ""
+
+        if k == "building":
+            if self.building(iid) is None:
+                return False, f"There is no building #{iid}."
+            cur = self.owner_of("building", iid)
+            cur_g = self.group(cur)
+            if cur_g is not None and cur_g.locked:
+                return False, f"'{self.group_label(cur_g.id)}' is locked: unlock it first."
+            if cur == tgt:
+                return False, "noop"
+            return True, ""
+
+        if k == "model":
+            if self.model(iid) is None:
+                return False, f"There is no model #{iid}."
+            cur = self.owner_of("model", iid)
+            cur_g = self.group(cur)
+            if cur_g is not None and cur_g.locked:
+                return False, f"'{self.group_label(cur_g.id)}' is locked: unlock it first."
+            if cur == tgt:
+                return False, "noop"
+            return True, ""
+
+        return False, f"Unsupported Outliner item kind: {kind!r}."
+
+    def _reparent_single(self, kind: str, item_id: int, target_gid: int | None) -> list[int]:
+        """Move one validated item without checkpointing; returns parent group ids whose chains may need sync."""
+        k = str(kind or "").lower()
+        iid = int(item_id)
+        tgt = None if target_gid is None else int(target_gid)
+        affected: list[int] = []
+        if tgt is not None:
+            affected.extend(self.group_chain(tgt))
+        if k in ("group", "component"):
+            g = self._need_group(iid)
+            if g.parent is not None:
+                affected.extend(self.group_chain(g.parent))
+            g.parent = tgt
+        elif k == "building":
+            cur = self.owner_of("building", iid)
+            if cur is not None:
+                affected.extend(self.group_chain(cur))
+                cg = self.group(cur)
+                if cg is not None:
+                    cg.buildings = [i for i in cg.buildings if i != iid]
+            if tgt is not None:
+                tg = self._need_group(tgt)
+                if iid not in tg.buildings:
+                    tg.buildings.append(iid)
+        elif k == "model":
+            cur = self.owner_of("model", iid)
+            if cur is not None:
+                affected.extend(self.group_chain(cur))
+                cg = self.group(cur)
+                if cg is not None:
+                    cg.models = [i for i in cg.models if i != iid]
+            if tgt is not None:
+                tg = self._need_group(tgt)
+                if iid not in tg.models:
+                    tg.models.append(iid)
+        return affected
+
+    def reparent_item(self, kind: str, item_id: int, target_gid: int | None = None, *, checkpoint: bool = True) -> bool:
+        """Move a single building, model, group or component into *target_gid* (None: top level), one undo step.
+        Returns True if moved, False if already in *target_gid*; raises ValueError on cycles or invalid moves."""
+        return self.reparent_items([(kind, item_id)], target_gid, checkpoint=checkpoint) > 0
+
+    def reparent_items(self, items, target_gid: int | None = None, *, checkpoint: bool = True) -> int:
+        """Move one or more ``(kind, id)`` items into *target_gid* (None: top level) in a single atomic undo step.
+        Prunes redundant descendants when an ancestor group is also moved. Raises ValueError on invalid cycles."""
+        if isinstance(items, tuple) and len(items) == 2 and isinstance(items[0], str):
+            items = [items]
+        normalized: list[tuple[str, int]] = []
+        seen: set[tuple[str, int]] = set()
+        for entry in items or ():
+            if not isinstance(entry, (tuple, list)) or len(entry) != 2:
+                continue
+            k = "group" if str(entry[0]).lower() == "component" else str(entry[0]).lower()
+            pair = (k, int(entry[1]))
+            if pair not in seen:
+                seen.add(pair)
+                normalized.append(pair)
+        if not normalized:
+            return 0
+
+        # If a group is being moved, skip items already nested inside it (they move with the group)
+        moving_groups = {iid for k, iid in normalized if k == "group"}
+        pruned: list[tuple[str, int]] = []
+        for k, iid in normalized:
+            if k == "group":
+                ancestors = set(self.group_chain(iid)[1:])
+                if ancestors & moving_groups:
+                    continue
+            elif k in ("building", "model"):
+                if set(self.item_chain(k, iid)) & moving_groups:
+                    continue
+            pruned.append((k, iid))
+
+        to_move: list[tuple[str, int]] = []
+        for k, iid in pruned:
+            ok, reason = self.can_reparent(k, iid, target_gid)
+            if ok:
+                to_move.append((k, iid))
+            elif reason != "noop":
+                raise ValueError(reason)
+        if not to_move:
+            return 0
+
+        if checkpoint:
+            self.checkpoint()
+        affected: list[int] = []
+        for k, iid in to_move:
+            affected.extend(self._reparent_single(k, iid, target_gid))
+        self._tidy_groups()
+        synced: set[int] = set()
+        for gid in affected:
+            if gid not in synced and self.group(gid) is not None:
+                synced.add(gid)
+                self.sync_definition(gid)
+        self._after_group_change()
+        return len(to_move)
+
     def update_definition(self, name, new_name=None, **changes) -> ComponentDef:
         """Change a component's name, description or behaviour (glue, cut_opening, face_camera,
         shadows_face_sun) for all its copies (one undo step)."""

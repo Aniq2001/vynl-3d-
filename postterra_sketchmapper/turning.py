@@ -127,13 +127,21 @@ def label_owner(prj, point, reach: float = LABEL_REACH):
 
 
 def owned_labels(prj, bids, mids) -> dict:
-    """{index: point} of the text labels on these buildings or models."""
+    """{index: point_or_dict} of the text labels / leader callouts on these buildings or models."""
     bids, mids = set(bids), set(mids)
     out = {}
     for i, a in enumerate(prj.annotations):
         o = a.get("owner")
         if o and ((o[0] == "b" and o[1] in bids) or (o[0] == "m" and o[1] in mids)):
-            out[i] = np.asarray(a["point"], float)
+            if a.get("anchor") is not None or a.get("leader_end") is not None:
+                entry = {"point": np.asarray(a["point"], float)}
+                if a.get("anchor") is not None:
+                    entry["anchor"] = np.asarray(a["anchor"], float)
+                if a.get("leader_end") is not None:
+                    entry["leader_end"] = np.asarray(a["leader_end"], float)
+                out[i] = entry
+            else:
+                out[i] = np.asarray(a["point"], float)
     return out
 
 
@@ -145,7 +153,14 @@ def move_labels(prj, base, a, locked_b, locked_m):
         o = prj.annotations[i].get("owner")
         if o and o[1] in (locked_b if o[0] == "b" else locked_m):
             continue
-        prj.annotations[i]["point"] = [float(c) for c in a[:3, :3] @ p + a[:3, 3]]
+        if isinstance(p, dict):
+            prj.annotations[i]["point"] = [float(c) for c in a[:3, :3] @ p["point"] + a[:3, 3]]
+            if "anchor" in p:
+                prj.annotations[i]["anchor"] = [float(c) for c in a[:3, :3] @ p["anchor"] + a[:3, 3]]
+            if "leader_end" in p:
+                prj.annotations[i]["leader_end"] = [float(c) for c in a[:3, :3] @ p["leader_end"] + a[:3, 3]]
+        else:
+            prj.annotations[i]["point"] = [float(c) for c in a[:3, :3] @ p + a[:3, 3]]
 
 
 # ---------------------------------------------------------------------------------------------- the scan

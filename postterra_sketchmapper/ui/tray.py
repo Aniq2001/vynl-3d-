@@ -138,9 +138,15 @@ INSTRUCTOR = {  # tool -> (what it does, steps, keys)
                 "Ctrl+Z: undo"]),
     "tape": ("Measure distances.", ["Click the first point.", "Click the second point: the distance shows."],
              []),
-    "text": ("Add a text label.", ["Click a wall, roof or the ground.", "Type the text."], []),
-    "section": ("Cut the model open to see inside.", ["Click a wall or roof to cut there.", "Drag to move the cut."],
-                ["Display panel: show or hide the cut"]),
+    "text": ("Add a leader-arrow text callout or note.",
+             ["Click a face (auto area), edge (auto length) or corner (auto 3D coords).",
+              "Click where to place the label (or press Enter for default offset), or click empty space for a note."],
+             ["Enter: place at default offset", "Esc: cancel", "Entity Info / right-click: Edit Text"]),
+    "section": ("Cut the model open with named section planes and live 3D poche cut fill.",
+                ["Click a wall or roof to add a named section plane and drag to position it.",
+                 "Manage multiple section planes, Reverse Cut, Align View, and Section Fill in the Display panel "
+                 "or by right-clicking a section plane."],
+                ["Display panel: Active / Visible / Reverse / Align View / Fill color"]),
     "paint": ("Paint faces with a material.", ["Pick a material in the Materials panel.",
                                                "Click a wall or roof: that building's walls or roof take it.",
                                                "Click a group: the whole group takes it.",
@@ -439,6 +445,14 @@ class TrayPanels:
                 prj.current_layer,)
         if key == "scenes":
             return base + tuple(s["name"] for s in prj.scenes)
+        if key == "display":
+            return base + (
+                tuple((sp["id"], sp["name"], sp["symbol"], sp["active"], sp["visible"])
+                      for sp in getattr(prj, "section_planes", ())),
+                bool(getattr(prj, "section_fill_enabled", True)),
+                str(getattr(prj, "section_fill_color", "#262b33")),
+                getattr(self, "_selected_section_id", None),
+            )
         if key == "modelinfo":
             return base + (prj.title, prj.description, len(prj.buildings), len(prj.models), len(prj.groups),
                            str(prj.location.to_dict()))
@@ -1432,12 +1446,163 @@ class TrayPanels:
         if hasattr(self, "section_cut_act"):
             v.addWidget(_mirror_check(QtWidgets.QCheckBox("Section cut"), self.section_cut_act))
             v.addWidget(_mirror_check(QtWidgets.QCheckBox("Section plane"), self.section_plane_act))
+        if hasattr(self, "section_fill_act"):
+            fill_row = QtWidgets.QHBoxLayout()
+            fill_row.setSpacing(6)
+            fill_row.addWidget(_mirror_check(QtWidgets.QCheckBox("Section fill"), self.section_fill_act))
+            self.section_fill_color_btn = QtWidgets.QPushButton("Color")
+            self.section_fill_color_btn.setFixedWidth(64)
+            self.section_fill_color_btn.setToolTip("Architectural poche fill colour for active section cuts")
+            self.section_fill_color_btn.clicked.connect(self.pick_section_fill_color)
+            fill_row.addWidget(self.section_fill_color_btn)
+            v.addLayout(fill_row)
+            sec_hdr = QtWidgets.QLabel("Section Planes")
+            sec_hdr.setProperty("muted", True)
+            v.addWidget(sec_hdr)
+            self.section_list = QtWidgets.QListWidget()
+            self.section_list.setMaximumHeight(120)
+            self.section_list.setToolTip("Named section planes (double-click to toggle Active cut)")
+            self.section_list.currentItemChanged.connect(self._section_list_selected)
+            self.section_list.itemDoubleClicked.connect(lambda *_: self._section_tray_toggle_active())
+            v.addWidget(self.section_list)
+            sec_r1 = QtWidgets.QHBoxLayout()
+            sec_r1.setSpacing(4)
+            self.sec_add_btn = QtWidgets.QPushButton("+ Add")
+            self.sec_add_btn.clicked.connect(self.add_section_plane_dialog)
+            self.sec_active_btn = QtWidgets.QPushButton("Active")
+            self.sec_active_btn.setToolTip("Toggle whether the selected section plane cuts the model")
+            self.sec_active_btn.clicked.connect(self._section_tray_toggle_active)
+            self.sec_vis_btn = QtWidgets.QPushButton("Visible")
+            self.sec_vis_btn.setToolTip("Show or hide the selected section plane frame")
+            self.sec_vis_btn.clicked.connect(self._section_tray_toggle_visible)
+            for btn in (self.sec_add_btn, self.sec_active_btn, self.sec_vis_btn):
+                sec_r1.addWidget(btn)
+            v.addLayout(sec_r1)
+            sec_r2 = QtWidgets.QHBoxLayout()
+            sec_r2.setSpacing(4)
+            self.sec_rev_btn = QtWidgets.QPushButton("Reverse")
+            self.sec_rev_btn.setToolTip("Flip the cut direction of the selected section plane")
+            self.sec_rev_btn.clicked.connect(self._section_tray_reverse)
+            self.sec_align_btn = QtWidgets.QPushButton("Align View")
+            self.sec_align_btn.setToolTip("Look straight into the selected section plane")
+            self.sec_align_btn.clicked.connect(self._section_tray_align)
+            self.sec_del_btn = QtWidgets.QPushButton("Delete")
+            self.sec_del_btn.setToolTip("Delete the selected section plane (Ctrl+Z to undo)")
+            self.sec_del_btn.clicked.connect(self._section_tray_delete)
+            for btn in (self.sec_rev_btn, self.sec_align_btn, self.sec_del_btn):
+                sec_r2.addWidget(btn)
+            v.addLayout(sec_r2)
+            self._fill_display()
         if hasattr(self, "rail_labels_act"):
             v.addWidget(_mirror_check(QtWidgets.QCheckBox("Tool names on the rail"), self.rail_labels_act))
         v.addWidget(_mirror_check(QtWidgets.QCheckBox("Animations"), self.motion_act))
         show = QtWidgets.QPushButton("Show everything hidden")
         show.clicked.connect(self._show_all_hidden)
         v.addWidget(show)
+
+    def _selected_tray_section_id(self) -> int | None:
+        lst = getattr(self, "section_list", None)
+        if lst is None:
+            return getattr(self, "_selected_section_id", None)
+        it = lst.currentItem()
+        if it is not None:
+            sid = it.data(Qt.UserRole)
+            if sid is not None:
+                return int(sid)
+        return getattr(self, "_selected_section_id", None)
+
+    def _section_list_selected(self, cur, _prev=None):
+        if cur is None:
+            return
+        sid = cur.data(Qt.UserRole)
+        if sid is not None and getattr(self, "_selected_section_id", None) != int(sid):
+            self._selected_section_id = int(sid)
+            sp = self.project.section_plane_by_id(int(sid))
+            if sp is not None:
+                self.section = {
+                    "id": int(sp["id"]),
+                    "name": str(sp["name"]),
+                    "symbol": str(sp["symbol"]),
+                    "origin": np.asarray(sp["origin"], float),
+                    "normal": np.asarray(sp["normal"], float),
+                    "active": bool(sp.get("active", True)),
+                    "visible": bool(sp.get("visible", True)),
+                }
+
+    def _section_tray_toggle_active(self):
+        sid = self._selected_tray_section_id()
+        if sid is None:
+            return
+        sp = self.project.section_plane_by_id(sid)
+        if sp is not None:
+            self.set_section_plane_active(sid, not sp.get("active", True))
+
+    def _section_tray_toggle_visible(self):
+        sid = self._selected_tray_section_id()
+        if sid is None:
+            return
+        sp = self.project.section_plane_by_id(sid)
+        if sp is not None:
+            self.set_section_plane_visible(sid, not sp.get("visible", True))
+
+    def _section_tray_reverse(self):
+        sid = self._selected_tray_section_id()
+        if sid is not None:
+            self.reverse_section_plane(sid)
+
+    def _section_tray_align(self):
+        sid = self._selected_tray_section_id()
+        if sid is not None:
+            self.align_view_to_section(sid)
+
+    def _section_tray_delete(self):
+        sid = self._selected_tray_section_id()
+        if sid is not None:
+            self.delete_section_plane(sid)
+
+    def _fill_display(self):
+        lst = getattr(self, "section_list", None)
+        if lst is None:
+            return
+        prj = self.project
+        color = str(getattr(prj, "section_fill_color", "#262b33"))
+        btn = getattr(self, "section_fill_color_btn", None)
+        if btn is not None:
+            qc = QtGui.QColor(color)
+            fg = "#ffffff" if qc.isValid() and qc.lightness() < 128 else "#111111"
+            btn.setStyleSheet(f"background:{color}; color:{fg}; border:1px solid #555; border-radius:4px;")
+        want_sid = getattr(self, "_selected_section_id", None)
+        lst.blockSignals(True)
+        lst.clear()
+        sel_row = -1
+        for i, sp in enumerate(getattr(prj, "section_planes", ())):
+            flags = []
+            if sp.get("active", True):
+                flags.append("Active")
+            else:
+                flags.append("Off")
+            if not sp.get("visible", True):
+                flags.append("Hidden")
+            item = QtWidgets.QListWidgetItem(f"[{sp['symbol']}] {sp['name']} ({' · '.join(flags)})")
+            item.setData(Qt.UserRole, int(sp["id"]))
+            lst.addItem(item)
+            if want_sid is not None and int(sp["id"]) == int(want_sid):
+                sel_row = i
+        if sel_row >= 0:
+            lst.setCurrentRow(sel_row)
+        elif lst.count():
+            lst.setCurrentRow(0)
+        lst.blockSignals(False)
+        has_planes = lst.count() > 0
+        for bname in ("sec_active_btn", "sec_vis_btn", "sec_rev_btn", "sec_align_btn", "sec_del_btn"):
+            w = getattr(self, bname, None)
+            if w is not None:
+                w.setEnabled(has_planes)
+
+    def _refresh_section_tray(self):
+        if hasattr(self, "_tray_sig"):
+            self._tray_sig.pop("display", None)
+        self._fill_display()
 
     def _show_axes(self, on):
         widget = getattr(self.plotter.renderer, "axes_widget", None)

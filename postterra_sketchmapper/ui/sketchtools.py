@@ -16,7 +16,7 @@ from PySide6.QtCore import Qt
 from shapely.geometry import LineString, Point
 
 from .. import _vtk as vtk
-from .. import cad
+from .. import cad, section_fill
 from ..cad import CadInputError
 from ..line_align import classify_line_alignment, solid_face_edge_dirs
 from ..modeling import (SHAPE_NAMES, edge_geometry, hard_corners, line_ray_param, nearest_edge, preset_shape,
@@ -33,6 +33,8 @@ FACE_STYLES = (("textured", "Shaded with textures"), ("shaded", "Shaded"), ("mon
                ("hidden", "Hidden line"), ("wire", "Wireframe"), ("xray", "X-ray"))
 EDGE_STYLES = {"hidden", "wire", "xray"}  # styles that always draw the edges
 SECTION_COLOUR = "#f08c00"
+SECTION_INACTIVE_COLOUR = "#8b919a"
+CALLOUT_LEADER_COLOUR = "#1f2937"
 AXIS_COLOURS = {"x": "#d62828", "y": "#2a9d3c"}
 AXIS_NAMES = {"x": "On Red Axis", "y": "On Green Axis"}
 DRAG_UNITS = {"roof": "height (m)", "wall": "distance (m)", "move": "distance (m)", "rotate": "angle (°)",
@@ -363,7 +365,10 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         if hasattr(self, "face_style"):
             return
         self.face_style = "textured"
-        self.section = None  # {"origin", "normal"}: the cut keeps the side the normal points to
+        self.section = None  # backward-compatible active plane dict {"origin", "normal", "id", ...}
+        self._selected_section_id = None
+        self._section_actor_names: set[str] = set()
+        self._text_callout_pending = None
         self.section_on = True
         self.section_plane_shown = True
         self._circle_center = None
@@ -438,6 +443,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         self.addAction(prev_act)
         self.addAction(next_act)
         section = view.addMenu("Section plane")
+        section.addAction("Add Section Plane…", self.add_section_plane_dialog)
+        section.addSeparator()
         self.section_cut_act = section.addAction("Show the cut")
         self.section_cut_act.setCheckable(True)
         self.section_cut_act.setChecked(True)
@@ -446,6 +453,15 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         self.section_plane_act.setCheckable(True)
         self.section_plane_act.setChecked(True)
         self.section_plane_act.toggled.connect(self._set_section_plane_shown)
+        self.section_fill_act = section.addAction("Show Section Fill")
+        self.section_fill_act.setCheckable(True)
+        self.section_fill_act.setChecked(True)
+        self.section_fill_act.toggled.connect(self.set_section_fill_enabled)
+        self.section_fill_color_act = section.addAction("Section Fill Color…", self.pick_section_fill_color)
+        section.addSeparator()
+        self.section_reverse_act = section.addAction("Reverse Active Cut", self.reverse_active_section)
+        self.section_align_act = section.addAction("Align View to Active Section", self.align_view_to_section)
+        section.addSeparator()
         section.addAction("Remove the section plane", self.clear_section)
         view.addSeparator()
         self.rail_labels_act = view.addAction("Tool names on the rail")
@@ -537,38 +553,253 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
 
     def _sketch_after_render(self):
         """render_model() calls this: edges for the face style, the section cut, text labels and the scene tabs."""
-        if self._sketch_project is not self.project:  # another design: its own scenes, no section
+        if self._sketch_project is not self.project:  # another design: sync its saved section planes
             self._sketch_project = self.project
-            self.section = None
+            self._selected_section_id = None
             self._circle_center = None
             self._last_drag = None
+            self._text_callout_pending = None
             self._edge_cache = {}
-            self.plotter.remove_actor("section_plane", render=False)
-            self.plotter.remove_actor("section_fill", render=False)
+            self._clear_section_actors()
         self._render_style_edges()
         self._render_back_edges()
         self.render_annotations(render=False)
-        self._apply_section()
+        self._sync_section_from_project(render=False)
         if hasattr(self, "scenes_bar"):
             self._refresh_scenes_bar()
         if hasattr(self, "_ext_after_render"):  # dimensions, Check solid's red edges (ui/extension_tools.py)
             self._ext_after_render()
 
-    # ------------------------------------------------------------------ section plane
-    def set_section(self, origin, normal):
+    # ------------------------------------------------------------------ section planes & live 3D poche cut fill
+    def _clear_section_actors(self):
+        names = set(getattr(self, "_section_actor_names", set())) | {
+            "section_plane", "section_fill", "section_plane_labels", "section_plane_labels-labels"
+        }
+        for name in list(names):
+            self.plotter.remove_actor(name, render=False)
+        self._section_actor_names = set()
+
+    def _current_section_plane(self) -> dict | None:
+        """Selected section plane, else first active plane, else first plane, else None."""
+        prj = getattr(self, "project", None)
+        planes = getattr(prj, "section_planes", []) if prj is not None else []
+        if not planes:
+            return None
+        sid = getattr(self, "_selected_section_id", None)
+        if sid is not None:
+            for sp in planes:
+                if int(sp["id"]) == int(sid):
+                    return sp
+        for sp in planes:
+            if sp.get("active", True):
+                return sp
+        return planes[0]
+
+    def _sync_section_from_project(self, render: bool = True):
+        """Synchronize window section state, clipping planes, live fill caps, gizmos, and tray UI from Project."""
+        prj = getattr(self, "project", None)
+        sp = self._current_section_plane()
+        if sp is None:
+            self.section = None
+            self._selected_section_id = None
+        else:
+            self._selected_section_id = int(sp["id"])
+            self.section = {
+                "id": int(sp["id"]),
+                "name": str(sp["name"]),
+                "symbol": str(sp["symbol"]),
+                "origin": np.asarray(sp["origin"], float),
+                "normal": np.asarray(sp["normal"], float),
+                "active": bool(sp.get("active", True)),
+                "visible": bool(sp.get("visible", True)),
+            }
+        fill_act = getattr(self, "section_fill_act", None)
+        if fill_act is not None and prj is not None:
+            want = bool(getattr(prj, "section_fill_enabled", True))
+            if fill_act.isChecked() != want:
+                fill_act.blockSignals(True)
+                fill_act.setChecked(want)
+                fill_act.blockSignals(False)
+        self._apply_section()
+        self._draw_section_plane()
+        if hasattr(self, "_refresh_section_tray"):
+            self._refresh_section_tray()
+        if render:
+            self.plotter.render()
+
+    def set_section(self, origin, normal, *, checkpoint: bool = False):
+        """Backward-compatible single-section setter: updates the current plane or adds Section A."""
         n = np.asarray(normal, float)
         n = n / max(np.linalg.norm(n), 1e-12)
-        self.section = {"origin": np.asarray(origin, float), "normal": n}
-        self._apply_section()
-        self._draw_section_plane()
-        self.plotter.render()
+        o = np.asarray(origin, float)
+        prj = getattr(self, "project", None)
+        if prj is not None and hasattr(prj, "section_planes"):
+            cur = self._current_section_plane()
+            if cur is None:
+                sp = prj.add_section_plane(o, n, active=True, visible=True, checkpoint=checkpoint)
+            else:
+                sp = prj.update_section_plane(cur["id"], origin=o, normal=n, active=True, checkpoint=checkpoint)
+            self._selected_section_id = int(sp["id"])
+        self._sync_section_from_project(render=True)
+
+    def add_section_plane(
+        self,
+        origin,
+        normal,
+        name: str | None = None,
+        symbol: str | None = None,
+        *,
+        active: bool = True,
+        visible: bool = True,
+    ) -> dict:
+        """Add a named SketchUp section plane (one undo step) and render it with live cut fill."""
+        sp = self.project.add_section_plane(origin, normal, name=name, symbol=symbol, active=active, visible=visible)
+        self._selected_section_id = int(sp["id"])
+        self._sync_section_from_project(render=True)
+        self.statusBar().showMessage(f"Added {sp['name']} [{sp['symbol']}] (Ctrl+Z to undo)")
+        return sp
+
+    def add_section_plane_dialog(self):
+        """Prompt for a named section plane and orientation, placing it through the model center."""
+        sym = self.project._next_section_symbol()
+        default_name = f"Section {sym}"
+        name, ok = QtWidgets.QInputDialog.getText(self, "Add Section Plane", "Section name:", text=default_name)
+        if not ok:
+            return None
+        orient_choices = [
+            "Front -> Back (+Y)",
+            "Back -> Front (-Y)",
+            "Left -> Right (+X)",
+            "Right -> Left (-X)",
+            "Horizontal Plan Cut (-Z)",
+            "Horizontal Upward (+Z)",
+        ]
+        normals = [
+            (0.0, 1.0, 0.0),
+            (0.0, -1.0, 0.0),
+            (1.0, 0.0, 0.0),
+            (-1.0, 0.0, 0.0),
+            (0.0, 0.0, -1.0),
+            (0.0, 0.0, 1.0),
+        ]
+        choice, ok2 = QtWidgets.QInputDialog.getItem(self, "Add Section Plane", "Cut direction:", orient_choices, 0, False)
+        if not ok2:
+            return None
+        n = normals[orient_choices.index(choice)]
+        bounds = np.asarray(self.plotter.bounds, float)
+        if np.all(np.isfinite(bounds)) and np.linalg.norm(bounds[1::2] - bounds[0::2]) > 1e-6:
+            origin = np.array([(bounds[0] + bounds[1]) * 0.5, (bounds[2] + bounds[3]) * 0.5,
+                               (bounds[4] + bounds[5]) * 0.5], float)
+        else:
+            origin = np.array([0.0, 0.0, 1.5], float)
+        return self.add_section_plane(origin, n, name=name.strip() or default_name, symbol=sym)
+
+    def set_section_plane_active(self, sid: int, active: bool):
+        sp = self.project.set_section_plane_active(sid, active)
+        self._selected_section_id = int(sp["id"])
+        self._sync_section_from_project(render=True)
+        state = "activated" if sp["active"] else "deactivated"
+        self.statusBar().showMessage(f"{sp['name']} {state} (Ctrl+Z to undo)")
+
+    def set_section_plane_visible(self, sid: int, visible: bool):
+        sp = self.project.set_section_plane_visible(sid, visible)
+        self._selected_section_id = int(sp["id"])
+        self._sync_section_from_project(render=True)
+        state = "shown" if sp["visible"] else "hidden"
+        self.statusBar().showMessage(f"{sp['name']} plane {state} (Ctrl+Z to undo)")
+
+    def reverse_section_plane(self, sid: int):
+        sp = self.project.reverse_section_plane(sid)
+        self._selected_section_id = int(sp["id"])
+        self._sync_section_from_project(render=True)
+        self.statusBar().showMessage(f"Reversed {sp['name']} cut direction (Ctrl+Z to undo)")
+
+    def reverse_active_section(self):
+        sp = self._current_section_plane()
+        if sp is None:
+            self.statusBar().showMessage("No section plane to reverse")
+            return False
+        self.reverse_section_plane(sp["id"])
+        return True
+
+    def rename_section_plane(self, sid: int, name: str | None = None):
+        sp = self.project.section_plane_by_id(sid)
+        if sp is None:
+            return False
+        if name is None:
+            text, ok = QtWidgets.QInputDialog.getText(self, "Rename Section Plane", "Name:", text=sp["name"])
+            if not ok or not text.strip():
+                return False
+            name = text.strip()
+        self.project.update_section_plane(sid, name=name)
+        self._sync_section_from_project(render=True)
+        self.statusBar().showMessage(f"Renamed section plane to '{name}' (Ctrl+Z to undo)")
+        return True
+
+    def delete_section_plane(self, sid: int):
+        sp = self.project.remove_section_plane(sid)
+        if self._selected_section_id == int(sid):
+            self._selected_section_id = None
+        self._sync_section_from_project(render=True)
+        self.statusBar().showMessage(f"Deleted {sp['name']} (Ctrl+Z to undo)")
 
     def clear_section(self):
-        self.section = None
-        self._apply_section()
-        self._draw_section_plane()
-        self.plotter.render()
+        self.project.clear_section_planes()
+        self._selected_section_id = None
+        self._sync_section_from_project(render=True)
         self.statusBar().showMessage("Section plane removed")
+
+    def set_section_fill_enabled(self, on: bool):
+        self.project.set_section_fill(enabled=bool(on))
+        self._sync_section_from_project(render=True)
+        self.statusBar().showMessage(f"Section cut fill {'on' if on else 'off'} (Ctrl+Z to undo)")
+
+    def set_section_fill_color(self, color):
+        self.project.set_section_fill(color=color)
+        self._sync_section_from_project(render=True)
+        self.statusBar().showMessage(f"Section fill color set to {self.project.section_fill_color} (Ctrl+Z to undo)")
+
+    def pick_section_fill_color(self):
+        from PySide6 import QtGui
+
+        cur = QtGui.QColor(getattr(self.project, "section_fill_color", section_fill.DEFAULT_SECTION_FILL_COLOR))
+        chosen = QtWidgets.QColorDialog.getColor(cur, self, "Section Fill Color")
+        if chosen.isValid():
+            self.set_section_fill_color(chosen.name())
+
+    def align_view_to_section(self, sid: int | None = None) -> bool:
+        """Align the 3D camera perpendicular to the section plane, looking straight into the cut face."""
+        sp = self.project.section_plane_by_id(sid) if sid is not None else self._current_section_plane()
+        if sp is None:
+            self.statusBar().showMessage("No section plane to align view to")
+            return False
+        o = np.asarray(sp["origin"], float)
+        n = section_fill.unit_normal(sp["normal"])
+        bounds = np.asarray(self.plotter.bounds, float)
+        if np.all(np.isfinite(bounds)):
+            center = np.array([(bounds[0] + bounds[1]) * 0.5, (bounds[2] + bounds[3]) * 0.5,
+                               (bounds[4] + bounds[5]) * 0.5], float)
+            span = max(8.0, float(np.linalg.norm(bounds[1::2] - bounds[0::2])))
+            # Project scene center onto the section plane for clean framing
+            focal = center - float((center - o) @ n) * n
+        else:
+            focal = o.copy()
+            span = 20.0
+        cam = self._main_camera() if hasattr(self, "_main_camera") else self.plotter.camera
+        dist = max(span * 1.45, 10.0)
+        pos = focal - n * dist  # sit on the cut-away (-normal) side looking along +normal into the kept model
+        up = np.array([0.0, 0.0, 1.0]) if abs(n[2]) < 0.98 else np.array([0.0, 1.0, 0.0])
+        # Orthogonalize up against n
+        up = up - float(up @ n) * n
+        up = up / max(float(np.linalg.norm(up)), 1e-12)
+        cam.SetPosition(*pos)
+        cam.SetFocalPoint(*focal)
+        cam.SetViewUp(*up)
+        ren = self.main_view.renderer if hasattr(self, "main_view") else self.plotter.renderer
+        ren.ResetCameraClippingRange()
+        self.plotter.render()
+        self.statusBar().showMessage(f"Aligned view to {sp['name']}")
+        return True
 
     def _set_section_on(self, on):
         self.section_on = bool(on)
@@ -580,13 +811,54 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         self._draw_section_plane()
         self.plotter.render()
 
+    def _section_frame_geometry(self, sp: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[np.ndarray], float]:
+        o = np.asarray(sp["origin"], float)
+        n = section_fill.unit_normal(sp["normal"])
+        bounds = np.asarray(self.plotter.bounds, float)
+        if np.all(np.isfinite(bounds)):
+            size = max(5.0, float(np.linalg.norm(bounds[1::2] - bounds[0::2])) * 0.35)
+        else:
+            size = 8.0
+        u, v, n = section_fill.plane_basis(n)
+        corners = [o + (su * u + sv * v) * size for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        return o, n, u, v, corners, size
+
+    def _section_plane_at(self, x, y, pixels: int = 12) -> int | None:
+        """Return the section plane id whose visible frame border or symbol corner is under display point (x, y)."""
+        if not getattr(self, "section_plane_shown", True):
+            return None
+        prj = getattr(self, "project", None)
+        planes = getattr(prj, "section_planes", []) if prj is not None else []
+        if not planes:
+            return None
+        from ..gui import _world_to_display
+
+        ren = self._renderer_at(x, y)
+        tol = float(pixels) * self.plotter.interactor.devicePixelRatioF()
+        best = None
+        for sp in planes:
+            if not sp.get("visible", True):
+                continue
+            _o, _n, _u, _v, corners, _size = self._section_frame_geometry(sp)
+            # Check border edges and corner symbol point
+            edge_d = min(self._screen_gap(x, y, corners[k], corners[(k + 1) % 4], ren) for k in range(4))
+            sx, sy = _world_to_display(self.plotter, corners[2], ren)
+            sym_d = math.hypot(sx - x, sy - y)
+            d = min(edge_d, sym_d)
+            if d <= tol and (best is None or d < best[0]):
+                best = (d, int(sp["id"]))
+        return None if best is None else best[1]
+
     def _apply_section(self):
-        """Cut every model surface, sticker, edge and point with the section plane (or take the cut away)."""
-        plane = None
-        if self.section is not None and self.section_on:
-            plane = vtk.vtkPlane()
-            plane.SetOrigin(*self.section["origin"])
-            plane.SetNormal(*self.section["normal"])
+        """Cut every model surface, sticker, edge and point with all active section planes and render live fill caps."""
+        prj = getattr(self, "project", None)
+        active_planes = prj.active_section_planes() if (prj is not None and self.section_on) else []
+        vtk_planes = []
+        for sp in active_planes:
+            p = vtk.vtkPlane()
+            p.SetOrigin(*sp["origin"])
+            p.SetNormal(*sp["normal"])
+            vtk_planes.append(p)
         actors = [*self.model_actors, *self.sticker_actors.values(), self.points_actor, self.outline_actor,
                   self.highlight_actor, self.plotter.actors.get("style_edges"), self.plotter.actors.get("back_edges"),
                   self.plotter.actors.get("tag_dashes")]
@@ -597,27 +869,140 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             if mapper is None:
                 continue
             mapper.RemoveAllClippingPlanes()
-            if plane is not None:
-                mapper.AddClippingPlane(plane)
+            for p in vtk_planes:
+                mapper.AddClippingPlane(p)
+        self._render_section_fills(active_planes, vtk_planes)
+
+    def _render_section_fills(self, active_planes: list[dict], vtk_planes: list):
+        """Slice closed solid buildings/walls/roofs against each active section plane and render solid poche caps."""
+        # Remove previous fill & cut-edge actors
+        for name in list(getattr(self, "_section_actor_names", set())):
+            if name.startswith("section_cut_fill_") or name.startswith("section_cut_edge_"):
+                self.plotter.remove_actor(name, render=False)
+                self._section_actor_names.discard(name)
+        prj = getattr(self, "project", None)
+        if prj is None or not self.section_on or not getattr(prj, "section_fill_enabled", True) or not active_planes:
+            return
+        hidden_bids = set(getattr(self, "hidden_ids", ()))
+        if hasattr(self, "_hidden_now"):
+            hb, _hm = self._hidden_now()
+            hidden_bids |= set(hb)
+        fill_color = getattr(prj, "section_fill_color", section_fill.DEFAULT_SECTION_FILL_COLOR)
+
+        for sp, my_vtk_plane in zip(active_planes, vtk_planes):
+            verts, faces, loops_3d = section_fill.project_section_fill(
+                prj, sp["origin"], sp["normal"], hidden_bids=hidden_bids
+            )
+            sid = int(sp["id"])
+            if len(faces):
+                fill_name = f"section_cut_fill_{sid}"
+                poly = pv.PolyData(verts, np.column_stack([np.full(len(faces), 3), faces]).ravel())
+                actor = self.plotter.add_mesh(
+                    poly,
+                    color=fill_color,
+                    opacity=1.0,
+                    pickable=False,
+                    name=fill_name,
+                    reset_camera=False,
+                    lighting=False,
+                    render=False,
+                )
+                self._section_actor_names.add(fill_name)
+                # Clip this plane's fill cap by all OTHER active section planes (never by itself)
+                mapper = actor.GetMapper() if actor is not None else None
+                if mapper is not None:
+                    for other in vtk_planes:
+                        if other is not my_vtk_plane:
+                            mapper.AddClippingPlane(other)
+            if loops_3d:
+                edge_name = f"section_cut_edge_{sid}"
+                e_actor = self.plotter.add_mesh(
+                    _lines(loops_3d),
+                    color="#0f1318",
+                    line_width=2.0,
+                    pickable=False,
+                    name=edge_name,
+                    reset_camera=False,
+                    lighting=False,
+                    render=False,
+                )
+                self._section_actor_names.add(edge_name)
+                e_mapper = e_actor.GetMapper() if e_actor is not None else None
+                if e_mapper is not None:
+                    for other in vtk_planes:
+                        if other is not my_vtk_plane:
+                            e_mapper.AddClippingPlane(other)
 
     def _draw_section_plane(self):
-        for name in ("section_plane", "section_fill"):
-            self.plotter.remove_actor(name, render=False)
-        if self.section is None or not self.section_plane_shown:
+        """Render visible section plane frames, corner direction arrows, and symbol badges."""
+        for name in list(getattr(self, "_section_actor_names", set())):
+            if not (name.startswith("section_cut_fill_") or name.startswith("section_cut_edge_")):
+                self.plotter.remove_actor(name, render=False)
+                self._section_actor_names.discard(name)
+        for legacy_name in ("section_plane", "section_fill", "section_plane_labels", "section_plane_labels-labels"):
+            self.plotter.remove_actor(legacy_name, render=False)
+        prj = getattr(self, "project", None)
+        if prj is None or not self.section_plane_shown:
             return
-        o, n = self.section["origin"], self.section["normal"]
-        bounds = np.asarray(self.plotter.bounds, float)
-        size = max(5.0, float(np.linalg.norm(bounds[1::2] - bounds[0::2])) * 0.35)
-        helper = np.array([0.0, 0.0, 1.0]) if abs(n[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
-        u = np.cross(n, helper)
-        u /= np.linalg.norm(u)
-        v = np.cross(n, u)
-        corners = [o + (su * u + sv * v) * size for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
-        self.plotter.add_mesh(_lines([np.vstack([*corners, corners[0]])]), color=SECTION_COLOUR, line_width=3,
-                              pickable=False, name="section_plane", reset_camera=False, lighting=False)
-        quad = pv.PolyData(np.array(corners), np.array([4, 0, 1, 2, 3]))
-        self.plotter.add_mesh(quad, color=SECTION_COLOUR, opacity=0.12, pickable=False, name="section_fill",
-                              reset_camera=False, lighting=False)
+        planes = [sp for sp in getattr(prj, "section_planes", []) if sp.get("visible", True)]
+        if not planes:
+            return
+        label_pts, label_texts = [], []
+        for idx, sp in enumerate(planes):
+            sid = int(sp["id"])
+            active = bool(sp.get("active", True))
+            colour = SECTION_COLOUR if active else SECTION_INACTIVE_COLOUR
+            opacity = 0.10 if active else 0.04
+            line_w = 3.0 if active else 1.8
+            _o, n, _u, _v, corners, size = self._section_frame_geometry(sp)
+            arrow_len = max(0.6, size * 0.14)
+            # Frame outline + 4 corner arrows pointing along +normal (into the kept side)
+            segs = [np.vstack([*corners, corners[0]])]
+            for c in corners:
+                segs.append(np.vstack([c, c + n * arrow_len]))
+            border_name = "section_plane" if idx == 0 else f"section_plane_{sid}"
+            fill_name = "section_fill" if idx == 0 else f"section_fill_{sid}"
+            self.plotter.add_mesh(
+                _lines(segs),
+                color=colour,
+                line_width=line_w,
+                pickable=False,
+                name=border_name,
+                reset_camera=False,
+                lighting=False,
+                render=False,
+            )
+            quad = pv.PolyData(np.array(corners), np.array([4, 0, 1, 2, 3]))
+            self.plotter.add_mesh(
+                quad,
+                color=colour,
+                opacity=opacity,
+                pickable=False,
+                name=fill_name,
+                reset_camera=False,
+                lighting=False,
+                render=False,
+            )
+            self._section_actor_names.add(border_name)
+            self._section_actor_names.add(fill_name)
+            label_pts.append(corners[2])
+            label_texts.append(f"[{sp['symbol']}] {sp['name']}")
+        if label_pts:
+            self.plotter.add_point_labels(
+                np.array(label_pts, float),
+                label_texts,
+                name="section_plane_labels",
+                font_size=12,
+                text_color="white",
+                shape_color=SECTION_COLOUR,
+                shape_opacity=0.9,
+                show_points=False,
+                always_visible=True,
+                reset_camera=False,
+                render=False,
+            )
+            self._section_actor_names.add("section_plane_labels")
+            self._section_actor_names.add("section_plane_labels-labels")
 
     def _begin_section_drag(self, x, y):
         hit = self._surface_hit(x, y)  # (position, normal turned towards the camera, two_sided)
@@ -627,8 +1012,10 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         pos, n, _two = hit
         inward = -np.asarray(n, float)
         start = np.asarray(pos, float) + inward * 0.3  # just inside: the wall is cut open straight away
-        self._drag = {"kind": "section", "pos": np.asarray(pos, float), "dir": inward, "t": 0.3}
-        self.set_section(start, inward)
+        sp = self.project.add_section_plane(start, inward, active=True, visible=True, checkpoint=True)
+        self._selected_section_id = int(sp["id"])
+        self._drag = {"kind": "section", "sid": int(sp["id"]), "pos": np.asarray(pos, float), "dir": inward, "t": 0.3}
+        self._sync_section_from_project(render=True)
         return True
 
     def _section_drag_to(self, x, y):
@@ -638,7 +1025,13 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         step = self._snap_step()
         t = round(t / step) * step if step else t
         d["t"] = t
-        self.set_section(d["pos"] + d["dir"] * t, d["dir"])
+        sid = d.get("sid")
+        if sid is not None and self.project.section_plane_by_id(sid) is not None:
+            self.project.update_section_plane(sid, origin=d["pos"] + d["dir"] * t, normal=d["dir"], checkpoint=False)
+            self._selected_section_id = int(sid)
+            self._sync_section_from_project(render=True)
+        else:
+            self.set_section(d["pos"] + d["dir"] * t, d["dir"], checkpoint=False)
         self.statusBar().showMessage(f"Section {t:.2f} m in from the face")
 
     # ------------------------------------------------------------------ circle
@@ -670,8 +1063,10 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         return self._create_building(poly)
 
     def _sketch_mouse_move(self, x, y):
-        """Live preview of the circle being drawn, ready shapes, or Line Endpoint/Midpoint/On Edge hover on faces."""
+        """Live preview of the circle being drawn, ready shapes, leader callouts, or Line hover on faces."""
         self._last_mouse = (x, y)
+        if self.click_mode == "text" and getattr(self, "_text_callout_pending", None) is not None:
+            return self._text_callout_preview(x, y)
         if self.click_mode == "shape" and getattr(self, "_shape_key", None) is not None:
             return self._shape_preview(x, y)
         if (self.click_mode in ("line", "rect") and getattr(self, "_face_draw", None) is None
@@ -1350,16 +1745,107 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         self._hint("Click a building, model, sticker or text label to erase it")
         return False
 
+    def _text_callout_endpoint_at(self, x, y, anchor) -> np.ndarray:
+        """Project screen (x, y) onto a camera-facing plane through *anchor* to place the leader endpoint."""
+        anc = np.asarray(anchor, float)[:3]
+        o, ray = self._display_ray(x, y)
+        ren = self._renderer_at(x, y)
+        cam = ren.GetActiveCamera()
+        view_n = np.asarray(cam.GetDirectionOfProjection(), float)
+        vn = float(np.linalg.norm(view_n))
+        view_n = view_n / vn if vn > 1e-9 else np.array([0.0, 0.0, -1.0])
+        denom = float(ray @ view_n)
+        if abs(denom) < 1e-6:
+            return section_fill.default_leader_end(anc)
+        t = float(((anc - o) @ view_n) / denom)
+        if t <= 0.0:
+            return section_fill.default_leader_end(anc)
+        return o + ray * t
+
+    def _text_callout_preview(self, x, y):
+        pending = getattr(self, "_text_callout_pending", None)
+        if pending is None:
+            return
+        anc = np.asarray(pending["anchor"], float)
+        end = self._text_callout_endpoint_at(x, y, anc)
+        if float(np.linalg.norm(end - anc)) < 0.15:
+            end = np.asarray(pending["default_end"], float)
+        self._show_preview([np.vstack([anc, end])], [end], [pending["auto_text"]])
+
+    def _text_callout_commit(self, leader_end=None) -> bool:
+        """Finish a pending 2-click Text Callout placement (with optional text confirmation dialog)."""
+        pending = getattr(self, "_text_callout_pending", None)
+        if pending is None:
+            return False
+        self._text_callout_pending = None
+        for name in ("preview", "preview_label"):
+            self.plotter.remove_actor(name, render=False)
+        anc = np.asarray(pending["anchor"], float)
+        end = np.asarray(pending["default_end"] if leader_end is None else leader_end, float)
+        if float(np.linalg.norm(end - anc)) < 0.15:
+            end = np.asarray(pending["default_end"], float)
+        text, ok = QtWidgets.QInputDialog.getText(
+            self, "Text Callout", "Text:", text=pending["auto_text"]
+        )
+        if not ok or not text.strip():
+            self.plotter.render()
+            return False
+        self.add_text_callout(
+            text,
+            anc,
+            end,
+            auto_kind=pending["auto_kind"],
+            owner=pending.get("owner"),
+        )
+        return True
+
     def _text_at(self, x, y):
+        # Click 2 of a 2-click leader-arrow callout
+        if getattr(self, "_text_callout_pending", None) is not None:
+            anc = np.asarray(self._text_callout_pending["anchor"], float)
+            end = self._text_callout_endpoint_at(x, y, anc)
+            return self._text_callout_commit(end)
+
+        mhit = self._model_hit(x, y) if hasattr(self, "_model_hit") else None
         hit = self._pick(x, y, self.model_actors)
-        mesh_p = hit[2] if hit is not None else None
+        mesh_p = mhit["pos"] if mhit is not None else (hit[2] if hit is not None else None)
         point = mesh_p if mesh_p is not None else self._ground_point(x, y)
+        pp = None
         if getattr(self, "osnap_on", True) and hasattr(self, "pinpoint_pick_3d"):
             pp = self.pinpoint_pick_3d(x, y, hit=mesh_p, allow_face=True, show=False)
             if pp is not None:
                 point = pp.point
         if point is None:
             return False
+
+        # SketchUp Text Callout auto-measurement on building geometry (vertex -> coords, edge -> length, face -> area)
+        bid = mhit.get("bid") if isinstance(mhit, dict) else None
+        normal = mhit.get("normal") if isinstance(mhit, dict) else None
+        on_geom = (bid is not None) or (pp is not None and pp.kind in ("endpoint", "midpoint", "on_edge", "on_face"))
+        if on_geom:
+            info = section_fill.inspect_callout_target(
+                self.project,
+                point,
+                bid=bid,
+                normal=normal,
+                snap_kind=(pp.kind if pp is not None else None),
+            )
+            if info["auto_kind"] in ("vertex", "edge", "face") and info["text"]:
+                default_end = section_fill.default_leader_end(info["anchor"], info["normal"])
+                self._text_callout_pending = {
+                    **info,
+                    "auto_text": info["text"],
+                    "default_end": default_end.tolist(),
+                }
+                self._show_preview(
+                    [np.vstack([np.asarray(info["anchor"], float), default_end])],
+                    [default_end],
+                    [info["text"]],
+                )
+                self._hint(f"{info['text']} ({info['auto_kind']}) · Click leader endpoint (or Enter for default, Esc cancels)")
+                return True
+
+        # Empty space / ground: classic world note
         text, ok = QtWidgets.QInputDialog.getText(self, "Text label", "Text:")
         if not ok or not text.strip():
             return False
@@ -1371,16 +1857,98 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         self.render_annotations()
         self.statusBar().showMessage(f"Text '{text.strip()}' added (Ctrl+Z to undo)")
 
+    def add_text_callout(self, text, anchor, leader_end=None, *, auto_kind=None, normal=None, owner=None) -> int:
+        idx = self.project.add_text_callout(
+            text, anchor, leader_end=leader_end, auto_kind=auto_kind, normal=normal, owner=owner
+        )
+        self.render_annotations()
+        self.statusBar().showMessage(f"Callout '{text.strip()}' added (Ctrl+Z to undo)")
+        return idx
+
+    def edit_annotation(self, index: int, text: str | None = None) -> bool:
+        """Edit the text of an existing text label or leader callout (one undo step)."""
+        anns = getattr(self.project, "annotations", [])
+        if not 0 <= index < len(anns):
+            return False
+        if text is None:
+            new_text, ok = QtWidgets.QInputDialog.getText(
+                self, "Edit Text Callout", "Text:", text=str(anns[index]["text"])
+            )
+            if not ok or not new_text.strip():
+                return False
+            text = new_text
+        self.project.update_annotation(index, text=text)
+        self.render_annotations()
+        if hasattr(self, "_show_label_pick"):
+            self._show_label_pick()
+        self.statusBar().showMessage(f"Text updated to '{text.strip()}' (Ctrl+Z to undo)")
+        return True
+
     def render_annotations(self, render=True):
-        self.plotter.remove_actor("annotations", render=False)
+        for name in ("annotations", "annotation_leaders", "annotation_arrowheads"):
+            self.plotter.remove_actor(name, render=False)
         anns = getattr(self.project, "annotations", [])
         if anns:
             vs = self.view_style
-            self.plotter.add_point_labels(np.array([a["point"] for a in anns], float), [a["text"] for a in anns],
-                                          name="annotations", font_size=14, text_color=vs.label_text,
-                                          shape_color=vs.label_bg, shape_opacity=0.92, show_points=True,
-                                          point_color=SECTION_COLOUR, point_size=9, always_visible=True,
-                                          reset_camera=False)
+            pts = np.array([a.get("leader_end", a["point"]) for a in anns], float)
+            self.plotter.add_point_labels(
+                pts,
+                [a["text"] for a in anns],
+                name="annotations",
+                font_size=14,
+                text_color=vs.label_text,
+                shape_color=vs.label_bg,
+                shape_opacity=0.92,
+                show_points=True,
+                point_color=SECTION_COLOUR,
+                point_size=9,
+                always_visible=True,
+                reset_camera=False,
+            )
+            leader_segs = []
+            arrow_verts, arrow_faces = [], []
+            v_off = 0
+            for a in anns:
+                anc = a.get("anchor")
+                if anc is None:
+                    continue
+                end = a.get("leader_end", a["point"])
+                a3 = np.asarray(anc, float)[:3]
+                b3 = np.asarray(end, float)[:3]
+                if float(np.linalg.norm(b3 - a3)) < 1e-4:
+                    continue
+                leader_segs.append(np.vstack([a3, b3]))
+                av, af = section_fill.build_leader_arrowhead(a3, b3)
+                if len(af):
+                    arrow_verts.append(av)
+                    arrow_faces.append(af + v_off)
+                    v_off += len(av)
+            leader_col = vs.outline if hasattr(vs, "outline") else CALLOUT_LEADER_COLOUR
+            if leader_segs:
+                self.plotter.add_mesh(
+                    _lines(leader_segs),
+                    color=leader_col,
+                    line_width=2.0,
+                    pickable=False,
+                    name="annotation_leaders",
+                    reset_camera=False,
+                    lighting=False,
+                    render=False,
+                )
+            if arrow_verts:
+                V_arr = np.vstack(arrow_verts)
+                F_arr = np.vstack(arrow_faces)
+                arrow_mesh = pv.PolyData(V_arr, np.column_stack([np.full(len(F_arr), 3), F_arr]).ravel())
+                self.plotter.add_mesh(
+                    arrow_mesh,
+                    color=leader_col,
+                    opacity=1.0,
+                    pickable=False,
+                    name="annotation_arrowheads",
+                    reset_camera=False,
+                    lighting=False,
+                    render=False,
+                )
         if render:
             self.plotter.render()
 

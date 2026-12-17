@@ -37,7 +37,11 @@ def material_key(prj, kind: str, iid: int) -> tuple:
 
     if kind == "building":
         bid = int(iid)
-        return ("building", _surface_key(prj, bid, "walls", WALL), _surface_key(prj, bid, "roof", ROOF))
+        ft = getattr(prj, "building_face_textures", {}).get(bid)
+        base = ("building", _surface_key(prj, bid, "walls", WALL), _surface_key(prj, bid, "roof", ROOF))
+        if ft:
+            return base + (tuple(sorted((fk, _texture_key(t)) for fk, t in ft.items())),)
+        return base
     m = prj.model(int(iid))
     if m is None:
         raise ValueError("There is no such model.")
@@ -139,12 +143,15 @@ def purge_unused(prj) -> dict:
 def remove_all_paint(prj) -> int:
     """Buildings back to the materials for all buildings, models back to their own colours (one undo step). How
     many things changed."""
-    painted_b = [bid for bid, d in prj.building_textures.items() if d]
+    painted_b = {bid for bid, d in prj.building_textures.items() if d}
+    painted_b |= {bid for bid, d in getattr(prj, "building_face_textures", {}).items() if d}
     painted_m = [m for m in prj.models if m.color is not None]
     if not painted_b and not painted_m:
         return 0
     prj.checkpoint()
     prj.building_textures = {}
+    if hasattr(prj, "building_face_textures"):
+        prj.building_face_textures = {}
     for m in painted_m:
         m.color = None
     return len(painted_b) + len(painted_m)

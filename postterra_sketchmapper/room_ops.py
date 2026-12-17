@@ -216,6 +216,8 @@ def _delete_groups(prj, gids) -> None:
     prj.stickers = [st for st in prj.stickers if st.building_id not in bids and st.model_id not in mids]
     for bid in bids:
         prj.building_textures.pop(bid, None)
+        if hasattr(prj, "building_face_textures"):
+            prj.building_face_textures.pop(bid, None)
     owned = set(prj._owned_dimensions(bids, mids))
     prj.dimensions = [d for i, d in enumerate(prj.dimensions) if i not in owned]
     prj._tidy_groups()

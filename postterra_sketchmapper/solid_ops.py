@@ -316,11 +316,18 @@ def _keep_near(prj, kind: str, iid: int, mesh):
                           and dims._near(np.asarray(d["b"], float), V, F, NEAR))]
 
 
-def _new_building(prj, nb, keeper_id) -> int:
+def _new_building(prj, nb, keeper_id, old_building=None, old_face_textures=None) -> int:
     nid = max(b.id for b in prj.buildings) + 1
-    prj.buildings.append(replace(nb, id=nid))
+    created = replace(nb, id=nid)
+    prj.buildings.append(created)
     if keeper_id in prj.building_textures:
         prj.building_textures[nid] = dict(prj.building_textures[keeper_id])
+    src_ft = old_face_textures if old_face_textures is not None else prj.building_face_textures.get(keeper_id)
+    if src_ft:
+        if old_building is not None and hasattr(prj, "_migrate_face_textures"):
+            prj._migrate_face_textures(old_building, created, source_textures=src_ft, target_id=nid)
+        else:
+            prj.building_face_textures[nid] = dict(src_ft)
     return nid
 
 
@@ -333,6 +340,7 @@ def _place(prj, mesh, palette, keeper: _Item, as_building: bool, new: bool = Fal
 
     if as_building and keeper.kind == "b":
         old = prj.building(keeper.id)
+        old_ft = dict(getattr(prj, "building_face_textures", {}).get(keeper.id, {}))
         pieces = _split_mesh(mesh)
         try:
             nbs = [_with_solid(old, solid_from_mesh(p[0], p[1])) for p in pieces]
@@ -340,12 +348,14 @@ def _place(prj, mesh, palette, keeper: _Item, as_building: bool, new: bool = Fal
             nbs = None
         if nbs:
             if new:
-                return "b", _new_building(prj, nbs[0], keeper.id)
+                return "b", _new_building(prj, nbs[0], keeper.id, old_building=old, old_face_textures=old_ft)
             i = next(k for k, b in enumerate(prj.buildings) if b.id == keeper.id)
             prj.buildings[i] = nbs[0]
+            if old_ft and old is not None and hasattr(prj, "_migrate_face_textures"):
+                prj._migrate_face_textures(old, nbs[0], source_textures=old_ft, target_id=keeper.id)
             _keep_near(prj, "b", keeper.id, mesh)
             for nb, p in zip(nbs[1:], pieces[1:]):
-                nid = _new_building(prj, nb, keeper.id)
+                nid = _new_building(prj, nb, keeper.id, old_building=old, old_face_textures=old_ft)
                 _rehome(prj, {keeper.id}, set(), ("b", nid), p)
                 if extra is not None:
                     extra.append(("b", nid))

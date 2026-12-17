@@ -125,6 +125,7 @@ def snapshot_selection(prj, bids, mids) -> dict:
             "models": [],
             "stickers": [],
             "building_textures": {},
+            "building_face_textures": {},
             "colors": dict(getattr(prj, "colors", {})),
             "layers": {},
             "attached": {},
@@ -154,6 +155,11 @@ def snapshot_selection(prj, bids, mids) -> dict:
         b.id: dict(prj.building_textures[b.id])
         for b in src_b
         if b.id in prj.building_textures
+    }
+    bftex = {
+        b.id: dict(prj.building_face_textures[b.id])
+        for b in src_b
+        if b.id in getattr(prj, "building_face_textures", {})
     }
 
     stickers = [
@@ -208,6 +214,7 @@ def snapshot_selection(prj, bids, mids) -> dict:
         "models": src_m,
         "stickers": stickers,
         "building_textures": btex,
+        "building_face_textures": bftex,
         "colors": dict(getattr(prj, "colors", {})),
         "layers": layers,
         "attached": attached,
@@ -299,6 +306,7 @@ def paste_snapshot(
     new_m: list[int] = []
 
     btex = snap.get("building_textures") or {}
+    bftex = snap.get("building_face_textures") or {}
     for b in src_b:
         nb = replace(_transform_building(b, a), id=next_b)
         next_b += 1
@@ -307,6 +315,8 @@ def paste_snapshot(
         new_b.append(nb.id)
         if b.id in btex:
             prj.building_textures[nb.id] = dict(btex[b.id])
+        if b.id in bftex:
+            prj.building_face_textures[nb.id] = dict(bftex[b.id])
 
     for m in src_m:
         nm = ModelObject(

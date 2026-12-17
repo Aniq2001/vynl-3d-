@@ -222,7 +222,13 @@ def extract_building_texture(project, bid: int, kind: str = "walls") -> CopiedTe
     b = project.building(int(bid))
     if b is None:
         return None
-    tex = project.building_textures.get(int(bid), {}).get(kind) or project.textures.get(kind)
+    tex = project.building_textures.get(int(bid), {}).get(kind)
+    if tex is None:
+        fov = getattr(project, "building_face_textures", {}).get(int(bid), {})
+        if fov and hasattr(project, "_face_key_kind"):
+            tex = next((t for fk, t in fov.items() if project._face_key_kind(int(bid), fk) == kind), None)
+    if tex is None:
+        tex = project.textures.get(kind)
     if tex is not None and getattr(tex, "image", None) is not None:
         img = _to_rgb_uint8(tex.image)
         return CopiedTexture(

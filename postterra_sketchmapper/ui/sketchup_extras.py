@@ -206,7 +206,7 @@ class SketchUpExtras:
         self._guide, self._guide_mode = None, False
         self._tape_last_dir = None
         self._suppress_preview_record = False
-        self._pp_last = self._pp_click = self._last_offset = None
+        self._pushpull_last = self._pp_click = self._last_offset = None  # (_pp_last is pinpoint's)
         self._ctrl_tap = _CtrlTap(self)
         self.plotter.interactor.installEventFilter(self._ctrl_tap)
         iren = self.plotter.iren.interactor
@@ -1052,7 +1052,7 @@ class SketchUpExtras:
         else:
             return
         if t:
-            self._pp_last = float(t)
+            self._pushpull_last = float(t)
 
     def _pushpull_end(self, d):
         """The end of a Push/Pull press. One that moved is remembered; one that did not is a click, and the second
@@ -1068,7 +1068,7 @@ class SketchUpExtras:
             self._note_pushpull(d)
             return None
         first, self._pp_click = getattr(self, "_pp_click", None), self._click_stamp(x, y)
-        t = getattr(self, "_pp_last", None)
+        t = getattr(self, "_pushpull_last", None)
         if not t or not self._clicked_again(first, x, y):
             return None
         self._pp_click = None
@@ -1078,7 +1078,8 @@ class SketchUpExtras:
             elif d["kind"] == "wall":
                 prj.push_pull_wall(bid, d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
             else:
-                prj.push_pull_face(bid, d["pos"], d["normal"], t, checkpoint=False, base=d["base"], soft=d.get("soft"))
+                prj.push_pull_face(bid, d["pos"], d["normal"], t, checkpoint=False, base=d["base"], soft=d.get("soft"),
+                                   roof_alone=bool(d.get("roof_alone") or d.get("roofpush")))
         except ValueError as e:
             return str(e)
         d["t"] = t
@@ -1089,6 +1090,14 @@ class SketchUpExtras:
         """What a building's walls / roof / floor are painted with, to find the same material elsewhere."""
         prj = self.project
         tex = prj.building_textures.get(bid, {}).get(kind) or prj.textures.get(kind)
+        if tex is None:
+            return ("plain", kind)
+        return ("named", tex.name) if tex.name else ("picture", id(tex.image))
+
+    def _face_mat_key(self, bid, face_key, kind):
+        """What a single face of building *bid* is painted with (per-face override -> building -> global -> plain)."""
+        prj = self.project
+        tex = prj.face_texture_at(bid, face_key=face_key)
         if tex is None:
             return ("plain", kind)
         return ("named", tex.name) if tex.name else ("picture", id(tex.image))
@@ -1107,7 +1116,7 @@ class SketchUpExtras:
         return seen
 
     def _paint_with_keys(self, hit) -> bool:
-        """Paint Bucket with SketchUp's keys: Shift paints every surface in the model that has the clicked surface's
+        """Paint Bucket with SketchUp's keys: Shift paints every face in the model that has the clicked face's
         material, Ctrl those of the buildings connected to it (touching), Ctrl+Shift those of this building."""
         iren = self.plotter.iren.interactor
         ctrl, shift = bool(iren.GetControlKey()), bool(iren.GetShiftKey())
@@ -1119,24 +1128,83 @@ class SketchUpExtras:
         from ..project import SurfaceTexture
 
         prj = self.project
-        bid = hit["bid"]
-        kind = prj.surface_kind_at(bid, hit["pos"], hit["normal"])  # a spire is roof
-        key = self._surface_key(bid, kind)
+        bid = int(hit["bid"])
+        roof_part = bool(hit.get("roof", False))
+        fk0 = hit.get("face_key") or prj.face_key_at(bid, hit["pos"], hit["normal"], roof_part=roof_part)
+        if fk0:
+            kind0 = prj._face_key_kind(bid, fk0)
+            key = self._face_mat_key(bid, fk0, kind0)
+        else:
+            kind0 = prj.surface_kind_at(bid, hit["pos"], hit["normal"])  # a spire is roof
+            key = self._surface_key(bid, kind0)
         if shift and not ctrl:
             scope, where = [b.id for b in prj.buildings], "in the whole model"
         elif ctrl and not shift:
             scope, where = sorted(self._connected_buildings(bid)), "on the connected buildings"
         else:
             scope, where = [bid], f"on building #{bid}"
-        targets = [(i, k) for i in scope for k in ("walls", "roof", "floor") if self._surface_key(i, k) == key]
+        if getattr(self, "edit_path", None):
+            in_ctx, _ = prj.group_items(self.edit_context)
+            scope = [i for i in scope if i in in_ctx]
+
+        # Collect matching faces per building; collapse to whole-surface override when all faces of a kind match.
+        plan = []  # ("surface", bid, kind, all_fks) | ("faces", bid, kind, matched_fks)
+        face_count = 0
+        for i in scope:
+            fkeys = prj.building_face_keys(i)
+            by_kind = {"walls": [], "roof": [], "floor": []}
+            for fk, kk in fkeys:
+                by_kind.setdefault(kk, []).append(fk)
+            for k in ("walls", "roof", "floor"):
+                all_k = by_kind.get(k, [])
+                if all_k:
+                    matched_list = [fk for fk in all_k if self._face_mat_key(i, fk, k) == key]
+                    if matched_list and hasattr(prj, "merged_face_keys"):
+                        all_k_set = set(all_k)
+                        expanded = list(matched_list)
+                        seen = set(expanded)
+                        for fk in matched_list:
+                            for mk in prj.merged_face_keys(i, fk):
+                                if mk in all_k_set and mk not in seen:
+                                    seen.add(mk)
+                                    expanded.append(mk)
+                        matched_list = expanded
+                    if len(matched_list) == len(all_k):
+                        plan.append(("surface", i, k, all_k))
+                        face_count += len(all_k)
+                    elif matched_list:
+                        plan.append(("faces", i, k, matched_list))
+                        face_count += len(matched_list)
+                elif self._surface_key(i, k) == key:
+                    plan.append(("surface", i, k, []))
+                    face_count += 1
+
         name, img = mat
         tex = SurfaceTexture(img, float(self.t_w.value()), float(self.t_h.value()), name)
         prj.checkpoint()
-        for i, k in targets:
-            prj.building_textures.setdefault(int(i), {})[k] = tex
+        touched_b = set()
+        for mode, i, k, fks in plan:
+            ii = int(i)
+            touched_b.add(ii)
+            if mode == "surface":
+                prj.building_textures.setdefault(ii, {})[k] = tex
+                fov = prj.building_face_textures.get(ii)
+                if fov:
+                    for fk in fks:
+                        fov.pop(fk, None)
+                    for fk in [fk for fk in list(fov) if prj._face_key_kind(ii, fk) == k]:
+                        fov.pop(fk, None)
+                    if not fov:
+                        prj.building_face_textures.pop(ii, None)
+            else:
+                fov = prj.building_face_textures.setdefault(ii, {})
+                for fk in fks:
+                    fov[fk] = tex
+        if getattr(self, "edit_path", None) and hasattr(self, "_components_after_change"):
+            self._components_after_change()
         self.render_model()
-        n = len({i for i, _ in targets})
-        self.statusBar().showMessage(f"{name} on {len(targets)} surface(s) of {n} building(s) that had the same "
+        n = len(touched_b)
+        self.statusBar().showMessage(f"{name} on {face_count} face(s) of {n} building(s) that had the same "
                                      f"material {where} (Ctrl+Z to undo)")
         return True
 
@@ -1148,9 +1216,9 @@ class SketchUpExtras:
 
     def toggle_guide_mode(self) -> bool:
         self._guide_mode = not self._guide_mode
-        self._hint("Guides: click a building's edge, then where the guide goes (or type its distance); click a "
-                   "corner for a guide point · tap Ctrl to just measure" if self._guide_mode
-                   else "Measure: the tape just measures · tap Ctrl (or hold it on the first click) for guides")
+        self._hint("Wall & Ground Ruler Guides ON: click any wall/ground edge or guide and drag along the wall (or type distance); "
+                   "click a corner for a guide point · tap Ctrl to just measure" if self._guide_mode
+                   else "Measure: click two points · tap Ctrl for Wall & Ground Ruler Guides (click any wall edge and drag along the wall)")
         return self._guide_mode
 
     def _tape_locked_point(self, q, x, y):
@@ -1259,10 +1327,136 @@ class SketchUpExtras:
             return edge[1], edge[2], edge[3]
         return None
 
+    def _wall_normal_for_line(self, anchor3, u3, solids=None):
+        """Find a unit normal of a visible building face containing *anchor3* and parallel to *u3*, else None."""
+        from ..project import _solid_of
+
+        anchor3 = np.asarray(anchor3, float)[:3]
+        u3 = np.asarray(u3, float)[:3]
+        if solids is None:
+            hb, _hm = self._hidden_now()
+            solids = []
+            for b in self.project.buildings:
+                if b.id in hb:
+                    continue
+                solids.append(_solid_of(b))
+                if getattr(b, "roof", None) is not None and getattr(b.roof, "solid", None) is not None:
+                    solids.append(b.roof.solid)
+        best = None
+        for s in solids:
+            for f in range(len(s.faces)):
+                fn = np.asarray(s.normal(f), float)[:3]
+                if abs(float(np.dot(fn, u3))) > 0.2:
+                    continue
+                o = np.asarray(s.vertices[s.faces[f][0][0]], float)[:3]
+                if abs(float(np.dot(anchor3 - o, fn))) > 0.12:
+                    continue
+                # Prefer vertical wall faces over flat top/bottom faces
+                score = abs(float(fn[2]))
+                if best is None or score < best[0]:
+                    best = (score, fn.copy())
+        return None if best is None else best[1]
+
+    def _edge_near_3d(self, p3, tol, hit_normal=None):
+        """Find the nearest 3D building edge or existing guide line within *tol* of *p3*.
+
+        Returns ``("line3d" | "line", a3, u3, anchor3, wall_normal)`` or ``None``.
+        Points within ``0.45 * tol`` of a bounded edge's endpoints are skipped so true building corners still
+        create Guide Points. Existing infinite guide lines are never endpoint-excluded.
+        """
+        from ..project import _solid_of
+
+        p3 = np.asarray(p3, float)[:3]
+        tol = float(tol)
+        hit_n = None
+        if hit_normal is not None:
+            hn = np.asarray(hit_normal, float).ravel()[:3]
+            hnn = float(np.linalg.norm(hn))
+            if hnn > 1e-9:
+                hit_n = hn / hnn
+
+        hb, _hm = self._hidden_now()
+        solids = []
+        for b in self.project.buildings:
+            if b.id in hb:
+                continue
+            solids.append(_solid_of(b))
+            if getattr(b, "roof", None) is not None and getattr(b.roof, "solid", None) is not None:
+                solids.append(b.roof.solid)
+
+        end_margin = 0.45 * tol
+        best = None  # (dist, kind, a3, u3, anchor3, wall_normal)
+
+        for s in solids:
+            ef = s._edge_faces()
+            for (i, j), fs in ef.items():
+                a3 = np.asarray(s.vertices[i], float)[:3]
+                b3 = np.asarray(s.vertices[j], float)[:3]
+                ab = b3 - a3
+                L = float(np.linalg.norm(ab))
+                if L < 1e-6:
+                    continue
+                u3 = ab / L
+                t = float(np.clip(np.dot(p3 - a3, ab) / (L * L), 0.0, 1.0))
+                anchor3 = a3 + t * ab
+                dist = float(np.linalg.norm(p3 - anchor3))
+                if dist > tol:
+                    continue
+                da = float(np.linalg.norm(p3 - a3))
+                db = float(np.linalg.norm(p3 - b3))
+                if da <= end_margin or db <= end_margin or (t * L) <= end_margin or ((1.0 - t) * L) <= end_margin:
+                    continue
+                wall_n = None
+                if hit_n is not None and abs(float(np.dot(hit_n, u3))) < 0.25:
+                    wall_n = hit_n.copy()
+                else:
+                    cands = []
+                    for f in fs:
+                        fn = np.asarray(s.normal(f), float)[:3]
+                        if abs(float(np.dot(fn, u3))) < 0.25:
+                            align = abs(float(np.dot(fn, hit_n))) if hit_n is not None else 0.0
+                            cands.append((abs(float(fn[2])), -align, fn))
+                    if cands:
+                        cands.sort(key=lambda r: (r[0], r[1]))
+                        wall_n = cands[0][2].copy()
+                kind = "line" if abs(float(u3[2])) <= 0.15 else "line3d"
+                if best is None or dist < best[0]:
+                    best = (dist, kind, a3.copy(), u3.copy(), anchor3.copy(), wall_n)
+
+        for gl in getattr(self.project, "guides", ()):
+            is_3d = gl.get("p3") is not None and gl.get("u3") is not None
+            if is_3d:
+                gp = np.asarray(gl["p3"], float)[:3]
+                gu = np.asarray(gl["u3"], float)[:3]
+            else:
+                gp = np.array([float(gl["p"][0]), float(gl["p"][1]), float(gl.get("z", 0.0))], float)
+                gu = np.array([float(gl["u"][0]), float(gl["u"][1]), 0.0], float)
+            gun = float(np.linalg.norm(gu))
+            if gun < 1e-9:
+                continue
+            gu = gu / gun
+            s_param = float(np.dot(p3 - gp, gu))
+            anchor3 = gp + s_param * gu
+            dist = float(np.linalg.norm(p3 - anchor3))
+            if dist > tol:
+                continue
+            wall_n = None
+            if hit_n is not None and abs(float(np.dot(hit_n, gu))) < 0.25:
+                wall_n = hit_n.copy()
+            else:
+                wall_n = self._wall_normal_for_line(anchor3, gu, solids=solids)
+            kind = "line3d" if (is_3d or abs(float(gu[2])) > 0.15) else "line"
+            if best is None or dist < best[0]:
+                best = (dist, kind, gp.copy(), gu.copy(), anchor3.copy(), wall_n)
+
+        if best is None:
+            return None
+        return best[1], best[2], best[3], best[4], best[5]
+
     def _guide_click(self, x, y) -> bool:
-        """Measure with guides (SketchUp's Tape Measure): from a building's edge, a guide line parallel to it where
-        the next click (or a typed distance) puts it; from a corner, a guide point. Tap Ctrl in Measure to turn
-        guides on or off, or hold Ctrl on the first click. Drawing tools snap to guides and where they cross."""
+        """Measure with guides (SketchUp's Tape Measure): from any horizontal/vertical/sloped wall edge or existing
+        guide line, pull a parallel ruler guide where the next click (or a typed distance) puts it; from a corner,
+        a guide point. Tap Ctrl in Measure to turn guides on or off, or hold Ctrl on the first click."""
         g = self._guide
         if g is not None and self._tape_start is None:  # Esc or another tool dropped it
             self._guide = g = None
@@ -1274,12 +1468,65 @@ class SketchUpExtras:
         if p is None:
             return False
         p = np.asarray(p, float)
-        near = self._edge_near(p[:2], self._pick_tolerance((x, y)), z=p[2])
+        hit_n = None
+        if not (hasattr(self, "_in_plan") and self._in_plan(x, y)):
+            mh = self._model_hit(x, y) if hasattr(self, "_model_hit") else None
+            if mh is not None and mh.get("normal") is not None:
+                hit_n = np.asarray(mh["normal"], float)[:3]
+            elif hasattr(self, "_face_under"):
+                fu = self._face_under(x, y)
+                if fu is not None and fu.get("normal") is not None:
+                    hit_n = np.asarray(fu["normal"], float)[:3]
+        tol = self._pick_tolerance((x, y))
+        tol_3d = tol
+        if hit_n is not None and abs(float(hit_n[2])) < 0.5 and tol_3d > 1.0:
+            if hasattr(self, "_pg_world_radius"):
+                tol_3d = float(min(max(self._pg_world_radius(p, px=12.0), 0.15), 0.65))
+            else:
+                tol_3d = 0.5
+        hit_3d = self._edge_near_3d(p, tol_3d, hit_normal=hit_n)
+        if hit_3d is not None and hit_3d[0] == "line3d":
+            _kind, a3, u3, anchor3, wall_n = hit_3d
+            self._guide = {
+                "kind": "line3d",
+                "a3": a3,
+                "u3": u3,
+                "anchor3": anchor3,
+                "face_n": wall_n,
+            }
+            self._hint("Drag along the wall and click where the guide goes, or type its distance · Esc cancels")
+            self._tape_start = anchor3.copy()
+            return True
+
+        near = self._edge_near(p[:2], tol, z=p[2])
+        # True 3D corner near the click wins over a horizontal edge so corner clicks still make Guide Points
+        is_3d_corner = (
+            near is not None
+            and near[1] is None
+            and abs(float(p[2]) - float(near[2])) <= tol_3d
+        )
+        if hit_3d is not None and not is_3d_corner:
+            _kind, _a3, u3, anchor3, wall_n = hit_3d
+            u2 = u3[:2].copy()
+            u2n = float(np.linalg.norm(u2))
+            u2 = (u2 / u2n) if u2n > 1e-9 else np.array([1.0, 0.0])
+            self._guide = {
+                "kind": "line",
+                "a": anchor3[:2].copy(),
+                "u": u2,
+                "z": float(anchor3[2]),
+                "face_n": wall_n,
+            }
+            self._hint("Move away from the edge (or up/down along the wall) and click, or type its distance · Esc cancels")
+            self._tape_start = anchor3.copy()
+            return True
+
         if near is not None and near[1] is not None:
             a, c, z = near
             u = (c - a) / np.linalg.norm(c - a)
-            self._guide = {"kind": "line", "a": a, "u": u, "z": z}
-            self._hint("Move away from the edge and click where the guide goes, or type its distance · Esc cancels")
+            face_n = hit_n if (hit_n is not None and abs(float(hit_n[2])) < 0.3) else None
+            self._guide = {"kind": "line", "a": a, "u": u, "z": z, "face_n": face_n}
+            self._hint("Move away from the edge (or up/down along the wall) and click, or type its distance · Esc cancels")
         else:
             if near is not None:  # a corner: the guide point is measured from it
                 p = np.array([near[0][0], near[0][1], p[2]])
@@ -1336,7 +1583,9 @@ class SketchUpExtras:
             q = np.asarray(q, float)
             off = abs(float((q[:2] - g["a"]) @ n))
             rise = float(q[2]) - g["z"]
-            if abs(rise) > 0.05 and off < max(0.05, 0.1 * abs(rise)):
+            on_wall = g.get("face_n") is not None and abs(float(np.asarray(g["face_n"], float)[2])) < 0.3
+            min_rise = 1e-3 if on_wall else 0.05
+            if abs(rise) > min_rise and off < max(0.05, 0.1 * abs(rise)):
                 # Guard against dragging UP above an elevated edge and hitting the ground behind the building
                 if rise < -0.05 and abs(float(q[2]) - ground_z) < 0.05:
                     t_z = self._ray_rise(a3, x, y)
@@ -1347,6 +1596,9 @@ class SketchUpExtras:
         # 1) ray points into open sky above the horizon (q is None),
         # 2) continuing an upward drag past the top of a wall into open air, or
         # 3) dragging upward above an elevated edge (e.g. a roof edge) when the ray misses the roof and hits lower ground.
+        look = np.asarray(self._renderer_at(x, y).GetActiveCamera().GetDirectionOfProjection(), float)
+        if look[2] < -0.9:  # from above (Top): the mouse shows out, never up
+            return None
         open_air = (
             q is None
             or (g.get("last_up") and float(g.get("last_val", 0.0)) > 0.05)
@@ -1360,7 +1612,93 @@ class SketchUpExtras:
 
     def _guide_target(self, g, x, y):
         """Line guides: the signed distance from the edge to the cursor (snapped), across the ground or straight up
-        (g["up"] says which); point guides: the cursor point."""
+        (g["up"] says which); 3D wall guides ("line3d"): signed offset perpendicular to u3 along the wall plane;
+        point guides: the cursor point."""
+        if g["kind"] == "line3d":
+            anchor3 = np.asarray(g["anchor3"], float)
+            u3 = np.asarray(g["u3"], float)
+            face_n = g.get("face_n")
+            if face_n is not None:
+                face_n = np.asarray(face_n, float)
+
+            q = None
+            if not (hasattr(self, "_in_plan") and self._in_plan(x, y)):
+                mh = self._model_hit(x, y) if hasattr(self, "_model_hit") else None
+                if mh is not None and mh.get("pos") is not None and mh.get("normal") is not None:
+                    hn = np.asarray(mh["normal"], float)[:3]
+                    hnn = float(np.linalg.norm(hn))
+                    if hnn > 1e-9:
+                        hn = hn / hnn
+                        hp = np.asarray(mh["pos"], float)[:3]
+                        if abs(float(np.dot(hn, u3))) < 0.25 and abs(float(np.dot(hp - anchor3, hn))) <= 0.15:
+                            face_n = hn
+                            g["face_n"] = face_n.copy()
+                            q = hp - face_n * float(np.dot(hp - anchor3, face_n))
+
+            if q is None:
+                tp = self._tape_point(x, y)
+                if tp is not None:
+                    tp = np.asarray(tp, float)[:3]
+                    if face_n is not None and abs(float(np.dot(tp - anchor3, face_n))) <= 0.15:
+                        q = tp - face_n * float(np.dot(tp - anchor3, face_n))
+                if q is None and face_n is not None and hasattr(self, "_display_ray"):
+                    try:
+                        o, ray = self._display_ray(x, y)
+                        den = float(np.dot(ray, face_n))
+                        if abs(den) > 1e-4:
+                            t_hit = float(np.dot(anchor3 - o, face_n)) / den
+                            if math.isfinite(t_hit) and t_hit > 0.0:
+                                q = o + ray * t_hit
+                    except Exception:
+                        pass
+                if q is None and tp is not None:
+                    q = tp - face_n * float(np.dot(tp - anchor3, face_n)) if face_n is not None else tp
+                if q is None:
+                    gp = self._ground_point(x, y)
+                    if gp is not None:
+                        gp = np.asarray(gp, float)[:3]
+                        q = gp - face_n * float(np.dot(gp - anchor3, face_n)) if face_n is not None else gp
+
+            if q is None:
+                return None
+
+            diff = q - anchor3
+            lock = self._axis_lock_now(self._tape_start)
+            if lock is not None:
+                ax = np.array(AXIS_UNITS[lock], float)
+                pdir = ax - u3 * float(np.dot(ax, u3))
+                pm = float(np.linalg.norm(pdir))
+                if pm > 0.1:
+                    pdir = pdir / pm
+                    d = float(np.dot(diff, pdir))
+                    g["perp3"] = pdir
+                    g["_raw_val"] = float(d)
+                    step = self._snap_step()
+                    return round(d / step) * step if step else d
+
+            perp_vec = diff - u3 * float(np.dot(diff, u3))
+            if face_n is not None and abs(float(np.dot(face_n, u3))) < 0.25:
+                perp_vec = perp_vec - face_n * float(np.dot(perp_vec, face_n))
+            mag = float(np.linalg.norm(perp_vec))
+            if mag > 1e-6:
+                pdir = perp_vec / mag
+                prev_p = g.get("perp3")
+                if prev_p is not None and abs(float(np.dot(pdir, prev_p))) > 0.95:
+                    d = float(np.dot(perp_vec, prev_p))
+                else:
+                    g["perp3"] = pdir
+                    d = mag
+            else:
+                if g.get("perp3") is None and face_n is not None:
+                    tvec = np.cross(face_n, u3)
+                    tm = float(np.linalg.norm(tvec))
+                    if tm > 1e-9:
+                        g["perp3"] = tvec / tm
+                d = 0.0
+            g["_raw_val"] = float(d)
+            step = self._snap_step()
+            return round(d / step) * step if step else d
+
         if g["kind"] == "line":
             d = self._guide_rise(g, x, y)
             g["up"] = d is not None
@@ -1381,9 +1719,9 @@ class SketchUpExtras:
                 q = a3 + np.array([0.0, 0.0, t_z])
         return q
 
-    def _guide_line_points(self, p, u, z, reach):
+    def _guide_line_points(self, p, u, z, reach, z_lift: float = 0.03):
         p, u = np.asarray(p, float), np.asarray(u, float)
-        return np.array([[*(p - u * reach), z + 0.03], [*(p + u * reach), z + 0.03]])
+        return np.array([[*(p - u * reach), z + z_lift], [*(p + u * reach), z + z_lift]])
 
     def _guide_reach(self) -> float:
         b = np.asarray(self._content_bounds(), float)
@@ -1395,6 +1733,23 @@ class SketchUpExtras:
         if v is None:
             return
         record = not getattr(self, "_suppress_preview_record", False)
+        if g["kind"] == "line3d":
+            raw = float(g.get("_raw_val", v))
+            if record and abs(raw) > 1e-3:
+                g["last_val"] = raw
+            perp3 = g.get("perp3")
+            if perp3 is None:
+                return
+            anchor3 = np.asarray(g["anchor3"], float)
+            u3 = np.asarray(g["u3"], float)
+            p_off = anchor3 + np.asarray(perp3, float) * float(v)
+            face_n = g.get("face_n")
+            lift = (np.asarray(face_n, float) * 0.008) if face_n is not None else np.array([0.0, 0.0, 0.008])
+            reach = self._guide_reach()
+            guide_seg = np.vstack([p_off - u3 * reach + lift, p_off + u3 * reach + lift])
+            ruler_seg = np.vstack([anchor3 + lift, p_off + lift])
+            self._show_preview([guide_seg, ruler_seg], [p_off + lift], [f"Guide {abs(float(v)):.2f} m"])
+            return
         if g["kind"] == "line":
             raw = float(g.get("_raw_val", v))
             if record and abs(raw) > 1e-3:
@@ -1404,10 +1759,21 @@ class SketchUpExtras:
             n = np.zeros(2) if g.get("up") else np.array([-g["u"][1], g["u"][0]])
             p = anchor + n * v
             z, z1 = g["z"], g["z"] + (v if g.get("up") else 0.0)
-            lines = [self._guide_line_points(p, g["u"], z1, self._guide_reach()),
-                     np.array([[*anchor, z + 0.03], [*p, z1 + 0.03]])]
+            face_n = g.get("face_n")
+            if g.get("up") and face_n is not None:
+                lift = np.asarray(face_n, float)[:3] * 0.008
+                reach = self._guide_reach()
+                u3 = np.array([g["u"][0], g["u"][1], 0.0], float)
+                p3 = np.array([p[0], p[1], z1], float) + lift
+                a3 = np.array([anchor[0], anchor[1], z], float) + lift
+                lines = [np.vstack([p3 - u3 * reach, p3 + u3 * reach]), np.vstack([a3, p3])]
+                lbl_pos = p3
+            else:
+                lines = [self._guide_line_points(p, g["u"], z1, self._guide_reach()),
+                         np.array([[*anchor, z + 0.03], [*p, z1 + 0.03]])]
+                lbl_pos = [*p, z1 + 0.03]
             lbl = f"Guide {abs(v):.2f} m" + ((" up" if v >= 0 else " down") if g.get("up") else "")
-            self._show_preview(lines, [[*p, z1 + 0.03]], [lbl])
+            self._show_preview(lines, [lbl_pos], [lbl])
         else:
             a, q = np.asarray(g["start"], float), np.asarray(v, float)
             d = q - a
@@ -1421,7 +1787,16 @@ class SketchUpExtras:
         g = self._guide
         if g is None or value is None:
             return False
-        if g["kind"] == "line":
+        if g["kind"] == "line3d":
+            perp3 = g.get("perp3")
+            if perp3 is None:
+                return False
+            d = float(value)
+            p_off = np.asarray(g["anchor3"], float) + np.asarray(perp3, float) * d
+            u3 = np.asarray(g["u3"], float)
+            self.project.add_guide_3d(p_off, u3)
+            msg = f"Wall guide {abs(d):.2f} m from the edge"
+        elif g["kind"] == "line":
             d = float(value)
             if g.get("up"):  # straight above (or below) the edge
                 self.project.add_guide(g["a"], g["u"], float(g["z"]) + d)
@@ -1458,6 +1833,30 @@ class SketchUpExtras:
         except CadInputError:
             return False
         lock = self._axis_lock_now(self._tape_start)
+        if g["kind"] == "line3d":
+            if "last_val" in g and abs(float(g["last_val"])) > 1e-3 and g.get("perp3") is not None:
+                cur = float(g["last_val"])
+            else:
+                x, y = self.plotter.iren.interactor.GetEventPosition()
+                cur = self._guide_target(g, x, y)
+            if g.get("perp3") is None:
+                u3 = np.asarray(g["u3"], float)
+                if lock is not None:
+                    ax = np.array(AXIS_UNITS[lock], float)
+                    pdir = ax - u3 * float(np.dot(ax, u3))
+                    pm = float(np.linalg.norm(pdir))
+                    if pm > 0.1:
+                        g["perp3"] = pdir / pm
+                elif g.get("face_n") is not None:
+                    tvec = np.cross(np.asarray(g["face_n"], float), u3)
+                    tm = float(np.linalg.norm(tvec))
+                    if tm > 1e-9:
+                        g["perp3"] = tvec / tm
+            if g.get("perp3") is None:
+                self.cmd_bar.log("Drag along the wall in the direction the guide should go, then type the distance.")
+                return True
+            side = -1.0 if cur is not None and cur < -1e-6 else 1.0
+            return self._guide_finish(side * value)
         if g["kind"] == "line":
             if "last_val" in g and abs(float(g["last_val"])) > 1e-3 and (lock != "z" or g.get("last_up")):
                 g["up"] = bool(g.get("last_up"))
@@ -1494,14 +1893,27 @@ class SketchUpExtras:
         return self._guide_finish(a + d / float(np.linalg.norm(d)) * value)
 
     def _guide_snap_geometry(self):
-        """Guide lines (as long segments: their crossings with each other and with walls snap) and guide points."""
-        segs = [(tuple(gl["p"] - gl["u"] * GUIDE_REACH), tuple(gl["p"] + gl["u"] * GUIDE_REACH)) for gl in self.guides]
-        return segs, [(float(q[0]), float(q[1])) for q in self.guide_points]
+        """Guide lines (as long segments: their crossings with each other and with walls snap) and guide points.
+        Vertical 3D wall guides project to a ground point rather than a phantom horizontal line."""
+        segs = []
+        pts = [(float(q[0]), float(q[1])) for q in self.guide_points]
+        for gl in self.guides:
+            u3 = gl.get("u3")
+            if u3 is not None and abs(float(np.asarray(u3, float)[2])) > 0.85:
+                p3 = gl.get("p3")
+                p2 = p3[:2] if p3 is not None else gl["p"]
+                pts.append((float(p2[0]), float(p2[1])))
+                continue
+            segs.append((tuple(gl["p"] - gl["u"] * GUIDE_REACH), tuple(gl["p"] + gl["u"] * GUIDE_REACH)))
+        return segs, pts
 
     def _on_guide(self, xy, tol):
-        """A point within *tol* of a guide line goes onto it (SketchUp's On Guide)."""
+        """A point within *tol* of a horizontal guide line goes onto it (SketchUp's On Guide)."""
         best = None
         for gl in self.guides:
+            u3 = gl.get("u3")
+            if u3 is not None and abs(float(np.asarray(u3, float)[2])) > 0.85:
+                continue
             d = np.asarray(xy, float) - gl["p"]
             off = float(d @ np.array([-gl["u"][1], gl["u"][0]]))
             if abs(off) <= tol and (best is None or abs(off) < abs(best[0])):
@@ -1518,6 +1930,7 @@ class SketchUpExtras:
         self._snap_cache = None  # drawing snaps to the guides as they are now (after an undo too)
         self.plotter.remove_actor("guides", render=False)
         reach = self._guide_reach() if self.guides else 0.0
+        ground_z = float(self.project.ground_z()) if hasattr(getattr(self, "project", None), "ground_z") else 0.0
         dashes = []
         for gl in self.guides:
             if gl.get("p3") is not None and gl.get("u3") is not None:
@@ -1525,7 +1938,8 @@ class SketchUpExtras:
 
                 a, b = guide_endpoints_3d(gl, reach=reach)
             else:
-                a, b = self._guide_line_points(gl["p"], gl["u"], gl["z"], reach)
+                z_lift = 0.0 if abs(float(gl.get("z", 0.0)) - ground_z) > 0.05 else 0.03
+                a, b = self._guide_line_points(gl["p"], gl["u"], gl["z"], reach, z_lift=z_lift)
             n = 160
             for k in range(n):
                 t0, t1 = k / n, (k + 0.55) / n
@@ -1535,8 +1949,10 @@ class SketchUpExtras:
             for v in ((r, 0, 0), (0, r, 0), (0, 0, r)):
                 dashes.append(np.vstack([q - v, q + v]))
         if dashes:
-            self.plotter.add_mesh(lines_mesh(dashes), color=GUIDE_COLOUR, line_width=1.5, name="guides",
-                                  pickable=False, reset_camera=False, lighting=False)
+            actor = self.plotter.add_mesh(lines_mesh(dashes), color=GUIDE_COLOUR, line_width=1.5, name="guides",
+                                          pickable=False, reset_camera=False, lighting=False)
+            if hasattr(self, "_pull_line_in_front"):
+                self._pull_line_in_front(actor)
         if render:
             self.plotter.render()
 

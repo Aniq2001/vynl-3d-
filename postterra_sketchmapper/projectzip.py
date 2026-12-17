@@ -143,6 +143,9 @@ class ZipWriter:
                             "stickers": [self.sticker(st) for st in c.get("stickers", [])],
                             "textures": {str(bid): {k: self.texture(t) for k, t in ov.items()}
                                          for bid, ov in c.get("textures", {}).items()},
+                            **({"face_textures": {str(bid): {fk: self.texture(t) for fk, t in ov.items()}
+                                                  for bid, ov in c.get("face_textures", {}).items() if ov}}
+                               if c.get("face_textures") else {}),
                             "groups": [dict(r, matrix=np.asarray(r["matrix"], float).tolist())
                                        for r in c.get("groups", [])]}}
 
@@ -211,6 +214,8 @@ class ZipReader:
                    "stickers": [self.sticker(st) for st in c.get("stickers", [])],
                    "textures": {int(bid): {k: self.texture(t) for k, t in ov.items()}
                                 for bid, ov in c.get("textures", {}).items()},
+                   "face_textures": {int(bid): {str(fk): self.texture(t) for fk, t in ov.items()}
+                                     for bid, ov in c.get("face_textures", {}).items()},
                    "groups": [dict(r, matrix=np.asarray(r["matrix"], float)) for r in c.get("groups", [])]}
         return ComponentDef(
             name=str(d["name"]), description=str(d.get("description", "")), glue=str(d.get("glue", "none")),

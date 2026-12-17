@@ -117,12 +117,20 @@ def _as_block(b):
 def join_blocks(prj, bid: int, other: int) -> int:
     """Two buildings that touch made one (one undo step); the first keeps its number, name and look. Its id."""
     from . import solid_ops
+    from .project import _with_solid
 
     plan = solid_ops.prepare(prj, "union", ("b", int(bid)), ("b", int(other)))  # (raises before anything changes)
     solid_ops.solid_from_mesh(*plan["result"][:2])
     with solid_ops._OneStep(prj):
         got = solid_ops.apply(prj, plan)
         for i in got["buildings"]:
+            b = prj.building(i)
+            if b is not None and b.solid is not None:  # no corner left in the middle of a straight edge
+                s = b.solid._strip_collinear()
+                if len(s.vertices) < len(b.solid.vertices) and s.is_closed():
+                    nb = _with_solid(b, s)
+                    prj.buildings = [nb if x.id == i else x for x in prj.buildings]
+                    prj._migrate_face_textures(b, nb)
             plain_again(prj, i)
     return int(got["buildings"][0]) if got["buildings"] else 0
 
@@ -225,7 +233,9 @@ def settled_block(prj, bid: int, base_z: float):
         nb = replace(nb, name="")
     if prj.active_storey() is None and abs(nb.base_z - base_z) < 1e-6:
         c = nb.polygon.representative_point()
-        if abs(prj.base_ground_z((c.x, c.y)) - base_z) < 0.02:
+        ground = float(prj.base_ground_z((c.x, c.y)))
+        if abs(ground - base_z) < 0.02:
+            nb = replace(nb, base_z=ground, roof_z=nb.roof_z + ground - nb.base_z)  # (drawn just over a ground photo)
             rest = [x for x in prj.buildings if x.id != b.id]
             every, prj.buildings = prj.buildings, rest
             try:

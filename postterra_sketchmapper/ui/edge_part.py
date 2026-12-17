@@ -112,7 +112,7 @@ class EdgePart:
 
     def _rl_model_colours(self, by, count):
         rows, sizes = [], []
-        for m, mesh in self._model_edges(lambda m: not self._dashed_model(m)):
+        for m, mesh in self._model_edges(self._style_edged):
             part = m.parts[0] if getattr(m, "parts", None) else None
             rows.append(self._rl_tag_rgb(getattr(m, "layer", "0")) if by == "tag" else
                         self._rl_darker(getattr(part, "color", None) or (128, 128, 128)))

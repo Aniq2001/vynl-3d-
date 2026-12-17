@@ -75,6 +75,8 @@ class BackEdges:
         if self._back_edges_drawn != self._back_edges_wanted():
             self._render_style_edges()
             self._render_back_edges()
+        elif getattr(self, "_style_edges_presented", False) != bool(self.is_presenting):
+            self._render_style_edges()  # the outlines of drawn flat faces
 
     def _back_edge_segments(self) -> tuple:
         P, Q = [], []

@@ -189,7 +189,7 @@ def test_eraser_drag_across_wall_window_edge_heals_surface_without_deleting_buil
     assert len(win.project.building(b.id).solid.faces) == 6
 
 
-def test_eraser_click_middle_of_plain_building_deletes_nothing_its_edge_does(win):
+def test_eraser_click_middle_of_plain_building_erases_nothing_its_edge_goes_alone(win):
     from postterra_sketchmapper.gui import _world_to_display
 
     win.project.add_building(box(0, 0, 10, 6), 4.0, base_z=0.0)
@@ -201,7 +201,7 @@ def test_eraser_click_middle_of_plain_building_deletes_nothing_its_edge_does(win
     assert not win._erase_at(x, y)
     assert len(win.project.buildings) == 1
     assert win._erase_at(*_world_to_display(win.plotter, (0.0, 0.0, 2.0), ren))
-    assert len(win.project.buildings) == 0
+    assert len(win.project.buildings) == 1 and list(win.project.buildings[0].solid.marks.values()) == ["hidden"]
 
 
 def test_eraser_does_not_erase_back_wall_split_edge_through_front_wall(win):

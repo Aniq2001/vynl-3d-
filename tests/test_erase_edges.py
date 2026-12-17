@@ -1,4 +1,5 @@
-"""The Eraser: only a click right on an edge, line or label erases; a click on a face never deletes a whole thing."""
+"""The Eraser: only a click right on an edge, line or label erases; a click on a face never deletes a whole thing, and a
+line of a building goes alone (test_erase_the_line_draw_flat.py)."""
 import numpy as np
 import pytest
 from shapely.geometry import box
@@ -54,7 +55,14 @@ def sweep(win, a, b):
     win._end_drag()
 
 
-def test_a_click_on_a_face_says_how_to_delete_and_an_edge_erases_the_building(win):
+def gone_lines(prj, bid):
+    from postterra_sketchmapper.project import _solid_of
+
+    b = prj.building(bid)
+    return [k for s in (_solid_of(b), b.roof and b.roof.solid) if s for k, v in (s.marks or {}).items() if v == "hidden"]
+
+
+def test_a_click_on_a_face_says_how_to_delete_and_an_edge_erases_that_edge(win):
     prj = win.project
     b = prj.add_building(box(0, 0, 10, 6), 4.0)
     win._after_model_change()
@@ -70,9 +78,9 @@ def test_a_click_on_a_face_says_how_to_delete_and_an_edge_erases_the_building(wi
     for p in ((0, 0, 2), (5, 0, 4), (5, 6, 4)):  # a corner line, the top edge of the wall, the far edge of the roof
         x, y = px(win, p)
         assert win.click_at(x + 2, y - 2), p
-        assert prj.building(b.id) is None and "Ctrl+Z" in win.statusBar().currentMessage()
+        assert len(gone_lines(prj, b.id)) == 1 and "Ctrl+Z" in win.statusBar().currentMessage()
         win.undo()
-        assert prj.building(b.id) is not None
+        assert not gone_lines(prj, b.id)
 
 
 def test_just_outside_the_outline_still_is_the_edge(win):
@@ -83,8 +91,8 @@ def test_just_outside_the_outline_still_is_the_edge(win):
     win.set_mode("eraser")
     x, y = px(win, (0, 0, 2))
     assert win._model_hit(x - 4, y) is None
-    assert not win.click_at(x - 25, y) and prj.building(b.id) is not None
-    assert win.click_at(x - 4, y) and prj.building(b.id) is None
+    assert not win.click_at(x - 25, y) and not gone_lines(prj, b.id)
+    assert win.click_at(x - 4, y) and len(gone_lines(prj, b.id)) == 1
 
 
 def test_models_groups_and_the_one_in_front(win):
@@ -123,7 +131,7 @@ def test_a_round_model_has_its_outline_as_its_edge(win):
     assert win.click_at(x, y) and not prj.models
 
 
-def test_a_roof_edge_takes_the_roof_and_leaves_the_walls(win):
+def test_a_roof_edge_takes_that_edge_and_leaves_the_roof(win):
     from postterra_sketchmapper.roofs import RoofSpec
 
     prj = win.project
@@ -135,7 +143,7 @@ def test_a_roof_edge_takes_the_roof_and_leaves_the_walls(win):
     aim(win, (5, -18, 12), (5, 3, 5))
     win.set_mode("eraser")
     assert win.click_at(*px(win, ridge.mean(axis=0)))
-    assert prj.building(b.id) is not None and prj.building(b.id).roof is None
+    assert prj.building(b.id).roof is not None and len(gone_lines(prj, b.id)) == 1
 
 
 def test_a_sweep_takes_what_its_edge_crosses_in_one_step(win):

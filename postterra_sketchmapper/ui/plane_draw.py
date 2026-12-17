@@ -240,10 +240,16 @@ class PlaneDraw(TwoPointArc):
         self._md_finish_line(closed)
         return bool(self.project._undo) and self.project._undo[-1] is not last
 
+    def _flat_z(self, xy) -> float:
+        """How high a flat face is drawn at plan point *xy*: on the ground, or just over a ground photo lying on it."""
+        z = float(self.project.ground_z(xy))
+        photo = self._ground_overlay_z(z, lift=0.001)
+        return photo if 0.0015 < photo - z < 0.02 else z  # (line_erase.settled_block puts it on the ground again)
+
     def _flat_face(self, poly) -> bool:
         """gui._create_building with New height 0: the outline as a flat face on the ground, to pull up later."""
         prj, c = self.project, poly.representative_point()
-        z = float(prj.ground_z((c.x, c.y)))
+        z = self._flat_z((c.x, c.y))
 
         def at(ring):
             xy = np.asarray(ring.coords, float)[:-1, :2]
@@ -263,7 +269,9 @@ class PlaneDraw(TwoPointArc):
         else:
             ok = self._pd_finish(at(poly.exterior), True)
         if ok:
-            self._hint(f"{poly.area:,.1f} m² drawn flat on the ground · Push/Pull (P) pulls it up into a block")
+            said = f"{poly.area:,.1f} m² drawn flat on the ground · Push/Pull (P) pulls it up into a block"
+            self._hint(said)
+            self.statusBar().showMessage(said + " · Ctrl+Z to undo")
         return ok
 
     def _poly_meets_face(self) -> bool:

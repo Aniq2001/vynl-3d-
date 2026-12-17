@@ -22,6 +22,7 @@ from shapely.geometry.polygon import orient
 from . import compact as compacting
 from . import animation as anim_engine
 from . import dimensions as dims
+from . import round_dims  # noqa: F401 - teaches dimensions.py the radius, diameter and angle kinds
 from . import dims_follow
 from . import export as exp
 from . import features

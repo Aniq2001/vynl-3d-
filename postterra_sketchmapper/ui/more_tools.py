@@ -9,12 +9,13 @@ from __future__ import annotations
 import logging
 
 from .. import cad
+from .measure_make import MeasureMakeTools
 from .more_files import MoreFiles
 
 log = logging.getLogger(__name__)
 
-PARTS: tuple = (MoreFiles,)  # the window parts with an entry point, in menu order
-ENTRY_POINTS: tuple = ("_install_more_files",)
+PARTS: tuple = (MoreFiles, MeasureMakeTools)  # the window parts with an entry point, in menu order
+ENTRY_POINTS: tuple = ("_install_more_files", "_install_more_measuring")
 
 
 class MoreTools(*PARTS):
@@ -28,6 +29,8 @@ class MoreTools(*PARTS):
                 log.exception("%s could not start", name)
                 continue
             for spec in specs:
+                if isinstance(spec, cad.CommandSpec):
+                    spec = (spec.name, " ".join(spec.aliases), spec.help, spec.title)
                 self._add_more_command(spec, runners[spec[0]])
         self._em_refresh_completer()
 

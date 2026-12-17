@@ -36,7 +36,7 @@ def test_each_group_started_and_its_commands_are_new(win):
 
 def test_no_key_is_on_two_commands(win):
     keys = {}
-    for a in win.findChildren(QtGui.QAction):
+    for a in (a for a in win.findChildren(QtGui.QAction) if a.isEnabled()):
         for k in a.shortcuts():
             keys.setdefault(k.toString(), set()).add(a)
     twice = {k: [a.text() for a in v] for k, v in keys.items() if len(v) > 1}

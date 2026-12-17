@@ -9,13 +9,15 @@ from . import motion
 from .widgets import Segmented
 
 DRAWING_MODES = {"rect", "poly", "circle", "ngon", "pushpull", "movebld", "rotatebld", "scalebld", "curve", "shape"}  # tools that use Snap / New height
-SECTION_ORDER = ("sticker", "building", "drawing", "sun")
+SECTION_ORDER = ("sticker", "roof", "building", "drawing", "sun")
 PAGES = ("scene", "stickers")
 
 
-def visible_sections(sticker_selected: bool, buildings_selected: int, mode: str, sun_open: bool) -> list[str]:
+def visible_sections(sticker_selected: bool, buildings_selected: int, mode: str, sun_open: bool,
+                     roof_selected: bool = False) -> list[str]:
     """Which sections to show under the Scene / Stickers view, top to bottom."""
-    on = {"sticker": bool(sticker_selected), "building": buildings_selected > 0,
+    on = {"sticker": bool(sticker_selected), "roof": bool(roof_selected),
+          "building": buildings_selected > 0 and not roof_selected,
           "drawing": mode in DRAWING_MODES, "sun": bool(sun_open)}
     return [k for k in SECTION_ORDER if on[k]]
 

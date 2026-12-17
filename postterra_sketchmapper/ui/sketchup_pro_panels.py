@@ -137,6 +137,11 @@ class SketchUpProPanels:
             self.hidden_models = set()
         return self.hidden_models
 
+    def _supro_hidden_r(self) -> set:
+        if not hasattr(self, "hidden_roof_ids"):
+            self.hidden_roof_ids = set()
+        return self.hidden_roof_ids
+
     # ================================================================== 1. Outliner Panel
     def _build_outliner_panel(self, lay: QtWidgets.QVBoxLayout):
         """Build SketchUp's hierarchical Outliner panel inside *lay*."""
@@ -207,6 +212,7 @@ class SketchUpProPanels:
             "group": "folder-open",
             "component": "components",
             "building": "roof",
+            "roof": "roof",
             "model": "cube",
         }
         return th.icon(icon_map.get(kind, "cube"), color, 15)
@@ -253,9 +259,12 @@ class SketchUpProPanels:
 
         hidden_b = self._supro_hidden_b()
         hidden_m = self._supro_hidden_m()
+        hidden_r = self._supro_hidden_r()
         locked_b, locked_m = prj.locked_items() if hasattr(prj, "locked_items") else (set(), set())
         sel_b = set(self._selected_building_ids()) if hasattr(self, "_selected_building_ids") else set()
         sel_m = set(getattr(self, "selected_models", set()))
+        sel_roof = self.selected_roof_building() if hasattr(self, "selected_roof_building") else None
+        sel_roof_id = sel_roof.id if sel_roof is not None else None
         edit_path = set(getattr(self, "edit_path", ()))
 
         buildings = list(getattr(prj, "buildings", ()))
@@ -286,6 +295,27 @@ class SketchUpProPanels:
             it.setIcon(0, self._supro_outliner_icon("building", muted=is_hid))
             it.setToolTip(0, f"Building #{b.id}: {name}\n"
                              f"Area {b.area:,.1f} m² · Height {b.height:.2f} m · Tag: {b.layer}")
+            if is_hid:
+                f = it.font(0)
+                f.setItalic(True)
+                it.setFont(0, f)
+                it.setForeground(0, muted_brush)
+            return it
+
+        def _make_roof_item(b) -> QtWidgets.QTreeWidgetItem:
+            from .. import roofs
+
+            r = b.roof
+            bname = b.name or f"Building #{b.id}"
+            rlabel = roofs.LABELS.get(r.spec.kind, r.spec.kind)
+            is_hid = b.id in hidden_r
+            is_lck = bool(r.spec.locked)
+            label = f"[Roof] {rlabel} roof ({bname}){_format_flags(is_hid, is_lck)}"
+            it = QtWidgets.QTreeWidgetItem([label])
+            it.setData(0, Qt.UserRole, ("roof", b.id))
+            it.setIcon(0, self._supro_outliner_icon("roof", muted=is_hid))
+            it.setToolTip(0, f"{rlabel} roof of {bname}\n"
+                             f"{'Locked to walls' if is_lck else 'Free of walls'}")
             if is_hid:
                 f = it.font(0)
                 f.setItalic(True)
@@ -352,7 +382,11 @@ class SketchUpProPanels:
                 if b is not None:
                     bi = _make_building_item(b)
                     it.addChild(bi)
-                    bi.setSelected(bid in sel_b)
+                    bi.setSelected(bid in sel_b and bid != sel_roof_id)
+                    if getattr(b, "roof", None) is not None:
+                        ri = _make_roof_item(b)
+                        it.addChild(ri)
+                        ri.setSelected(bid == sel_roof_id)
             for mid in g.models:
                 m = m_by_id.get(mid)
                 if m is not None:
@@ -360,7 +394,7 @@ class SketchUpProPanels:
                     it.addChild(mi)
                     mi.setSelected(mid in sel_m)
 
-            it.setSelected(bool(gb or gm) and gb <= sel_b and gm <= sel_m)
+            it.setSelected(bool(gb or gm) and gb <= sel_b and gm <= sel_m and sel_roof_id is None)
             return it
 
         self._supro_outliner_busy = True
@@ -384,7 +418,11 @@ class SketchUpProPanels:
                 if b.id not in grouped_b:
                     bi = _make_building_item(b)
                     tree.addTopLevelItem(bi)
-                    bi.setSelected(b.id in sel_b)
+                    bi.setSelected(b.id in sel_b and b.id != sel_roof_id)
+                    if getattr(b, "roof", None) is not None:
+                        ri = _make_roof_item(b)
+                        tree.addTopLevelItem(ri)
+                        ri.setSelected(b.id == sel_roof_id)
             for m in models:
                 if m.id not in grouped_m:
                     mi = _make_model_item(m)
@@ -472,6 +510,7 @@ class SketchUpProPanels:
 
         prj = self.project
         bids: set[int] = set()
+        rids: list[int] = []
         mids: set[int] = set()
         single_group = None
         for it in items:
@@ -487,11 +526,19 @@ class SketchUpProPanels:
                     single_group = key
             elif kind == "building":
                 bids.add(key)
+            elif kind == "roof":
+                rids.append(key)
             elif kind == "model":
                 mids.add(key)
 
         self._supro_outliner_busy = True
         try:
+            if len(rids) == 1 and not bids and not mids and single_group is None and hasattr(self, "select_roof"):
+                self.select_roof(rids[0])
+                return
+            if hasattr(self, "clear_roof_selection"):
+                self.clear_roof_selection()
+            bids |= set(rids)
             if single_group is not None and hasattr(self, "select_group"):
                 self.select_group(single_group)
             elif hasattr(self, "_set_selection"):
@@ -515,6 +562,9 @@ class SketchUpProPanels:
         elif kind == "building":
             if hasattr(self, "zoom_to_building"):
                 self.zoom_to_building(key)
+        elif kind == "roof":
+            if hasattr(self, "zoom_to_roof"):
+                self.zoom_to_roof(key)
         elif kind == "model":
             if hasattr(self, "zoom_to_items"):
                 self.zoom_to_items(mids=[key])
@@ -533,6 +583,7 @@ class SketchUpProPanels:
         prj = self.project
         hidden_b = self._supro_hidden_b()
         hidden_m = self._supro_hidden_m()
+        hidden_r = self._supro_hidden_r()
         menu = QtWidgets.QMenu(tree)
 
         if kind in ("group", "component"):
@@ -610,6 +661,22 @@ class SketchUpProPanels:
             menu.addAction("Zoom To", lambda bid=key: self.zoom_to_building(bid))
             menu.addAction("Delete", lambda bid=key: (self.delete_items([bid], []), self.refresh_outliner()))
 
+        elif kind == "roof":
+            b = prj.building(key) if hasattr(prj, "building") else None
+            if b is None or b.roof is None:
+                return
+            is_hidden = key in hidden_r
+            if is_hidden:
+                menu.addAction("Show roof", lambda bid=key: (self.set_roof_hidden(bid, False), self.refresh_outliner()))
+            else:
+                menu.addAction("Hide roof", lambda bid=key: (self.set_roof_hidden(bid, True), self.refresh_outliner()))
+            if hasattr(self, "_roof_lock_menu_item"):
+                self._roof_lock_menu_item(menu, b)
+            menu.addSeparator()
+            menu.addAction("Zoom To", lambda bid=key: self.zoom_to_roof(bid))
+            menu.addAction("Delete roof", lambda bid=key: (self.select_roof(bid), self.delete_selected_roof(),
+                                                           self.refresh_outliner()))
+
         elif kind == "model":
             m = prj.model(key) if hasattr(prj, "model") else None
             if m is None:
@@ -637,7 +704,7 @@ class SketchUpProPanels:
             menu.addAction("Zoom To", lambda mid=key: self.zoom_to_items(mids=[mid]))
             menu.addAction("Delete", lambda mid=key: (self.delete_items([], [mid]), self.refresh_outliner()))
 
-        if hidden_b or hidden_m:
+        if hidden_b or hidden_m or hidden_r:
             menu.addSeparator()
             menu.addAction("Unhide All", self.su_unhide_all)
 
@@ -1132,13 +1199,15 @@ class SketchUpProPanels:
         return self._supro_unhide_ids(sorted(cand_b), sorted(cand_m))
 
     def su_unhide_all(self) -> int:
-        """Restore ALL hidden buildings and 3D models and clear the hide stack."""
+        """Restore ALL hidden buildings, roofs and 3D models and clear the hide stack."""
         self._supro_ensure_state()
         hidden_b = self._supro_hidden_b()
         hidden_m = self._supro_hidden_m()
-        count = len(hidden_b) + len(hidden_m)
+        hidden_r = self._supro_hidden_r()
+        count = len(hidden_b) + len(hidden_m) + len(hidden_r)
         hidden_b.clear()
         hidden_m.clear()
+        hidden_r.clear()
         self._su_hidden_stack.clear()
         legacy = getattr(self, "_hide_history", None)
         if isinstance(legacy, list):

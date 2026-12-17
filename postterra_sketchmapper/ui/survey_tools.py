@@ -305,11 +305,11 @@ class SurveyTools(ProfileTools):  # the Profile path tool's hooks (ui/profile_wi
         self.statusBar().showMessage(f"{item.name}: {_plural(n, 'survey point')} picked · Make ground uses them")
         return True
 
-    def select_label_at(self, x, y) -> bool:
+    def select_label_at(self, x, y, toggle: bool = False) -> bool:
         """gui.click_at in Select: a survey point picks its list first (ui/labelpick.py's labels next)."""
         if features.enabled("survey") and self.select_survey_at(x, y):
             return True
-        return super().select_label_at(x, y)
+        return super().select_label_at(x, y, toggle=toggle)
 
     def items_in_box(self, ren, rect, crossing: bool) -> tuple:
         """A selection box or Lasso (ui/sketchup_extras.py) also picks the survey points inside it."""

@@ -401,16 +401,25 @@ class TrayPanels:
                tuple(self.edit_path))
         if key == "entity":
             label = getattr(self, "selected_label_now", lambda: None)()  # a picked label (ui/labelpick.py)
-            return base + sel + (tuple(sorted(self.hidden_ids)), tuple(sorted(self.hidden_models)), label,
+            measures = tuple(getattr(self, "selected_measurements_now", lambda: ())())
+            gl, gp = getattr(self, "selected_guides_now", lambda: ((), ()))()
+            return base + sel + (tuple(sorted(self.hidden_ids)), tuple(sorted(self.hidden_models)),
+                                 tuple(sorted(getattr(self, "hidden_roof_ids", ()))), label,
+                                 measures, (tuple(gl), tuple(gp)),
                                  getattr(self, "selected_roof", None))  # a roof selected on its own (roofsel.py)
         if key == "outliner":
             return base + sel + (
                 tuple(sorted(getattr(self, "hidden_ids", ()))),
                 tuple(sorted(getattr(self, "hidden_buildings", ()))),
                 tuple(sorted(getattr(self, "hidden_models", ()))),
+                tuple(sorted(getattr(self, "hidden_roof_ids", ()))),
+                getattr(self, "selected_roof", None),
                 tuple((g.id, g.name, g.definition, g.parent, g.locked,
                        tuple(g.buildings), tuple(g.models)) for g in prj.groups),
-                tuple((b.id, b.name, getattr(b, "locked", False)) for b in prj.buildings),
+                tuple((b.id, b.name, getattr(b, "locked", False),
+                       getattr(b, "roof", None) is not None,
+                       bool(b.roof.spec.locked) if getattr(b, "roof", None) is not None else False)
+                      for b in prj.buildings),
                 tuple((m.id, m.name, getattr(m, "locked", False)) for m in prj.models),
             )
         if key == "fog":
@@ -989,6 +998,7 @@ class TrayPanels:
         rgb = tuple(int(v) for v in rgb[:3])
         name = "Colour #%02x%02x%02x" % rgb
         self._custom_texture = (name, np.full((8, 8, 3), rgb, np.uint8))
+        self._paint_projected_active = False
         self.t_source.blockSignals(True)
         self.t_source.setCurrentIndex(self.t_source.count() - 1)  # "Custom image…" without asking for a file
         self.t_source.blockSignals(False)

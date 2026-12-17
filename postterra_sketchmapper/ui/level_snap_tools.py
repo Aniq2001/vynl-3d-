@@ -124,12 +124,21 @@ class LevelSnapTools:
         sess = {"scene": None, "faces": [], "moving": [], "offsets": (0.0,), "point_offset": 0.0,
                 "skip_actors": (set(), set())}
         kind = d.get("kind")
-        if kind == "face":
+        scene = extract_scene_snap_3d(prj, hidden_bids=hb, hidden_mids=hm)
+        if kind == "edge":  # an edge or a point raised: the rest of its building counts, the moved points do not
+            sess["scene"] = crossing_scene(scene, direction, drop_points=[d["a"], d["b"]])
+            return sess
+        sess["scene"] = crossing_scene(scene, direction)
+        if d.get("roofedge"):
+            return self._level_roof_side(d, direction, sess, hb, hm)
+        if kind in ("face", "wall", "roof"):  # a face pushed or pulled (a box's wall, a box's height)
             bid = int(d["ids"][0])
-            sess["scene"] = crossing_scene(extract_scene_snap_3d(prj, hidden_bids=hb, hidden_mids=hm), direction)
+            normal = d.get("normal")
+            if normal is None:
+                normal = d["dir"] if kind == "wall" else (0.0, 0.0, 1.0)
             try:
                 s0 = prj.view_solid(bid, base=d.get("base"))
-                f = s0.face_at(d["pos"], d["normal"], tol=0.1)
+                f = s0.face_at(d["pos"], normal, tol=0.1)
             except Exception:
                 s0, f = None, None
             if s0 is not None and f is not None:
@@ -138,8 +147,33 @@ class LevelSnapTools:
                 others = [ff for ff in own if ff.key[-1] != f]
                 sess["faces"] = near_faces(others + self._level_scene_faces({bid} | hb, hm), sess["moving"],
                                            direction)
+        return sess
+
+    def _level_roof_side(self, d, direction, sess, hb, hm) -> dict:
+        """A flat roof's side pulled out (facetools roof edge): the drag measures how far the side goes, so a point
+        pointed at is measured from the side, and the magnet pulls the side (with the top of the walls under it)."""
+        from ..project import _solid_of
+
+        prj = self.project
+        bid = int(d["ids"][0])
+        b0 = (d.get("base") or {}).get("buildings", {}).get(bid) if d.get("base") else prj.building(bid)
+        if b0 is None:
             return sess
-        sess["scene"] = crossing_scene(extract_scene_snap_3d(prj, hidden_bids=hb, hidden_mids=hm), direction)
+        try:
+            s = _solid_of(b0)
+            f = s.face_at(d["pos"], (0.0, 0.0, 1.0), tol=0.1)
+            found = None if f is None else s.roof_edge(f, d["pos"], float(d.get("soft") or 20.0))
+        except Exception:
+            found = None
+        if found is None:
+            return sess
+        pa, pb = s.vertices[found[0]], s.vertices[found[1]]
+        off = level_along(d["pos"], direction, pa)
+        sess["point_offset"], sess["offsets"] = off, (off,)
+        drop = np.array([0.0, 0.0, 0.3])  # the top of the walls under the side moves with it
+        ring = np.array([pa, pb, pb - drop, pa - drop], float)
+        sess["moving"] = [FlushFace(pa, np.asarray(direction, float), ring, self._level_owner(("b", bid)))]
+        sess["faces"] = near_faces(self._level_scene_faces({bid} | hb, hm), sess["moving"], direction)
         return sess
 
     def _level_scene_faces(self, skip_bids, skip_mids) -> list:

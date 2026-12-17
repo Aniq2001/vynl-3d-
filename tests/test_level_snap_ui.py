@@ -158,3 +158,91 @@ def test_end_drag_removes_the_dotted_line(win, monkeypatch):
     assert "level_snap_line" in win.plotter.actors
     win._end_drag()
     assert "level_snap_line" not in win.plotter.actors
+
+
+# =========================================================================== edge raise, box drags, roof side pull
+def _two_blocks(win, h1=6.0, h2=4.0):
+    b1 = win.project.add_building(box(0, 0, 10, 6), h1, base_z=0.0)
+    b2 = win.project.add_building(box(10.5, 0, 14, 6), h2, base_z=0.0)
+    win._after_model_change()
+    win.project.checkpoint()
+    return b1.id, b2.id
+
+
+def _edge_drag(win, b1):
+    a, b = np.array([10.0, 0.0, 6.0]), np.array([10.0, 6.0, 6.0])  # B1's top east edge
+    d = {"kind": "edge", "ids": [b1], "a": a, "b": b, "pos": np.array([10.0, 3.0, 6.0]),
+         "dir": np.array([0.0, 0.0, 1.0]), "point": False}
+    d["base"] = win.project.building_pose([b1])
+    return d
+
+
+def test_edge_raise_to_other_buildings_level(win, monkeypatch):
+    b1, _b2 = _two_blocks(win, h2=7.5)
+    win.set_mode("movebld")
+    d = _edge_drag(win, b1)
+    _target(win, monkeypatch, (10.5, 0.0, 7.5))
+    msg = _drag(win, d, 0.4)
+    assert float(win.project.view_solid(b1).vertices[:, 2].max()) == pytest.approx(7.5, abs=1e-9)
+    assert "level with Endpoint (Building #2)" in msg
+
+
+def test_edge_raise_session_drops_the_moved_points(win):
+    b1, _b2 = _two_blocks(win)
+    d = _edge_drag(win, b1)
+    sess = win._level_session(d, d["dir"])
+    ends = sess["scene"].endpoints
+    assert len(ends) and not any(np.allclose(p, d["a"]) or np.allclose(p, d["b"]) for p in ends)
+    assert any(np.allclose(p, (0.0, 0.0, 6.0)) for p in ends)  # the rest of its own building still counts
+    assert sess["faces"] == []  # edge raises: point-to-snap only
+
+
+def test_box_height_drag_snaps_to_level(win, monkeypatch):
+    b1, _b2 = _two_blocks(win)
+    win.set_mode("pushpull")
+    d = {"kind": "roof", "ids": [b1], "pos": np.array([5.0, 3.0, 6.0]), "dir": np.array([0.0, 0.0, 1.0]), "h0": 6.0}
+    d["base"] = win.project.building_pose([b1])
+    _target(win, monkeypatch, (12.0, 3.0, 7.25), "on_face", "On Face")
+    msg = _drag(win, d, 0.6)
+    assert win.project.building(b1).height == pytest.approx(7.25, abs=1e-9)
+    assert "level with On Face (Building #2)" in msg
+
+
+def test_box_wall_drag_magnet(win, monkeypatch):
+    from postterra_sketchmapper.gui import nearest_edge
+
+    b1, _b2 = _two_blocks(win)
+    win.set_mode("pushpull")
+    ring, edge = nearest_edge(win.project.building(b1).polygon, (10.0, 3.0))
+    d = {"kind": "wall", "ids": [b1], "pos": np.array([10.0, 3.0, 3.0]), "dir": np.array([1.0, 0.0, 0.0]),
+         "ring": ring, "edge": edge}
+    d["base"] = win.project.building_pose([b1])
+    _no_target(win, monkeypatch)
+    msg = _drag(win, d, 0.45)
+    assert win.project.building(b1).polygon.bounds[2] == pytest.approx(10.5, abs=1e-9)
+    assert "flush with Building #2" in msg
+
+
+def _roof_side(win):
+    b1, b2 = _two_blocks(win, h2=8.0)  # B2 taller: its west wall faces back across the 0.5 m gap above B1's roof
+    win.set_mode("pushpull")
+    base = win.project.building_pose([b1])
+    c = {"pos": np.array([9.8, 3.0, 6.0]), "n": np.array([1.0, 0.0, 0.0]), "bid": b1}
+    d = win._roof_edge_drag({"base": base}, c)
+    assert d["gaps"] and d["gaps"][0][0] == pytest.approx(0.5)
+    return b1, d
+
+
+def test_roof_side_pull_point_beats_gap(win, monkeypatch):
+    _b1, d = _roof_side(win)
+    _target(win, monkeypatch, (10.7, 0.0, 8.0))  # the side (at x = 10) goes out 0.7 m, though the gap is 0.5
+    msg = _drag(win, d, 0.5)
+    assert d["t"] == pytest.approx(0.7, abs=1e-9) and "level with Endpoint" in msg
+
+
+def test_roof_side_pull_gap_beats_magnet(win, monkeypatch):
+    _b1, d = _roof_side(win)
+    _no_target(win, monkeypatch)
+    msg = _drag(win, d, 0.3)  # the side 0.2 m short: the gap stop closes it
+    assert d["t"] == pytest.approx(0.5, abs=1e-9)
+    assert "the gap is closed" in msg and d.get("_lvl_kind") != "magnet"

@@ -6419,11 +6419,12 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             prj._defer_rebuild = gpu_sess
         try:
             if d["kind"] == "roof":
-                h = max(0.5, snap(d["h0"] + line_ray_param(d["pos"], d["dir"], o, ray)))
+                t = self._level_t(d, o, ray, lambda v: snap(d["h0"] + v) - d["h0"])  # level snap (level_snap_tools)
+                h = max(0.5, d["h0"] + t)
                 prj.set_building_height(d["ids"][0], h, checkpoint=False)
                 msg = f"Height {h:.2f} m"
             elif d["kind"] == "wall":
-                t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
+                t = self._level_t(d, o, ray, snap)  # what the cursor points at gives the level (level_snap_tools)
                 prj.push_pull_wall(d["ids"][0], d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
                 d["t"] = t  # how far: a double click on another face repeats it
                 if t:

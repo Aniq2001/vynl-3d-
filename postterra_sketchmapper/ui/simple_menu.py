@@ -23,7 +23,7 @@ LAYOUT = (
         "Split into Pieces", "Edit 3D Text", "", "Hide", "Unhide/Selected=Unhide Selected", "Unhide Last", "Unhide All",
         "Lock", "Delete Guides", "", "Faces and Edges/Make Editable", "Faces and Edges/Select Faces and Edges",
         "Lines, Faces and Curves/Lines Where Surfaces Cross=Intersect Faces", "Lines, Faces and Curves/Simplify",
-        "Lines, Faces and Curves/Soft Edges", "Lines, Faces and Curves/Join Lines into a Curve=Join Lines")),
+        "Lines, Faces and Curves/Soft Edges", "Lines, Faces and Curves/Join Lines into a Curve=Join Lines", "Position Texture")),
     ("Camera", "camera", (
         "Orbit", "Pan", "Zoom", "Zoom Window", "Zoom Extents", "Zoom Selection", "Camera/Previous=Previous view", "",
         "> Standard views", "Top", "Bottom", "Front", "Back", "Left", "Right", "Iso=Isometric", "",

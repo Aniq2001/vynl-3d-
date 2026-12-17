@@ -10,11 +10,11 @@ from . import simple_menu, store
 
 RAIL = (  # the tool bar from the top; None: a line
     "select", "eraser", "paint", None,
-    "line", "freehand", "rect", "rrect", "circle", "ngon", "arc2", "pie", None,
+    "line", "freehand", "rect", "rrect", "circle", "ngon", "arc2", None,
     "pushpull", "movebld", "rotatebld", "scalebld", "flip", "followme", "offset", None,
     "tape", "protractor", "dimension", "text", "text3d", None,
-    "section", "sectionbox", "roof", "place")
-OPTIONAL = ("lasso", "tagtool", "arc3", "arc_center", "splitplane", "north", "room")
+    "section", "sectionbox", "roof")  # no longer than the bar was: it has to fit in one row beside the panel icons
+OPTIONAL = ("place", "pie", "lasso", "tagtool", "arc3", "arc_center", "splitplane", "north", "room")
 SETTING = "ui/short_menu"
 
 
@@ -38,6 +38,9 @@ class SimpleTools:
         for a, name in ((own, "su-follow-me"), (self.tool_actions.get("arc2"), "su-arc-2pt")):
             if a is not None:
                 a.setProperty("tablerIcon", name)
+        pins = getattr(self, "position_texture_act", None)  # it was on the long tool bar alone
+        if pins is not None:
+            self._menu_named("Edit").addAction(pins)
         self._st_apply(short_menu_on())
 
         def run(text=""):
@@ -85,5 +88,6 @@ class SimpleTools:
             self.apply_toolbar_customization("rail", own["order"], own["hidden"], persist=False)
         else:
             self._tbc_apply_stock_bar("rail")
+        self._relay_view_tools()  # beside the tools or in a row of their own: the bar's length changed
 
 

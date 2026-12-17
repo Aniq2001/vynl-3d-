@@ -228,11 +228,6 @@ class SectionBoxPart:
     def _tool_busy(self) -> bool:
         return bool(super()._tool_busy() or self._sb_move is not None)
 
-    def _cancel_drawing(self):
-        super()._cancel_drawing()
-        if self._sb_move is not None:
-            self._sb_back()
-
     def _sb_grip_at(self, x, y):
         box = self.section_box()
         if box is None:

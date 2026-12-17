@@ -527,6 +527,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         self._maximized_before_full = True
         self.setAcceptDrops(True)
         self.project = Project()
+        self._wear_block_colours()
         self.synchronous = False  # run "background" work inline (self-test)
         self.sounds = Sounds(self)  # off until View > Sounds is ticked
         self.arch_plan = store.arch_plan()  # the Plan view's architectural look (Show > Architectural plan)
@@ -1569,7 +1570,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         if studio is None:  # one window, kept: deleting a closed one before a restyle faults Qt at exit
             studio = ThemeStudio(self, self.apply_ui_theme, self.ui_layout, self.apply_ui_layout, th.active(),
                                  community=self.community, share=self.share_theme,
-                                 customize_toolbar=lambda: self.open_toolbar_customizer("rail"))
+                                 customize_toolbar=lambda: self.open_toolbar_customizer("rail"),
+                                 get_blocks=self.block_colours, set_blocks=self.set_block_colours)
             self._theme_studio = studio
         else:
             studio.restart(th.active())  # opened anew: Undo changes goes back to what shows now
@@ -6729,6 +6731,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             self.stop_walkthrough(restore_camera=False)
         self._roof_project_changed()  # no roof drag, drawing or roof being edited (ui/rooftools.py)
         self.project.new_scene()
+        self._wear_block_colours()
+        self._sync_color_buttons()
         self.selected_models, self.hidden_models = set(), set()
         self.selected_roof = None
         self.edit_path, self._placing = [], None
@@ -7053,6 +7057,33 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         for btn, kind in ((self.wall_color, WALL), (self.roof_color, ROOF)):
             btn.rgb = tuple(self.project.colors[kind])
             btn._paint()
+        studio = getattr(self, "_theme_studio", None)
+        if studio is not None:
+            studio.sync_blocks()
+
+    def _wear_block_colours(self):
+        """A new design's blocks start in the person's block colours (Theme studio > Colours; white until picked)."""
+        mine = store.block_colours()
+        self.project.colors.update({WALL: mine["walls"], ROOF: mine["roof"]})
+
+    def block_colours(self) -> dict:
+        """What the Theme studio's Blocks row shows ("walls", "roof": this design's) and puts back on Undo changes
+        ("new_walls", "new_roof": the ones new designs start in)."""
+        mine = store.block_colours()
+        return {"walls": tuple(self.project.colors[WALL]), "roof": tuple(self.project.colors[ROOF]),
+                "new_walls": mine["walls"], "new_roof": mine["roof"]}
+
+    def set_block_colours(self, colours: dict):
+        """Colour this design's blocks (one undo step) and remember the colours for new designs; keys as in
+        :meth:`block_colours`. Painted faces keep their paint."""
+        store.set_block_colours(**{k: colours[f"new_{k}"] for k in ("walls", "roof") if f"new_{k}" in colours})
+        now = {kind: tuple(int(c) for c in colours[k]) for k, kind in (("walls", WALL), ("roof", ROOF))
+               if k in colours}
+        if any(tuple(self.project.colors[kind]) != rgb for kind, rgb in now.items()):
+            self.project.checkpoint()
+            self.project.colors.update(now)
+            self.render_model()
+        self._sync_color_buttons()
 
     # ------------------------------------------------------------------ export / project
     def _save_path(self, title, suffix, filt):

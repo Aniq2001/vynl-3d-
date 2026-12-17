@@ -198,7 +198,9 @@ Memory 12.4 / 15.7 GB  ▴ Command: [            ]  SNAP GRID ORTHO OSNAP   mess
 * **Theme studio** (*Customize theme…* in the picker, or ☰ View → **Theme studio…**): change the colours, the glass
   (see-through, blur, Liquid / Frosted / Solid), the roundness of every corner, the font and its size, and the extras
   (snow, petals, leaves, ghosts, rising lights, feathers, lights, snow caps, star). Every change shows on the app at once and saves itself; the first change to a ready
-  theme makes "*name* (my copy)", so the ready ones stay as they are. **Undo changes** puts back the theme and layout
+  theme makes "*name* (my copy)", so the ready ones stay as they are. Colours › **Blocks** sets the colour of plain walls
+  and roofs (white to start with) in the open design and in new ones: painted faces keep their paint, and a design saved
+  before keeps its own colours. **Undo changes** puts back the theme, block colours and layout
   that showed when the studio opened and removes the copies made since. A warning shows when text would be hard to
   read on the panels. **Export… / Import…** pass a theme to another PC as a `.pttheme` file. The **Layout** section
   mirrors left and right (tool rail on the right, panels on the left), sets the card spacing and the rail icon size,

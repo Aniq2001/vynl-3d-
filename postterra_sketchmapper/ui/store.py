@@ -134,6 +134,26 @@ def set_sounds(on: bool) -> None:
     s.sync()
 
 
+def block_colours() -> dict:
+    """The colours new designs' blocks start in, {"walls": (r, g, b), "roof": (r, g, b)}: white until picked otherwise
+    (Theme studio > Colours > Blocks)."""
+    s, out = settings(), {}
+    for key in ("walls", "roof"):
+        text = str(s.value(f"block_colour_{key}", "") or "")
+        ok = len(text) == 7 and text[0] == "#" and all(c in "0123456789abcdefABCDEF" for c in text[1:])
+        out[key] = tuple(int(text[i:i + 2], 16) for i in (1, 3, 5)) if ok else (255, 255, 255)
+    return out
+
+
+def set_block_colours(**colours) -> None:
+    """Remember *colours* (walls=, roof=, each (r, g, b)) for new designs."""
+    s = settings()
+    for key, rgb in colours.items():
+        if key in ("walls", "roof"):
+            s.setValue(f"block_colour_{key}", "#%02x%02x%02x" % tuple(max(0, min(255, int(c))) for c in rgb[:3]))
+    s.sync()
+
+
 def arch_plan() -> bool:
     """The Plan view's architectural look (hatching, dimension lines, striped scale bar): on until switched off."""
     return str(settings().value("arch_plan", True)).lower() in ("true", "1")

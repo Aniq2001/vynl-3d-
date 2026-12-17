@@ -50,7 +50,8 @@ from .texturing import Decal, box_uv, make_decal, surface_kinds
 KIND_NAMES = {WALL: "walls", ROOF: "roof", FLOOR: "floor"}
 NAME_KINDS = {v: k for k, v in KIND_NAMES.items()}
 
-DEFAULT_COLORS = {WALL: (222, 214, 200), ROOF: (150, 82, 66), FLOOR: (110, 110, 110)}
+DEFAULT_COLORS = {WALL: (255, 255, 255), ROOF: (255, 255, 255), FLOOR: (110, 110, 110)}  # a new block is white
+OLD_COLORS = {WALL: (222, 214, 200), ROOF: (150, 82, 66), FLOOR: (110, 110, 110)}  # a file that names no colours
 UNDO_LIMIT = 50
 
 PROJECT_EXT = ".ptsm"  # new project files
@@ -6269,7 +6270,7 @@ class Project(GroupOps):
         prj.map_size = (min(float(size), MAX_MAP_SIZE)
                         if isinstance(size, (int, float)) and math.isfinite(size) and size > 0 else 0.0)
         prj.outline_params = OutlineParams(**doc.get("outline_params", {}))
-        prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(DEFAULT_COLORS)
+        prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(OLD_COLORS)
         prj.buildings = [_building_from_row(b) for b in doc.get("buildings", [])]
         prj.building_mesh = extrude_buildings(prj.buildings) if doc.get("built_3d") else None
         prj.layers = [Layer.from_dict(lay) for lay in doc.get("layers", []) if isinstance(lay, dict) and "name" in lay]
@@ -6419,7 +6420,7 @@ class Project(GroupOps):
             prj.map_size = (min(float(size), MAX_MAP_SIZE)  # as the Location window's box allows
                             if isinstance(size, (int, float)) and math.isfinite(size) and size > 0 else 0.0)
             prj.outline_params = OutlineParams(**doc.get("outline_params", {}))
-            prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(DEFAULT_COLORS)
+            prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(OLD_COLORS)
             prj.buildings = [_building_from_row(b) for b in doc.get("buildings", [])]
             built = doc.get("built_3d") or (version < 3 and bool(src) and legacy_model is None and bool(prj.buildings))
             prj.building_mesh = extrude_buildings(prj.buildings) if built else None

@@ -1,10 +1,11 @@
-"""The Theme studio: make and keep own themes for the app's UI (never the 3D view or the buildings).
+"""The Theme studio: make and keep own themes for the app's UI (a theme never touches the 3D view or the buildings).
 
 Left, every theme (the presets, then the user's own) as a swatch; right, the editor in sections Colours · Glass &
 shape · Text · Layout · Extras. Every change shows on the real window at once (the app is the preview) and saves
 itself a moment later. The first change to a preset makes "<name> (my copy)", so the presets stay as they are.
 *Undo changes* puts back the theme and the layout that were showing when the window opened and removes the copies
 made since. The Layout section edits the app's one layout, apart from the theme: themes never move bars or panels.
+So are the Blocks colours in the Colours section: the plain walls and roofs of the open design and of new ones.
 The Community section shows themes other users shared (community.py): a click shows one on the app, *Use this
 theme* keeps it among the own themes, and closing without it puts back the theme before. *Share this theme…* sends
 the own theme being edited to the community.
@@ -97,8 +98,13 @@ class ThemeStudio(QtWidgets.QDialog):
     def __init__(self, parent, apply: Callable[[ap.Theme], None], get_layout: Callable[[], dict],
                  set_layout: Callable[[dict], None], current: ap.Theme, community=None,
                  share: Callable[[ap.Theme], None] | None = None,
-                 customize_toolbar: Callable[[], object] | None = None):
+                 customize_toolbar: Callable[[], object] | None = None,
+                 get_blocks: Callable[[], dict] | None = None, set_blocks: Callable[[dict], None] | None = None):
         super().__init__(parent)
+        # the blocks' colours (gui.block_colours / set_block_colours; None: no Blocks row)
+        self._get_blocks, self._set_blocks = get_blocks, set_blocks
+        self._start_blocks: dict = {}
+        self._block_btns: dict[str, QtWidgets.QPushButton] = {}
         self.setObjectName("ThemeStudio")
         self.setWindowTitle("Theme studio")
         self.setModal(False)
@@ -205,6 +211,8 @@ class ThemeStudio(QtWidgets.QDialog):
         # the person's own theme as saved now: what shows may be the calendar's festival (Undo changes puts it back)
         self._own_start = ap.own_state()
         self._start_layout = dict(self._get_layout())
+        self._start_blocks = dict(self._get_blocks()) if self._get_blocks is not None else {}
+        self.sync_blocks()
         self._start_names = {current.name} if not current.builtin else set()
         self._made = []
         self._refill()
@@ -262,7 +270,48 @@ class ThemeStudio(QtWidgets.QDialog):
             blobs.addWidget(b)
         blobs.addStretch(1)
         form.addRow("Backdrop blobs", blobs)
+        if self._set_blocks is not None:
+            form.addRow("Blocks", self._blocks_row())
         return page
+
+    def _blocks_row(self) -> QtWidgets.QHBoxLayout:
+        """The colours of plain blocks in the 3D view: Walls, Roof and White (both back to white)."""
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(6)
+        for key, text, what in (("walls", "Walls", "walls"), ("roof", "Roof", "roofs")):
+            b = QtWidgets.QPushButton(text)
+            b.setObjectName(f"block_{key}")
+            b.setToolTip(f"The colour of plain {what}, in this design and in new ones (painted faces keep their paint)")
+            b.setAutoDefault(False)
+            b.clicked.connect(lambda _=False, k=key: self._pick_block_colour(k))
+            self._block_btns[key] = b
+            row.addWidget(b)
+        white = QtWidgets.QPushButton("All white")
+        white.setObjectName("block_white")
+        white.setToolTip("Walls and roofs white again, as a new block is")
+        white.setAutoDefault(False)
+        white.clicked.connect(lambda: self.set_block_colours(walls=(255, 255, 255), roof=(255, 255, 255)))
+        row.addWidget(white)
+        row.addStretch(1)
+        return row
+
+    def sync_blocks(self) -> None:
+        """The Blocks buttons show the open design's colours."""
+        if self._block_btns and self._get_blocks is not None:
+            now = self._get_blocks()
+            for key, b in self._block_btns.items():
+                b.setIcon(_chip("#%02x%02x%02x" % tuple(now[key])))
+
+    def set_block_colours(self, **colours) -> None:
+        """Colour the open design's blocks (walls=, roof=) and keep the colours for new designs."""
+        self._set_blocks({**colours, **{f"new_{k}": v for k, v in colours.items()}})
+        self.sync_blocks()
+
+    def _pick_block_colour(self, key: str) -> None:
+        c = QtWidgets.QColorDialog.getColor(QtGui.QColor(*self._get_blocks()[key]), self,
+                                            "Wall colour" if key == "walls" else "Roof colour")
+        if c.isValid():
+            self.set_block_colours(**{key: (c.red(), c.green(), c.blue())})
 
     def _glass_page(self) -> QtWidgets.QWidget:
         page, form = self._page()
@@ -824,6 +873,9 @@ class ThemeStudio(QtWidgets.QDialog):
         self._apply(self._start)
         self._set_layout(dict(self._start_layout))
         self._sync_layout(self._start_layout)
+        if self._start_blocks:
+            self._set_blocks(dict(self._start_blocks))
+            self.sync_blocks()
         self._refill()
         self._sync()
 

@@ -465,13 +465,26 @@ WALL_ZONE = 0.6  # m: a typed wall length moves what is this near the far wall w
 
 
 def _transform_building(b: Building, a: np.ndarray) -> Building:
-    """*b* under a transform that keeps walls vertical (move, turn about Z, uniform scale, vertical mirror)."""
+    """*b* under a transform that keeps walls vertical (move, turn about Z, uniform/negative scale, mirror)."""
     poly = affinity.affine_transform(b.polygon, [a[0, 0], a[0, 1], a[1, 0], a[1, 1], a[0, 3], a[1, 3]])
     zs, zo = float(a[2, 2]), float(a[2, 3])
-    return replace(b, polygon=orient(poly, 1.0), base_z=zs * b.base_z + zo, roof_z=zs * b.roof_z + zo,
-                   top_z=None if b.top_z is None else zs * b.top_z + zo,
-                   solid=None if b.solid is None else b.solid.transformed(a),
-                   roof=None if b.roof is None else b.roof.transformed(a))
+    z0, z1 = zs * b.base_z + zo, zs * b.roof_z + zo
+    base_z, roof_z = min(z0, z1), max(z0, z1)
+    new_solid = None if b.solid is None else b.solid.transformed(a)
+    if b.roof is None:
+        new_roof = None
+    else:
+        new_roof = b.roof.transformed(a)
+        if zs < 0 and new_roof.parametric:
+            new_roof = new_roof.with_solid(new_roof.solid)
+    if new_solid is not None:
+        top_z = float(new_solid.vertices[:, 2].max())
+    elif b.top_z is None:
+        top_z = None
+    else:
+        top_z = max(roof_z, zs * b.top_z + zo)
+    return replace(b, polygon=orient(poly, 1.0), base_z=base_z, roof_z=roof_z, top_z=top_z,
+                   solid=new_solid, roof=new_roof)
 
 
 def _with_solid(b: Building, solid: Solid) -> Building:
@@ -506,8 +519,12 @@ def _labels_of(prj, bids, mids) -> dict:
 
 
 def _transform_sticker_frame(a: np.ndarray, center, normal) -> tuple:
-    c = a[:3, :3] @ np.asarray(center, float) + a[:3, 3]
-    n = a[:3, :3] @ np.asarray(normal, float)
+    m = np.asarray(a, float)[:3, :3]
+    c = m @ np.asarray(center, float) + a[:3, 3]
+    try:
+        n = np.linalg.inv(m).T @ np.asarray(normal, float)
+    except np.linalg.LinAlgError:
+        n = m @ np.asarray(normal, float)
     length = np.linalg.norm(n)
     return c, (n / length if length > 0 else np.asarray(normal, float))
 
@@ -3060,8 +3077,8 @@ class Project(GroupOps):
     def scale_items(self, bids, mids, factor: float, origin=None, checkpoint: bool = True, base=None):
         """Scale uniformly about (x, y) of *origin* (default: middle of the items' box) at the items' lowest z."""
         f = _num(factor, "scale factor")
-        if f <= 0:
-            raise ValueError("The scale factor must be more than 0.")
+        if abs(f) < 1e-6:
+            raise ValueError("The scale factor must be a non-zero number.")
         o = None if origin is None else _xy(origin, "base point")
 
         def make(base):

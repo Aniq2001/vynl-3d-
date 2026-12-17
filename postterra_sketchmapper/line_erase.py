@@ -49,6 +49,34 @@ def _edges_at(s: Solid, q, way) -> list:
     return [(A[i].copy(), B[i].copy()) for i in np.flatnonzero((off <= ON) & (along > 0.9999))]
 
 
+def _whole_curve(s: Solid, rows) -> list:
+    """The edges *rows* of *s* with the rest of the curve they are part of (a round block's rim goes at once, as one
+    curve does in SketchUp); a straight line stays alone."""
+    if not rows:
+        return rows
+    V, at = s.vertices, {}
+    for i, j in s.edges():
+        at.setdefault(i, []).append(j)
+        at.setdefault(j, []).append(i)
+    start = {mark_key(*r) for r in rows}
+    todo = [(i, j) for i, j in s.edges() if mark_key(V[i], V[j]) in start]
+    seen = {(min(e), max(e)) for e in todo}
+    low, high = math.cos(math.radians(CURVE)), math.cos(math.radians(0.5))
+    while todo:
+        i, j = todo.pop()
+        for a, b in ((i, j), (j, i)):
+            way = (V[b] - V[a]) / max(float(np.linalg.norm(V[b] - V[a])), 1e-12)
+            for c in at[b]:
+                e = (min(b, c), max(b, c))
+                if c == a or e in seen:
+                    continue
+                turn = float((V[c] - V[b]) @ way) / max(float(np.linalg.norm(V[c] - V[b])), 1e-12)
+                if low < turn < high:
+                    seen.add(e)
+                    todo.append((b, c))
+    return [(V[i].copy(), V[j].copy()) for i, j in seen]
+
+
 def flush_neighbour(prj, bid: int, q, way, others) -> int | None:
     """The building of *others* whose face goes on flat from a face of building *bid* across the line through *q*
     along *way*: without that line the two are one surface."""
@@ -117,12 +145,20 @@ def _as_block(b):
 def join_blocks(prj, bid: int, other: int) -> int:
     """Two buildings that touch made one (one undo step); the first keeps its number, name and look. Its id."""
     from . import solid_ops
+    from .project import _with_solid
 
     plan = solid_ops.prepare(prj, "union", ("b", int(bid)), ("b", int(other)))  # (raises before anything changes)
     solid_ops.solid_from_mesh(*plan["result"][:2])
     with solid_ops._OneStep(prj):
         got = solid_ops.apply(prj, plan)
         for i in got["buildings"]:
+            b = prj.building(i)
+            if b is not None and b.solid is not None:  # no corner left in the middle of a straight edge
+                s = b.solid._strip_collinear()
+                if len(s.vertices) < len(b.solid.vertices) and s.is_closed():
+                    nb = _with_solid(b, s)
+                    prj.buildings = [nb if x.id == i else x for x in prj.buildings]
+                    prj._migrate_face_textures(b, nb)
             plain_again(prj, i)
     return int(got["buildings"][0]) if got["buildings"] else 0
 
@@ -139,14 +175,14 @@ def hide_line(prj, bids, q, way) -> int:
             continue
         nb = b
         s = _solid_of(b)
-        rows = _edges_at(s, q, way)
+        rows = _whole_curve(s, _edges_at(s, q, way))
         if rows:
             s = s.with_marks({**(s.marks or {}), **{mark_key(*r): "hidden" for r in rows}})
             top = b.top_z
             nb = replace(_with_solid(b, s), top_z=top) if b.roof is not None else _with_solid(b, s)
         if b.roof is not None:
             r = b.roof.solid
-            more = _edges_at(r, q, way)
+            more = _whole_curve(r, _edges_at(r, q, way))
             if more:
                 r = r.with_marks({**(r.marks or {}), **{mark_key(*e): "hidden" for e in more}})
                 nb = replace(nb, roof=replace(b.roof, solid=r))
@@ -225,13 +261,14 @@ def settled_block(prj, bid: int, base_z: float):
         nb = replace(nb, name="")
     if prj.active_storey() is None and abs(nb.base_z - base_z) < 1e-6:
         c = nb.polygon.representative_point()
-        if abs(prj.base_ground_z((c.x, c.y)) - base_z) < 0.02:
-            rest = [x for x in prj.buildings if x.id != b.id]
-            every, prj.buildings = prj.buildings, rest
-            try:
+        every, prj.buildings = prj.buildings, [x for x in prj.buildings if x.id != b.id]  # the ground without it
+        try:
+            ground = float(prj.base_ground_z((c.x, c.y)))
+            if abs(ground - base_z) < 0.02:
+                nb = replace(nb, base_z=ground, roof_z=nb.roof_z + ground - nb.base_z)  # (from just over a ground photo)
                 nb = replace(nb, base_z=prj._foot_z(nb.polygon, nb.base_z))
-            finally:
-                prj.buildings = every
+        finally:
+            prj.buildings = every
     prj.buildings = [nb if x.id == b.id else x for x in prj.buildings]
     prj._rebuild()
     return nb
@@ -314,6 +351,47 @@ def erase_side(prj, mid: int, q, hidden=()) -> dict:
                 owner.models = list(owner.models) + out
         prj.mark_changed()
     return {"what": "open" if out else "gone", "models": out}
+
+
+def erase_piece(prj, mid: int, q) -> bool:
+    """The straight piece (or the whole curve) of the 3D line *mid* at *q* erased; its other pieces stay (one undo
+    step). True when some are left."""
+    from .solid_ops import _OneStep
+
+    m, q = ln._need_free(prj, [mid])[0], np.asarray(q, float)
+    runs, best = [(np.asarray(P, float), bool(c)) for P, c in ln.runs_of(m)], None
+    for r, (P, closed) in enumerate(runs):
+        A, B = (P, np.roll(P, -1, axis=0)) if closed else (P[:-1], P[1:])
+        D = B - A
+        t = np.clip(((q - A) * D).sum(axis=1) / np.maximum((D ** 2).sum(axis=1), 1e-18), 0.0, 1.0)
+        off = np.linalg.norm(A + D * t[:, None] - q, axis=1)
+        if best is None or off.min() < best[0]:
+            best = (float(off.min()), r, int(np.argmin(off)), D)
+    _off, r, k, D = best
+    P, closed = runs[r]
+    W, n = D / np.maximum(np.linalg.norm(D, axis=1, keepdims=True), 1e-12), len(D)
+    soft = (W * np.roll(W, -1, axis=0)).sum(axis=1) > math.cos(math.radians(CURVE))  # at the end of each piece
+    if not closed:
+        soft[-1] = False
+    i = j = k
+    while j - i < n - 1 and soft[j % n]:
+        j += 1
+    while j - i < n - 1 and soft[(i - 1) % n]:
+        i -= 1
+    if not closed:
+        rest = [P[:i + 1], P[j + 1:]]
+    elif j - i < n - 1:
+        rest = [P[[x % n for x in range(j + 1, i + n + 1)]]]
+    else:
+        rest = []
+    left = [run for x, run in enumerate(runs) if x != r] + [(c, False) for c in rest if len(c) > 1]
+    with _OneStep(prj):
+        if left:
+            ln.swap_models(prj, [m.id], [ln.line_parts(left, ln._colour(m))])
+        else:
+            prj.remove_items([], [m.id])
+        prj.mark_changed()
+    return bool(left)
 
 
 def _one_face(a: Polygon, b: Polygon) -> Polygon | None:

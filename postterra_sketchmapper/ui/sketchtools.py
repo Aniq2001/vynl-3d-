@@ -16,7 +16,7 @@ from PySide6.QtCore import Qt
 from shapely.geometry import LineString, Point
 
 from .. import _vtk as vtk
-from .. import cad, section_fill
+from .. import cad, line_erase, section_fill
 from ..cad import CadInputError
 from ..line_align import classify_line_alignment, solid_face_edge_dirs
 from ..modeling import (SHAPE_NAMES, edge_geometry, hard_corners, line_ray_param, nearest_edge, preset_shape,
@@ -513,16 +513,24 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         return default
 
     def _render_style_edges(self):
-        """Model edges for Hidden line, Wireframe and X-ray, and with Back Edges on."""
+        """Model edges for Hidden line, Wireframe and X-ray, and with Back Edges on; those of drawn flat faces always
+        (with Edges on), as a building's are."""
         self.plotter.remove_actor("style_edges", render=False)
-        if self.face_style not in EDGE_STYLES and not self._back_edges_wanted():
-            return
-        polys = [mesh for _m, mesh in self._model_edges(lambda m: not self._dashed_model(m))]  # ui/tag_dashes.py
+        self._style_edges_presented = bool(self.is_presenting)
+        polys = [mesh for _m, mesh in self._model_edges(self._style_edged)]
         if polys:
             edges = polys[0].merge(polys[1:]) if len(polys) > 1 else polys[0]
             colour = self._edge_colour_hex(self.view_style.outline)
             self.plotter.add_mesh(edges, color=colour, line_width=1.5, pickable=False, name="style_edges",
                                   reset_camera=False, lighting=False)
+
+    def _style_edged(self, m) -> bool:
+        """Are the edges of model *m* drawn now (by _render_style_edges)?"""
+        if self._dashed_model(m):  # (ui/tag_dashes.py draws those)
+            return False
+        if self.face_style in EDGE_STYLES or self._back_edges_wanted():
+            return True
+        return self.show_outlines.isChecked() and not self.is_presenting and line_erase.is_drawn_face(m)
 
     def _model_edge_meshes(self) -> list:
         """The edges of every model shown: where its faces fold by more than the Soften angle."""

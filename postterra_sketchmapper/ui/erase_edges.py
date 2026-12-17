@@ -17,6 +17,7 @@ import numpy as np
 from PySide6.QtCore import Qt
 
 from .. import line_erase
+from ..lines3d import is_lines, runs_of, segments
 from ..solid import mark_key
 from .facetools import drawn_edges, solid_edge_lines
 from .more_drawing import _addr
@@ -123,8 +124,6 @@ class EraseEdges:
     def _er_on_edge(self, x, y, hit, outline=True):
         """The thing whose edge is under the mouse, as _er_key gives it, or None: an edge of the face that is hit, or
         (*outline*) where the thing ends in the view, the nearer one of the two sides."""
-        from ..lines3d import is_lines
-
         if self._in_plan(x, y):
             return self._er_plan_edge(x, y)
         key = self._er_key(hit)
@@ -254,17 +253,32 @@ class EraseEdges:
                 return A[i], B[i], self._er_at(A[i], B[i], o, ray)
         return None
 
+    def _er_piece(self, mid, x, y):
+        """As _er_segment, for a 3D line: its piece nearest the mouse on the screen."""
+        A, B = segments(runs_of(self.project.model(mid)))
+        ren = self._renderer_at(x, y)
+        (a, fa), (b, fb) = project_to_display(ren, A), project_to_display(ren, B)
+        d, p = b - a, np.array([x, y], float)
+        t = np.clip(((p - a) * d).sum(axis=1) / np.maximum((d ** 2).sum(axis=1), 1e-12), 0.0, 1.0)
+        far = np.where(fa & fb, np.linalg.norm(a + d * t[:, None] - p, axis=1), np.inf)
+        if not len(far) or not np.isfinite(far.min()):
+            return None
+        i = int(np.argmin(far))
+        return A[i], B[i], self._er_at(A[i], B[i], *self._display_ray(x, y))
+
     def _er_is_line_thing(self, key) -> bool:
-        """Do this thing's lines go one by one: a building or a drawn flat face that is not shut in a group?"""
+        """Do this thing's lines go one by one: a building, a drawn flat face or a 3D line not shut in a group?"""
         if key[0] == "model":
-            return line_erase.is_drawn_face(self.project.model(key[1])) and (
+            m = self.project.model(key[1])
+            return m is not None and (is_lines(m) or line_erase.is_drawn_face(m)) and (
                 not self.project.groups or self._group_target("model", key[1]) is None)
         return self._loose(key[1])
 
     def _er_take_line(self, key, x, y, hit) -> bool:
         """The line of *key* under the mouse goes, the rest of the thing stays. One undo step."""
         prj = self.project
-        if self._in_plan(x, y):
+        line = key[0] == "model" and is_lines(prj.model(key[1]))
+        if self._in_plan(x, y) and not line:
             self.statusBar().showMessage("Nothing erased: erase lines in the 3D view. To delete the whole thing, select "
                                          "it and press Delete")
             return False
@@ -272,14 +286,16 @@ class EraseEdges:
         if key[1] in locked[1 if key[0] == "model" else 0]:
             self.statusBar().showMessage("That is on a locked layer: unlock it to erase it")
             return False
-        found = self._er_segment(key, x, y, hit)
+        found = self._er_piece(key[1], x, y) if line else self._er_segment(key, x, y, hit)
         if found is None:
             self.statusBar().showMessage(HOW_TO_DELETE)
             return False
         a, b, q = found
         chosen = (set(self._selected_building_ids()), set(self.selected_models))
         try:
-            if key[0] == "model":
+            if line:
+                what = "open" if line_erase.erase_piece(prj, key[1], q) else "gone"
+            elif key[0] == "model":
                 got = line_erase.erase_side(prj, key[1], q, self._hidden_now()[1] | set(self.outside_context()[1]))
                 what = "shared" if got["what"] == "joined" else got["what"]
             else:

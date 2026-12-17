@@ -142,8 +142,8 @@ class FindBox(QtWidgets.QLineEdit):
         self.setPlaceholderText("Find a tool…")
         self.setToolTip("Find a tool or command: type a few words, Enter runs the first match  (Ctrl+K)")
         self.setClearButtonEnabled(True)
-        self.setMinimumWidth(140)
-        self.setMaximumWidth(220)
+        self.setMinimumWidth(120)
+        self.setMaximumWidth(160)
         self.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
         self._search_icon = self.addAction(QtGui.QIcon(), QtWidgets.QLineEdit.LeadingPosition)
         self._source: Callable[[], list[Entry]] = lambda: []

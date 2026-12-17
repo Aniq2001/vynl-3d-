@@ -114,6 +114,140 @@ def accept_face_hit(hit_pos, hit_normal, pos, direction, t_now, tol_deg: float =
     return abs(level_along(pos, direction, hit_pos) - float(t_now)) > eps
 
 
+def solid_faces(solid, owner: str, key_prefix: tuple = (), skip=()) -> list[FlushFace]:
+    """Every face of a solid.Solid as a FlushFace (its outer loop as the outline), but those in *skip*."""
+    skip = {int(i) for i in skip}
+    N = solid.normals()
+    out = []
+    for f in range(len(solid.faces)):
+        if f in skip:
+            continue
+        ring = np.array(solid.loop_points(f, 0), float)
+        if len(ring) < 3:
+            continue
+        n = np.array(N[f], float)
+        out.append(FlushFace(ring[0], n, ring, owner, "Roof" if n[2] > 0.99 else "", (*key_prefix, f)))
+    return out
+
+
+def box_faces(lo, hi, owner: str, key_prefix: tuple = ()) -> list[FlushFace]:
+    """The six faces of the axis-aligned box lo–hi (a model's bounds)."""
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    out = []
+    for axis in range(3):
+        a, b = [i for i in range(3) if i != axis]
+        for side, at in ((-1.0, lo[axis]), (1.0, hi[axis])):
+            ring = np.zeros((4, 3))
+            ring[:, axis] = at
+            ring[:, a] = (lo[a], hi[a], hi[a], lo[a])
+            ring[:, b] = (lo[b], lo[b], hi[b], hi[b])
+            n = np.zeros(3)
+            n[axis] = side
+            out.append(FlushFace(ring[0], n, ring, owner, "Roof" if axis == 2 and side > 0 else "",
+                                 (*key_prefix, 2 * axis + (side > 0))))
+    return out
+
+
+def _seen_along(outline, axes, shift=None):
+    """The outline projected onto the plane across the drag line (axes u, v), as a Shapely geometry."""
+    from shapely.geometry import LineString, Point, Polygon
+
+    p = np.asarray(outline, float)
+    if shift is not None:
+        p = p + np.asarray(shift, float)
+    u, v = axes
+    xy = np.column_stack([p @ u, p @ v])
+    uniq = np.unique(np.round(xy, 9), axis=0)
+    if len(uniq) == 1:
+        return Point(uniq[0])
+    poly = Polygon(xy)
+    if poly.is_valid and poly.area > 1e-9:
+        return poly
+    return LineString(xy).envelope if len(uniq) > 2 else LineString(uniq)
+
+
+def near_faces(faces, moving, direction, reach: float = NEAR_REACH_M, tol_deg: float = PARALLEL_DEG) -> list:
+    """The faces of *faces* parallel to the drag line's crossing plane (normal along *direction*) whose outlines,
+    seen along *direction*, come within *reach* of the outline of any of the *moving* faces."""
+    from shapely import STRtree
+
+    from .solid import face_axes
+
+    d = _unit(direction)
+    if d is None or not moving:
+        return []
+    axes = face_axes(d)
+    cands = [f for f in faces if is_parallel(f.normal, d, tol_deg)]
+    if not cands:
+        return []
+    shapes = [_seen_along(f.outline, axes) for f in cands]
+    tree = STRtree(shapes)
+    found = set()
+    for m in moving:
+        g = _seen_along(m.outline, axes)
+        for i in tree.query(g.buffer(reach)):
+            if shapes[int(i)].distance(g) <= reach + 1e-9:
+                found.add(int(i))
+    return [cands[i] for i in sorted(found)]
+
+
+def magnet_level(faces, pos, direction, t: float, tol_m: float, offsets=(0.0,), skip_zero: bool = True):
+    """(t, face) the drag snaps to so a moving face (at *offsets* along the drag from *pos*) is flush with one of
+    *faces*, the nearest to *t* within *tol_m*; None when none is near. With *skip_zero*, never where it started."""
+    best = None
+    for f in faces:
+        lvl = level_along(pos, direction, f.point)
+        for o in offsets:
+            tf = lvl - float(o)
+            if skip_zero and abs(tf) < 1e-6:
+                continue
+            gap = abs(tf - float(t))
+            if gap <= tol_m and (best is None or gap < best[0]):
+                best = (gap, tf, f)
+    return None if best is None else (best[1], best[2])
+
+
+def flush_slide(delta_xy, line_dir, moving_walls, walls, tol_for, reach: float = NEAR_REACH_M,
+                max_deg: float = SLIDE_MAX_DEG):
+    """A horizontal move *delta_xy* nudged so a wall of the moving items is flush with a parallel wall nearby:
+    (new delta, wall) or None. Free (*line_dir* None): straight across the wall. Along an inferred *line_dir*: the
+    distance along it, when it is within *max_deg* of the wall's normal. *tol_for(n)*: the pull in metres across n."""
+    from .solid import face_axes
+
+    delta = np.asarray(delta_xy, float)[:2]
+    u = None if line_dir is None else _unit(np.asarray(line_dir, float)[:2])
+    if line_dir is not None and u is None:
+        return None
+    shift = np.array([delta[0], delta[1], 0.0])
+    best = None
+    for w in walls:
+        n = _unit(np.asarray(w.normal, float)[:2])
+        if n is None or abs(float(w.normal[2])) >= 0.1:
+            continue
+        n3 = np.array([n[0], n[1], 0.0])
+        axes = face_axes(n3)
+        tol = float(tol_for(n3))
+        seen_w = None
+        for mw in moving_walls:
+            if abs(float(mw.normal[2])) >= 0.1 or not is_parallel(mw.normal, w.normal):
+                continue
+            g = float(np.dot(np.asarray(w.point, float)[:2] - (np.asarray(mw.point, float)[:2] + delta), n))
+            if abs(g) > tol or (best is not None and abs(g) >= best[0]):
+                continue
+            if u is None:
+                cand = delta + g * n
+            else:
+                c = float(np.dot(u, n))
+                if abs(c) < math.cos(math.radians(max_deg)):
+                    continue
+                cand = delta + (g / c) * u
+            seen_w = seen_w if seen_w is not None else _seen_along(w.outline, axes)
+            if _seen_along(mw.outline, axes, shift).distance(seen_w) > reach + 1e-9:
+                continue
+            best = (abs(g), cand, w)
+    return None if best is None else (best[1], best[2])
+
+
 def with_level_note(msg: str, note: str | None) -> str:
     """*msg* with the snap's note before its typing hint (`` · type ...``), else at its end."""
     if not note:

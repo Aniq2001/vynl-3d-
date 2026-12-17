@@ -1,19 +1,27 @@
 """Level snap (pure geometry): a drag along a line snaps to the level of a pointed-at point, a parallel face nearby
 pulls the dragged face flush (magnet), and a building slid sideways goes flush with a neighbour's wall."""
 import math
+import time
 
 import numpy as np
 import pytest
+from shapely.geometry import box
 
 from postterra_sketchmapper.level_snap import (
     accept_face_hit,
+    box_faces,
     crossing_scene,
     edge_crosses,
+    flush_slide,
     is_parallel,
     level_along,
+    magnet_level,
+    near_faces,
+    solid_faces,
     with_level_note,
 )
 from postterra_sketchmapper.pinpoint3d import SceneSnap3D
+from postterra_sketchmapper.solid import Solid
 
 
 # --------------------------------------------------------------------------- target rules
@@ -82,3 +90,86 @@ def test_with_level_note_goes_before_the_typing_hint():
     assert with_level_note("Edge raised 1.50 m", "flush with Building #2") == "Edge raised 1.50 m · flush with Building #2"
     assert with_level_note("x", None) == "x"
     assert with_level_note("x", "") == "x"
+
+
+# --------------------------------------------------------------------------- faces, magnet, flush slide
+def _faces_facing(faces, n):
+    return [f for f in faces if np.allclose(f.normal, n, atol=1e-9)]
+
+
+def _b1_east():
+    b1 = Solid.from_prism(box(0, 0, 10, 6), 0.0, 6.0)
+    return _faces_facing(solid_faces(b1, "Building #1"), (1, 0, 0))
+
+
+def test_solid_faces_and_box_faces_cover_every_face():
+    b1 = Solid.from_prism(box(0, 0, 10, 6), 0.0, 6.0)
+    faces = solid_faces(b1, "Building #1", key_prefix=("b", 1))
+    assert len(faces) == len(b1.faces) == 6
+    assert [f.key for f in faces] == [("b", 1, i) for i in range(6)]
+    assert sum(f.name == "Roof" for f in faces) == 1
+    assert len(solid_faces(b1, "Building #1", skip=(0, 1))) == 4
+    bf = box_faces((0, 0, 0), (1, 2, 3), "Model #1", key_prefix=("m", 1))
+    assert len(bf) == 6 and all(f.outline.shape == (4, 3) for f in bf)
+    assert sorted(round(float(f.normal @ (0, 0, 1)), 6) for f in bf) == [-1, 0, 0, 0, 0, 1]
+
+
+def test_magnet_level_snaps_flush_within_tolerance():
+    b2 = Solid.from_prism(box(10.5, 0, 14, 6), 0.0, 4.0)
+    cands = near_faces(solid_faces(b2, "Building #2"), _b1_east(), (1, 0, 0))
+    t, face = magnet_level(cands, (10, 3, 3), (1, 0, 0), 0.46, 0.08)
+    assert t == pytest.approx(0.5) and face.owner == "Building #2"
+    assert magnet_level(cands, (10, 3, 3), (1, 0, 0), 0.40, 0.08) is None
+
+
+def test_near_faces_ignores_far_parallel_faces():
+    far = Solid.from_prism(box(10.47, 50, 13, 56), 0.0, 6.0)
+    assert near_faces(solid_faces(far, "Building #3"), _b1_east(), (1, 0, 0)) == []
+
+
+def test_near_faces_reaches_one_metre():
+    near = Solid.from_prism(box(10.5, 6.9, 13, 9), 0.0, 6.0)  # 0.9 m beside B1's east wall, seen along x
+    beyond = Solid.from_prism(box(10.5, 7.2, 13, 9), 0.0, 6.0)  # 1.2 m beside
+    assert len(near_faces(solid_faces(near, "N"), _b1_east(), (1, 0, 0))) == 2
+    assert near_faces(solid_faces(beyond, "F"), _b1_east(), (1, 0, 0)) == []
+
+
+def test_magnet_offsets_for_moving_items_and_skip_zero():
+    roof_at_6 = _faces_facing(box_faces((0, 0, 0), (5, 5, 6), "Building #1"), (0, 0, 1))
+    t, _ = magnet_level(roof_at_6, (0, 0, 3.0), (0, 0, 1), 0.97, 0.08, offsets=(-3.0, 2.0))
+    assert t == pytest.approx(1.0)  # the moving box's top (offset 2.0) meets z = 6.0
+    own_plane_face = _b1_east()
+    assert magnet_level(own_plane_face, (10, 3, 3), (1, 0, 0), 0.03, 0.08) is None  # its own plane: t_f == 0
+    assert magnet_level(own_plane_face, (10, 3, 3), (1, 0, 0), 0.03, 0.08, skip_zero=False)[0] == pytest.approx(0.0)
+
+
+def _slide_scene():
+    moving = Solid.from_prism(box(0, 0, 4, 4), 0.0, 4.0)
+    other = Solid.from_prism(box(10.5, 0, 14, 4), 0.0, 4.0)
+    walls_of = lambda s, o: [f for f in solid_faces(s, o) if abs(f.normal[2]) < 0.1]
+    return walls_of(moving, "Moving"), walls_of(other, "Building #2")
+
+
+def test_flush_slide_free_and_along_a_direction():
+    moving_walls, walls = _slide_scene()
+    new, w = flush_slide((6.45, 0.3), None, moving_walls, walls, lambda n: 0.08)
+    assert new == pytest.approx((6.5, 0.3)) and w.owner == "Building #2"
+    new, _ = flush_slide((6.45, 0.0), (1.0, 0.0), moving_walls, walls, lambda n: 0.08)  # red axis kept
+    assert new == pytest.approx((6.5, 0.0))
+    assert flush_slide((6.45, 0.3), (0.0, 1.0), moving_walls, walls, lambda n: 0.08) is None  # along the wall
+    assert flush_slide((6.30, 0.3), None, moving_walls, walls, lambda n: 0.08) is None  # 0.2 m off: too far
+
+
+def test_flush_slide_ignores_walls_beyond_reach():
+    moving_walls, _ = _slide_scene()
+    far = [f for f in solid_faces(Solid.from_prism(box(10.5, 30, 14, 34), 0.0, 4.0), "Far") if abs(f.normal[2]) < 0.1]
+    assert flush_slide((6.45, 0.3), None, moving_walls, far, lambda n: 0.08) is None
+
+
+def test_near_faces_is_fast_on_a_city():
+    faces = [f for i in range(2000) for f in box_faces((i * 20.0, 0, 0), (i * 20.0 + 8, 8, 6), f"B{i}")]
+    moving = _faces_facing(box_faces((0, 20, 0), (8, 28, 6), "M"), (0, 0, 1))
+    t0 = time.perf_counter()
+    near = near_faces(faces, moving, (0, 0, 1))
+    assert time.perf_counter() - t0 < 0.5
+    assert near == []  # every roof is 12 m or more away, seen from above

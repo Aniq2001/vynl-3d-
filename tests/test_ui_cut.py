@@ -433,6 +433,7 @@ def test_the_windows_undo_and_redo_cancel_a_cut_under_way_first(host):
     from postterra_sketchmapper import gui
 
     host._drag = None
+    host._held_undone = lambda: False  # nothing follows the mouse (ui/click_drags.py)
     close_a_circle(host)
     push_to(host, -0.2)
 

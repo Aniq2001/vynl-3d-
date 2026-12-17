@@ -122,7 +122,9 @@ Memory 12.4 / 15.7 GB  ▴ Command: [            ]  SNAP GRID ORTHO OSNAP   mess
   into it). Type a few words, in any order: every tool, camera tool, side panel and menu command that has them is listed
   under the box with its icon, where it lives and its key; words in a tool's description count too, so "door" finds
   Designs…. **Enter** runs the first one (↑ ↓ choose another), a click runs any row, **Esc** clears the box.
-* **Top bar**: **New**, **Open**, **Save**, **Save as** and **Import 3D model** have buttons after the file's name.
+* **Top bar**: **New**, **Open**, **Save**, **Save as**, **Import 3D model**, the
+  **TIFF / GeoTIFF Photo Studio** and **Put an aerial photo or GeoTIFF map under the design** have buttons after the
+  file's name.
   **☰** opens the **menu panel**: a search box across the top, the sections (File, Edit,
   Workflow, Tools, View, Help) down the left, and the chosen section's commands on the right with their icons and
   shortcuts; on/off settings are switches, one-of-several choices have a dot, and File starts with big **New, Open,

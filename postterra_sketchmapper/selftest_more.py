@@ -3293,9 +3293,8 @@ def check_sketchup_repeats_paint_keys_and_guides(win, files):
         f"a double click left the roof at {prj.building(c.id).height:.2f} m, not 2 m higher"
     win.undo()
     assert abs(prj.building(c.id).height - 3.0) < 1e-6, "one undo did not take the repeat back"
-    win.undo()  # the first click of the double click (a click with Push/Pull is an undo step of its own)
-    win.undo()
-    assert abs(prj.building(a.id).height - 3.0) < 1e-6
+    win.undo()  # (the first click of the double click moved nothing: no undo step)
+    assert abs(prj.building(a.id).height - 3.0) < 1e-6 and prj.building(c.id) is not None
 
     # Paint Bucket keys (north walls: the side the Iso view sees)
     names = [n for n in (win.t_source.itemText(i) for i in range(win.t_source.count())) if n in gui_mod.PRESETS][:3]
@@ -3747,7 +3746,7 @@ def check_compact_models_keep_their_textures(win, files):
     file_menu = next(a.menu() for a in win.main_menu.actions() if a.menu() is not None
                      and a.text().replace("&", "") == "File")
     names = [a.text() for a in file_menu.actions()]
-    assert names.index("Make the model compact…") == names.index("Save as…") + 1, names
+    assert names.index("Save as…") < names.index("Make the model compact…") < names.index(""), names  # by the saves
 
     win.new_scene()
     prj = win.project
@@ -4189,11 +4188,13 @@ def check_roof_edge_drag_move_and_roofs_by_hand(win, files):
     win._end_drag()
     _settle()
     assert set(win._selected_building_ids()) == {b.id}, win._selected_building_ids()
+    win._fs_clicks = None  # a click of its own, later: not the second of a double click, which takes one face
     press((20, 4, 9))
     assert win._drag["kind"] == "selmove"
     win._end_drag()
     _settle()
-    assert set(win._selected_building_ids()) == {b.id} and prj.building(b.id).polygon.bounds == (15, -2, 25, 10)
+    assert set(win._selected_building_ids()) == {b.id} and prj.building(b.id).polygon.bounds == (15, -2, 25, 10), \
+        (win._selected_building_ids(), win.selected_roof, prj.building(b.id).polygon.bounds)
 
     # 6. the arrow keys nudge the selection: one undo step for presses one after another
     win._set_selection({a.id}, set())

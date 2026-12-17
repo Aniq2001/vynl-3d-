@@ -26,6 +26,7 @@ SECTION_ICONS = {"file": "file", "map": "map", "3d warehouse": "building-warehou
 ACTION_ICONS = (
     ("new empty scene", "file-plus"), ("open project", "folder-open"), ("save project", "device-floppy"),
     ("save as", "device-floppy-plus"), ("new model", "file-plus"),
+    ("tiff / geotiff photo studio", "photo-studio"), ("put an aerial photo", "photo-on-ground"),
     ("open a scan", "focus-2"), ("import 3d model", "cube"), ("import dxf", "polygon"),
     ("export 3d model", "download"), ("export for maps", "map"), ("location on earth", "map"),
     ("sketchup files", "cube"), ("add a sample model", "cube"), ("try the demo scan", "player-play"),

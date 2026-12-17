@@ -2399,15 +2399,15 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         if _features.enabled("floorplan"):
             m.addAction(self.floorplan_pic_act)
         m.addAction("Auto Floor Plan Generator…", lambda *_: self.open_smart_automations(initial_search="Floor Plan"))
-        m.addAction("TIFF / GeoTIFF Photo Studio… (Cut & Enhance)", lambda *_: self.open_tiff_studio())
+        m.addAction("TIFF / GeoTIFF Photo Studio… (Cut && Enhance)", lambda *_: self.open_tiff_studio())
         def _open_bom(*_):
             from .ui import bom_dialog
             bom_dialog.open_bom_dialog(self)
-        m.addAction("Framing & BOM Calculator…", _open_bom)
+        m.addAction("Framing && BOM Calculator…", _open_bom)
         def _open_stages(*_):
             from .ui import stages_dialog
             stages_dialog.open_stages_dialog(self)
-        m.addAction("Build Stages & Guide…", _open_stages)
+        m.addAction("Build Stages && Guide…", _open_stages)
         try:  # 3D property showcase cards & offline photo/floorplan gallery
             from .ui import showcase_overlay
             showcase_overlay.add_menu_entry(m, self)

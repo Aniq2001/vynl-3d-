@@ -104,6 +104,7 @@ def win(qapp, tmp_path, monkeypatch):
     from postterra_sketchmapper import gui
 
     w = gui.MainWindow()
+    w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w.synchronous = True
     w.snap.setCurrentIndex(max(0, w.snap.findData(0.0)))  # no snap step unless a test sets one
     yield w

@@ -36,6 +36,7 @@ def win(qapp, tmp_path, monkeypatch):
 
     monkeypatch.setattr(gui, "joined", keep)
     w = gui.MainWindow()
+    w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w.made = made
     w.synchronous = True
     w._create_building(box(0, 0, 10, 6))

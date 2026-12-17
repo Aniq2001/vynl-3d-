@@ -134,6 +134,8 @@ class ClickDrags:
         self._drag_proxy_cleanup()
         self._drag = None
         self._clear_lock_line()
+        if hasattr(self, "_level_end"):
+            self._level_end()  # the level snap's dotted line and dot (ui/level_snap_tools.py)
         self._live_clear()
         self._after_model_change()
         return True

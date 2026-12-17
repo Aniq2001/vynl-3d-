@@ -101,6 +101,9 @@ from .ui.freemove_tools import FreeMoveTools
 from .ui.rectaxes import RectAxes
 from . import rectdraw
 from .ui.selectmove import SelectMove
+from .ui.face_editing import FaceEditing  # before MoreTools: clicks on faces, Push/Pull on models
+from .ui.face_select import FaceSelect
+from .ui.shape_tools import ShapeTools
 from .ui.more_drawing import MoreDrawing  # before MoreTools: clicks, typed points, and drawing the free lines
 from .ui.more_editing import MoreEditing  # first: it hands on with super() (clicks, typed sizes, Repeat)
 from .ui.more_looks import MoreLooks  # looks, colour by tag, sun study, own shortcut keys, command scripts
@@ -490,7 +493,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(MoreLooks, MoreEditing, MoreDrawing, MoreTools, ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, FaceEditing, MoreTools, ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SafeSave, SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
@@ -6678,6 +6681,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, MoreTools, ToolbarCustomiz
         """Delete key: the sticker selected in its list, else the selected buildings, else the sticker."""
         if self.placed_list.hasFocus() and self.current_sticker() is not None:
             self.delete_sticker()
+        elif self.delete_chosen_faces():  # faces and edges chosen one by one (ui/face_select.py)
+            pass
         elif self.delete_selected_label():  # a measurement, dimension or text label (ui/labelpick.py)
             pass
         elif self.delete_edited_roof() or self.delete_selected_roof():  # just the roof (ui/rooftools.py, roofsel.py)

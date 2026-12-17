@@ -450,6 +450,13 @@ Every function is in a menu and has a typed command (in brackets). HELP lists th
   (WELDLINES, BREAKCURVE, DIVIDECURVE, MEETLINES, ROUNDLINES), the centre of an arc (ARCCENTRE), lines where things cross
   (CROSSLINES), RING, LOFT between outlines, smooth or simplify a model (SMOOTHMODEL, SIMPLIFYMODEL) and SOFTEDGES.
   Free lines are exported with the 3D outlines as DXF (or LINESDXF).
+- **Tools › Faces and Edges:** models become shapes whose faces can be edited, and back (EDITMODEL, TOMODEL; Push/Pull
+  does it by itself on a model of up to 3,000 faces). In Select a double click takes one face, a triple click the whole
+  object; Select Faces and Edges (PICKFACES) makes one click do it. What is chosen can be moved, pushed, painted, copied,
+  deleted and grown (MOVEFACES, PUSHFACES, PAINTFACES, COPYFACES, DELETEFACES, GROWFACES, CLOSEHOLES). Follow or carve
+  along lines and edges (FOLLOWPATH, CARVEPATH); bend, taper and twist (BENDMODEL, TAPERMODEL, TWISTMODEL); lines onto a
+  terrain and the terrain cut along them (DRAPELINES, CUTTERRAIN); a section cut as a group (SECTIONLINES); a door or
+  window stretched to the opening you click (FITOPENING); UNGLUE and GLUEAGAIN.
 - **Tools › Materials and pictures:** Materials in the model (MATERIALS: change one and every face that has it changes,
   areas, replace, save the list), RAL Classic colours (RAL, approximate), one picture over the whole selection
   (SPREADPICTURE), a texture round the walls (WRAPWALLS) and Paint on a surface with a brush (SURFACEPAINT).
@@ -1240,7 +1247,7 @@ single faces). Opening an older `.skp` file before the SDK is there opens the sa
 * Shadows fall on the ground only. Sun times are local solar time (12:00 = sun highest), north is +Y.
 * STL, PLY, OFF and 3MF keep colours but not textures; OBJ, GLB/glTF and Collada keep textures. SketchUp files read
   without the SDK come in with colours, not textures.
-* Groups and components: a glued copy stays where it is placed (it doesn't slide along the face later); cut opening
+* Groups and components: a copy glued to a wall slides along it when it is dragged or nudged (MOVE with typed points is free); cut opening
   cuts building walls only, the shape of the component seen from the face, without reveal faces; components that hold
   buildings stay upright; a change to one copy reaches the other copies when the edit ends, not during a drag; groups
   don't have tags of their own. *Always face camera* follows the main 3D view; models cast shadows only as face-camera

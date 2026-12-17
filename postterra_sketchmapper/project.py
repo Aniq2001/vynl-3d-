@@ -4439,7 +4439,14 @@ class Project(GroupOps):
     def move_items(self, bids, mids, dx: float, dy: float, dz: float = 0.0, checkpoint: bool = True, base=None):
         """Move buildings and models (with their stickers); dz lifts buildings' base and roof too."""
         d = (_num(dx, "distance"), _num(dy, "distance"), _num(dz, "distance"))
-        self._transform_items(bids, mids, lambda _b: _translation(*d), checkpoint, base)
+        self._transform_items(bids, mids, lambda b: _translation(*self._on_glue(b, d)), checkpoint, base)
+
+    @staticmethod
+    def _on_glue(base, d) -> tuple:
+        """The window drags what is glued to a wall along that wall only (ui/shape_tools.py puts "glue", the wall's
+        normal, in the pose)."""
+        n = base.get("glue")
+        return d if n is None else tuple(float(c) for c in np.asarray(d, float) - n * float(np.dot(d, n)))
 
     def rotate_items(self, bids, mids, angle_deg: float, origin=None, checkpoint: bool = True, base=None):
         """Turn about the vertical axis through *origin* (x, y); default: the middle of the items' box."""

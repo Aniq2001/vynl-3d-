@@ -837,7 +837,7 @@ class GroupOps:
         return g
 
     def _glue_axis_of(self, d: ComponentDef) -> tuple:
-        g = next(iter(self.instances(d.name)), None)
+        g = next((x for x in self.instances(d.name) if any(x.glue_axis)), None)  # (0, 0, 0): unglued (opening_fit.py)
         return g.glue_axis if g is not None else ((0.0, -1.0, 0.0) if d.glue == "vertical" else (0.0, 0.0, 1.0))
 
     def _definitions_around(self, gid) -> set:

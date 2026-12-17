@@ -30,6 +30,7 @@ from . import handoff  # files from a second start (dropped on the icon) come to
 from .qt_env import set_windows_app_id
 from . import warehouse as wh
 from .cad import OutlineCorners  # the snap grid's corners, kept until an outline changes
+from .line_align import LineAlignment, classify_line_alignment
 from .loaders import POINT_EXTS, SUPPORTED_EXTS, OutlineFile, PointCloud, load_file
 from .modeling import (edge_geometry, edge_runs, hard_corners, line_ray_param, nearest_edge, ray_plane_z, rectangle,
                        shadow_polygon, snap_point, sun_direction)
@@ -522,6 +523,11 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._drag = None  # what a drag tool is doing right now (dict), or None
         self._draw_pts = []  # corners clicked so far with Rectangle / Polygon
         self._tape_start = None
+        self._preview_alignment: LineAlignment | None = None
+        self._preview_color: str | None = None
+        self._preview_label_color: str | None = None
+        self._preview_active_kept = None
+        self._preview_active_color: str | None = None
         self._measure_names = []  # the measurements' actors (the project keeps the measurements, ui/labelpick.py)
         self.ground_actor = None
         self.grid_actor = None
@@ -3111,8 +3117,14 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             ren.RemoveActor(self._shadow_actor)
             self._shadow_actor = None
             removed = True
-        for name in ("ground", "grid", "dims", "preview", "preview_label", "shadows"):
+        for name in ("ground", "grid", "dims", "preview", "preview_active", "preview_label", "shadows"):
             self.plotter.remove_actor(name, render=False)
+        self._preview_alignment = None
+        self._preview_kept = None
+        self._preview_color = None
+        self._preview_label_color = None
+        self._preview_active_kept = None
+        self._preview_active_color = None
         if removed:
             ren.update_bounds_axes()
             ren.Modified()
@@ -4066,7 +4078,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         handles = {_addr(a) for a in self._handle_props}
         wanted = {k: p for k, p in wanted.items() if k not in handles}  # the handles belong to the main view
         # a plan view shows its own drawing, plus the scan points (when shown), drawing previews and measurements
-        plan_names = {"preview", "preview_label", *self._measure_names}
+        plan_names = {"preview", "preview_active", "preview_label", *self._measure_names}
         plan_ok = {_addr(a) for name, a in self.plotter.actors.items() if name in plan_names}
         if self.points_actor is not None and self.points_actor.GetVisibility():
             plan_ok.add(_addr(self.points_actor))
@@ -5757,32 +5769,80 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self._pg_clear(render=False)
         if hasattr(self, "_pp_clear"):
             self._pp_clear()
-        for name in ("preview", "preview_label"):
+        for name in ("preview", "preview_active", "preview_label"):
             self.plotter.remove_actor(name, render=False)
+        self._preview_alignment = None
+        self._preview_kept = None
+        self._preview_color = None
+        self._preview_label_color = None
+        self._preview_active_kept = None
+        self._preview_active_color = None
         self.plotter.render()
 
     def _ground_preview_z(self, base_z=None, offset: float = 0.002) -> float:
         """Z elevation for ground drawing previews so cyan lines stay cleanly above any visible GeoTIFF / photo ground."""
         return self._ground_overlay_z(base_z, lift=offset)
 
-    def _show_preview(self, lines, label_pts, labels):
+    def _show_preview(
+        self,
+        lines,
+        label_pts,
+        labels,
+        *,
+        color: str = "#00e5ff",
+        label_color: str = "#00718a",
+        active_line=None,
+        active_color: str | None = None,
+    ):
         mesh = lines_mesh(lines)
         kept_ren, line, label = getattr(self, "_preview_kept", None) or (None, None, None)
         ren = getattr(self.plotter, "renderer", None)
         # the line and label of the last move, if still shown, take the new points and text: taking them out and making
         # them again on every move cost a few ms
-        if (ren is not None and kept_ren is ren and ren.HasViewProp(line) and ren.HasViewProp(label)
-                and set_point_labels(label, label_pts, labels)):
+        if ren is not None and kept_ren is ren and ren.HasViewProp(line) and ren.HasViewProp(label):
             line.GetMapper().GetInput().ShallowCopy(mesh)
+            if color != getattr(self, "_preview_color", None):
+                line.GetProperty().SetColor(*pv.Color(color).float_rgb)
+                self._preview_color = color
+            if label_color != getattr(self, "_preview_label_color", None) or not set_point_labels(label, label_pts, labels):
+                label = self.plotter.add_point_labels(np.asarray(label_pts, float), labels, name="preview_label",
+                                                      font_size=13, text_color="white", shape_color=label_color,
+                                                      shape_opacity=0.85, show_points=False, always_visible=True,
+                                                      reset_camera=False, render=False)
+                self._preview_kept = (ren, line, label)
+                self._preview_label_color = label_color
         else:  # both pieces first, then one frame (each add would otherwise draw a whole frame of its own)
-            line = self.plotter.add_mesh(mesh, color="#00e5ff", line_width=3, pickable=False, name="preview",
+            line = self.plotter.add_mesh(mesh, color=color, line_width=3, pickable=False, name="preview",
                                          reset_camera=False, lighting=False, render=False)
             self._pull_line_in_front(line)
             label = self.plotter.add_point_labels(np.asarray(label_pts, float), labels, name="preview_label",
-                                                  font_size=13, text_color="white", shape_color="#00718a",
+                                                  font_size=13, text_color="white", shape_color=label_color,
                                                   shape_opacity=0.85, show_points=False, always_visible=True,
                                                   reset_camera=False, render=False)
             self._preview_kept = (ren, line, label)
+            self._preview_color = color
+            self._preview_label_color = label_color
+
+        if active_line:
+            act_color = active_color or color
+            act_mesh = lines_mesh(active_line)
+            act_ren, act_line = getattr(self, "_preview_active_kept", None) or (None, None)
+            if ren is not None and act_ren is ren and ren.HasViewProp(act_line):
+                act_line.GetMapper().GetInput().ShallowCopy(act_mesh)
+                if act_color != getattr(self, "_preview_active_color", None):
+                    act_line.GetProperty().SetColor(*pv.Color(act_color).float_rgb)
+                    self._preview_active_color = act_color
+            else:
+                act_line = self.plotter.add_mesh(act_mesh, color=act_color, line_width=3.5, pickable=False,
+                                                 name="preview_active", reset_camera=False, lighting=False,
+                                                 render=False)
+                self._pull_line_in_front(act_line)
+                self._preview_active_kept = (ren, act_line)
+                self._preview_active_color = act_color
+        elif getattr(self, "_preview_active_kept", None) is not None or "preview_active" in getattr(self.plotter, "actors", {}):
+            self.plotter.remove_actor("preview_active", render=False)
+            self._preview_active_kept = None
+            self._preview_active_color = None
         self.plotter.render()
 
     def _update_preview(self, x, y):
@@ -5793,8 +5853,24 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                 return self._guide_preview(x, y)
             b = self._tape_locked(self._tape_point(x, y), x, y)  # an arrow key holds it on an axis
             if b is not None:
-                a = self._tape_start
-                self._show_preview([np.vstack([a, b])], [(a + b) / 2], [f"{np.linalg.norm(b - a):.2f} m"])
+                a = np.asarray(self._tape_start, float)
+                b_arr = np.asarray(b, float)
+                axes_angle = self._infer_axes_angle() if hasattr(self, "_infer_axes_angle") else 0.0
+                lock = getattr(self, "_axis_lock", None)
+                infer_kind = None
+                if lock is not None and lock.get("mode") == "tape" and lock.get("axis") in ("x", "y", "z"):
+                    infer_kind = f"axis_{lock['axis']}"
+                align = classify_line_alignment(a, b_arr, axes_angle=axes_angle, infer_kind=infer_kind)
+                self._preview_alignment = align
+                dist = float(np.linalg.norm(b_arr - a))
+                lbl = f"{dist:.2f} m · {align.label}" if align.aligned and align.label else f"{dist:.2f} m"
+                self._show_preview(
+                    [np.vstack([a, b_arr])],
+                    [(a + b_arr) / 2.0],
+                    [lbl],
+                    color=align.color,
+                    label_color=align.badge_color,
+                )
             return
         p = self._ground_point(x, y)
         if p is None or not self._draw_pts:
@@ -5807,6 +5883,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             poly = self._rect_poly(cur)  # corner to corner, or from the centre (Alt at the start; ui/freerect.py)
             r = np.asarray(poly.exterior.coords)[:, :2]
             x0, y0, x1, y1 = poly.bounds
+            self._preview_alignment = None
             self._show_preview([np.column_stack([r, np.full(len(r), z)])], [[(x0 + x1) / 2, (y0 + y1) / 2, z]],
                                [self._rect_label(cur)])  # its own sides, turned or not (ui/rectaxes.py)
         else:

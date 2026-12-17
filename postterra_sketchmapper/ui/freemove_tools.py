@@ -922,6 +922,8 @@ class FreeMoveTools:
                 u = np.asarray(AXIS_VECTORS[lock_key], float)
                 delta = u * self._level_t(d, o, ray, lambda v: _snap(v, step), direction=u)
             else:
+                if d.get("_lvl_kind") is not None and hasattr(self, "_level_hide"):
+                    self._level_hide()  # the arrow let go: its dotted line and dot go
                 d["_lvl_note"] = d["_lvl_kind"] = None  # not along a line: no level snap
                 delta = free_move_delta(
                     d["pos"], o, ray, view_dir,

@@ -1082,6 +1082,8 @@ class FaceTools:
         prj = self.project
         d["_last_ray"] = (o, ray, snap)
         level_t = getattr(self, "_level_t", None)  # what the cursor points at gives the level (level_snap_tools)
+        if d["kind"] == "edge":  # an edge or a corner has its own snap (ui/edge_drags.py)
+            level_t = None
         t = (level_t(d, o, ray, snap, magnet=not d.get("roofedge")) if level_t is not None
              else snap(line_ray_param(d["pos"], d["dir"], o, ray)))
         if d.get("roofedge"):

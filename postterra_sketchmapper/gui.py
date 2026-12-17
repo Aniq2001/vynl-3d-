@@ -3164,6 +3164,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
                 self._drag = None
                 self._press_pos = None
                 self._clear_lock_line()
+                if hasattr(self, "_level_end"):
+                    self._level_end()  # the level snap's dotted line and dot (ui/level_snap_tools.py)
             if hasattr(self, "_infer_clear"):
                 self._infer_lock = None
                 self._infer_result = None
@@ -6465,6 +6467,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         if d["kind"] == "section":
             return self._section_drag_to(x, y)
         d["_xy"] = (x, y)  # where the mouse is: what it points at gives a line drag its level (ui/level_snap_tools.py)
+        if d.get("kind") == "move" and "_lvl_scene0" not in d and hasattr(self, "_level_start"):
+            self._level_start(d)  # before anything moves (ui/level_snap_tools.py)
         o, ray = self._display_ray(x, y)
         step = self._snap_step()
 

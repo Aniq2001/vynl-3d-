@@ -146,10 +146,28 @@ class LevelSnapTools:
             hb, hm = set(getattr(self, "hidden_ids", ())), set(getattr(self, "hidden_models", ()))
         return {int(i) for i in hb}, {int(i) for i in hm}
 
-    def _level_scene(self, hb, hm):
-        """The pinpoint scene of what is visible: the hover's cached one when it is for the same hidden items."""
+    def _level_start(self, d) -> None:
+        """gui._drag_update, a Move's first frame (nothing moved yet): keep the hover's scene if it is up to date, so
+        an axis lock pressed later in the drag (the items moved by then) need not work the whole scene out again;
+        the moved items are left out of it anyway."""
+        d["_lvl_scene0"] = None
+        if not getattr(self, "osnap_on", True) or not hasattr(self, "_pp_scene_snap"):
+            return
+        try:
+            hb, hm = self._level_hidden()
+            if getattr(self, "_pp_cache", None) is not None and \
+                    getattr(self, "_pp_cache_sig", None) == self._pp_scene_sig(hb, hm):
+                d["_lvl_scene0"] = self._pp_scene_snap()
+        except Exception:
+            d["_lvl_scene0"] = None
+
+    def _level_scene(self, hb, hm, d=None):
+        """The pinpoint scene of what is visible: a Move's from its start (_level_start), else the hover's cached
+        one when it is for the same hidden items."""
         from ..pinpoint3d import extract_scene_snap_3d
 
+        if d is not None and d.get("_lvl_scene0") is not None:
+            return d["_lvl_scene0"]
         if hasattr(self, "_pp_scene_snap") and self._level_hidden() == (hb, hm):
             try:
                 return self._pp_scene_snap()
@@ -166,7 +184,7 @@ class LevelSnapTools:
         if kind == "move":  # items moved along an axis: they and what goes with them are left out
             bids, mids = self._level_moving_ids(d)
             sess["skip_actors"] = (bids, mids)
-            scene = drop_owners(self._level_scene(hb, hm), {("b", i) for i in bids} | {("m", i) for i in mids})
+            scene = drop_owners(self._level_scene(hb, hm, d), {("b", i) for i in bids} | {("m", i) for i in mids})
             sess["scene"] = crossing_scene(scene, direction)
             moving = [f for f in self._level_moving_faces(d) if is_parallel(f.normal, direction)]
             if moving:
@@ -176,9 +194,6 @@ class LevelSnapTools:
                                            moving, direction)
             return sess
         scene = self._level_scene(hb, hm)
-        if kind == "edge":  # an edge or a point raised: the rest of its building counts, the moved points do not
-            sess["scene"] = crossing_scene(scene, direction, drop_points=[d["a"], d["b"]])
-            return sess
         sess["scene"] = crossing_scene(scene, direction)
         if d.get("roofedge"):
             return self._level_roof_side(d, direction, sess, hb, hm)
@@ -486,6 +501,8 @@ class LevelSnapTools:
             actor, cell, p, n = picked
             if owners.moving(actor, cell):
                 return None  # the moving items themselves
+            if self._level_behind_moving(p, o, ray, d, sess, direction, t_raw):
+                return None  # seen through the dragged building / the moving items (they are not picked)
             # the dragged face / moving faces are drawn where the last move put them: not targets there
             last = float(d.get("_lvl_last_t", d.get("t", 0.0)) or 0.0)
             levels = {last + float(off) for off in sess["offsets"]} | {last + float(sess["point_offset"])}
@@ -493,28 +510,47 @@ class LevelSnapTools:
                 return LevelTarget(np.asarray(p, float), "on_face", "On Face", owners(actor, cell))
         return None
 
-    @staticmethod
-    def _level_behind_moving(p, o, ray, d, sess, direction, t_raw: float = 0.0) -> bool:
-        """Is *p* behind the dragged face / moving items, seen along the ray: where they are drawn now, or where the
-        mouse is taking them (*t_raw* along the drag)?"""
-        moving = sess.get("moving") or []
-        if not moving:
-            return False
+    def _level_behind_moving(self, p, o, ray, d, sess, direction, t_raw: float = 0.0) -> bool:
+        """Is *p* behind what is dragged, seen along the ray: the dragged building as it is drawn now (and its face
+        where the mouse is taking it, *t_raw* along the drag), or the moving items (where they are drawn now and where
+        the mouse is taking them)? They are not in the pick, so a pick or a point finds what is behind them."""
+        r = _unit(ray)
+        o = np.asarray(o, float)
+        depth = float(np.dot(np.asarray(p, float) - o, r))
+        for ring in self._level_blockers(d, sess, direction, t_raw):
+            s = ray_hits_polygon(o, r, ring)
+            if s is not None and s < depth - 1e-3:
+                return True
+        return False
+
+    def _level_blockers(self, d, sess, direction, t_raw: float):
+        """The outlines (placed) that hide what is behind them during this drag (_level_behind_moving)."""
         u = np.asarray(direction, float)
         if d.get("kind") == "move":
             last = np.zeros(3)
             last[: len(d.get("last") or ())] = d.get("last") or ()
-            shifts = (last, u * float(t_raw))
-        else:
-            shifts = (u * float(d.get("t", 0.0) or 0.0), u * float(t_raw))
-        r = _unit(ray)
-        depth = float(np.dot(np.asarray(p, float) - np.asarray(o, float), r))
-        for shift in shifts:
-            for f in moving:
-                s = ray_hits_polygon(o, r, np.asarray(f.outline, float) + shift)
-                if s is not None and s < depth - 1e-3:
-                    return True
-        return False
+            faces = self._level_moving_faces(d)  # all of them, not only those across the drag
+            for shift in (last, u * float(t_raw)):
+                for f in faces:
+                    yield np.asarray(f.outline, float) + shift
+            return
+        for f in sess.get("moving") or []:  # the dragged face where the mouse is taking it
+            yield np.asarray(f.outline, float) + u * float(t_raw)
+        ids = d.get("ids") or ()
+        if ids:  # the dragged building as it is drawn now (the live preview while a face is pushed)
+            for f in self._level_drawn_faces(int(ids[0])):
+                yield np.asarray(f.outline, float)
+
+    def _level_drawn_faces(self, bid: int) -> list:
+        prj = self.project
+        try:
+            b = prj.building(bid)
+            s = self._live_solid(b) if (b is not None and hasattr(self, "_live_solid")) else None
+            if s is None:
+                s = prj.view_solid(bid)
+            return solid_faces(s, "")
+        except Exception:
+            return []
 
     def _level_near_cursor(self, p, x, y, tol_px: float, ren=None) -> bool:
         """Is world point *p* within *tol_px* of the cursor, on the screen the drag is measured on?"""

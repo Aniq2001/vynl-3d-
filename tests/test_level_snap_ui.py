@@ -169,6 +169,25 @@ def _two_blocks(win, h1=6.0, h2=4.0):
     return b1.id, b2.id
 
 
+def test_edge_raise_goes_to_a_point_under_the_mouse_by_the_edge_drags_own_snap(win, monkeypatch):
+    """Edges and corners have their own snap since main's ui/edge_drags.py: the level snap stands aside (no dotted
+    line, no second answer), and the tester's case still works."""
+    from postterra_sketchmapper.pinpoint3d import PinpointHit
+    from postterra_sketchmapper.ui.level_snap_tools import LINE_NAME
+
+    b1, b2 = _two_blocks(win, h2=7.5)
+    win.set_mode("movebld")
+    d = _edge_drag(win, b1)
+    d["lock"] = "z"
+    hit = PinpointHit(np.array([10.5, 0.0, 7.5]), "endpoint", "Endpoint", "#16a34a", 0.0, owner_key=("building", b2))
+    monkeypatch.setattr(win, "pinpoint_pick_3d", lambda *a, **k: hit)
+    called = []
+    monkeypatch.setattr(win, "_level_t", lambda *a, **k: called.append(1) or 0.0)
+    _drag(win, d, 0.4)
+    assert float(win.project.view_solid(b1).vertices[:, 2].max()) == pytest.approx(7.5, abs=1e-9)
+    assert called == [] and LINE_NAME not in win.plotter.actors
+
+
 def _edge_drag(win, b1):
     a, b = np.array([10.0, 0.0, 6.0]), np.array([10.0, 6.0, 6.0])  # B1's top east edge
     d = {"kind": "edge", "ids": [b1], "a": a, "b": b, "pos": np.array([10.0, 3.0, 6.0]),
@@ -177,24 +196,8 @@ def _edge_drag(win, b1):
     return d
 
 
-def test_edge_raise_to_other_buildings_level(win, monkeypatch):
-    b1, _b2 = _two_blocks(win, h2=7.5)
-    win.set_mode("movebld")
-    d = _edge_drag(win, b1)
-    _target(win, monkeypatch, (10.5, 0.0, 7.5))
-    msg = _drag(win, d, 0.4)
-    assert float(win.project.view_solid(b1).vertices[:, 2].max()) == pytest.approx(7.5, abs=1e-9)
-    assert "level with Endpoint (Building #2)" in msg
 
 
-def test_edge_raise_session_drops_the_moved_points(win):
-    b1, _b2 = _two_blocks(win)
-    d = _edge_drag(win, b1)
-    sess = win._level_session(d, d["dir"])
-    ends = sess["scene"].endpoints
-    assert len(ends) and not any(np.allclose(p, d["a"]) or np.allclose(p, d["b"]) for p in ends)
-    assert any(np.allclose(p, (0.0, 0.0, 6.0)) for p in ends)  # the rest of its own building still counts
-    assert sess["faces"] == []  # edge raises: point-to-snap only
 
 
 def test_box_height_drag_snaps_to_level(win, monkeypatch):
@@ -496,10 +499,6 @@ def test_dragged_face_midpoints_and_centre_are_not_targets(win):
     assert not any(np.allclose(q, (10, 3, 3)) for q in sc.centers)
 
 
-def test_raised_edges_midpoint_is_not_a_target(win):
-    b1, _b2 = _two_blocks(win)
-    d = _edge_drag(win, b1)
-    assert not any(np.allclose(q, (10, 3, 6)) for q in win._level_session(d, d["dir"])["scene"].midpoints)
 
 
 def test_a_snap_error_never_breaks_the_drag(win, monkeypatch):
@@ -552,3 +551,56 @@ def test_an_edited_building_is_still_a_target(win):
     prj.buildings[i] = _with_solid(prj.buildings[i], _solid_of(prj.buildings[i]))  # as after a Push/Pull on it
     keys = {f.key[:2] for f in win._level_session(d, d["dir"])["faces"]}
     assert ("b", b2) in keys
+
+
+
+def test_an_axis_lock_mid_move_reuses_the_scene_from_the_drag_start(win, monkeypatch):
+    import postterra_sketchmapper.pinpoint3d as p3
+    import postterra_sketchmapper.ui.pinpoint_tools as ppt
+
+    b1 = win.project.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0).id
+    win.project.add_building(box(30, 0, 34, 4), 3.0, base_z=0.0)
+    win._after_model_change()
+    win.set_mode("movebld")
+    win.project.checkpoint()
+    win._pp_scene_snap()  # the hover has worked the scene out before the press
+    calls = []
+    real = p3.extract_scene_snap_3d
+    counted = lambda *a, **k: calls.append(1) or real(*a, **k)  # noqa: E731
+    monkeypatch.setattr(p3, "extract_scene_snap_3d", counted)
+    monkeypatch.setattr(ppt, "extract_scene_snap_3d", counted)
+    pos = np.array([10.0, 3.0, 3.0])
+    d = {"kind": "move", "ids": [b1], "mids": [], "pos": pos, "origin": pos[:2].copy(), "copy": None, "a0": 0.0,
+         "axis": "z", "r0": 1.0, "lock": None, "base": win.project.item_pose([b1], [])}
+    win._drag = d
+    for dx in (0.5, 1.0):  # it moves first: the scene the hover worked out is out of date now
+        win._drag_update(*_screen(pos + (dx, 0.0, 0.0))[:2])
+    d["lock"] = "z"  # then an arrow key holds it to the blue axis
+    win._drag_update(*_screen(pos + (1.0, 0.0, 0.5))[:2])
+    assert d.get("_lvl") and calls == []
+
+
+def test_a_cancelled_drag_takes_the_dotted_line_away(win, monkeypatch):
+    from postterra_sketchmapper.ui.level_snap_tools import LINE_NAME
+
+    _b1, _b2, _o, d = _east_push(win)
+    _target(win, monkeypatch, (10.5, 0.0, 6.0))
+    _drag(win, d, 0.46)
+    assert LINE_NAME in win.plotter.actors
+    win.set_mode("select")  # another tool mid-drag
+    assert LINE_NAME not in win.plotter.actors
+
+
+def test_letting_go_of_the_axis_lock_takes_the_dotted_line_away(win, monkeypatch):
+    from postterra_sketchmapper.ui.level_snap_tools import LINE_NAME
+
+    win.project.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
+    mid = _cube_model(win.project, 2.0, -5.0, 0.0)
+    win._after_model_change()
+    d = _blue_move(win, mid, (2.5, -4.5, 1.0))
+    _target(win, monkeypatch, (10.0, 0.0, 6.0), owner="Building #1")
+    _move_drag(win, d, 3.3)
+    assert LINE_NAME in win.plotter.actors
+    d["lock"] = None  # the arrow let go
+    _move_drag(win, d, 3.0)
+    assert LINE_NAME not in win.plotter.actors

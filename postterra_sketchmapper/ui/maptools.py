@@ -169,7 +169,7 @@ class MapTools:
         if hasattr(self, "cancel_command"):
             self.cancel_command(quiet=True)
         spin = getattr(self, "new_h", None)  # outlines with no height in the file get the drawing height
-        height = float(spin.value()) if spin is not None else 6.0
+        height = (float(spin.value()) if spin is not None else 0.0) or 6.0
         prj = self.project
 
         def work():
@@ -202,7 +202,7 @@ class MapTools:
         if hasattr(self, "cancel_command"):
             self.cancel_command(quiet=True)
         spin = getattr(self, "new_h", None)  # outlines with no height in the file get the drawing height
-        height = float(spin.value()) if spin is not None else 6.0
+        height = (float(spin.value()) if spin is not None else 0.0) or 6.0
         prj = self.project
 
         def work():

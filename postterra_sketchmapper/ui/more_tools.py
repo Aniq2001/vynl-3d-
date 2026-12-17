@@ -2,7 +2,7 @@
 
 Each group is a window part with one entry point, _install_<group>(self), that adds its actions to the menus that are
 already there and returns (specs, runners): specs a list of (name, "aliases", help, title) and runners {name: f(text)}.
-(MoreLooks, MoreEditing and MoreDrawing stand before MoreTools in the window itself: they have to see clicks and
+(MoreLooks, MoreEditing, MoreDrawing and FaceEditing stand before MoreTools in the window itself: they have to see clicks and
 commands first.)
 MoreTools calls the entry points once the window is built, and gives the names to the command line, its completion
 and HELP. A group that fails to start is left out with a line in the log: the rest of the window still opens."""
@@ -27,7 +27,8 @@ PARTS: tuple = (MoreFiles, ScanSettings, MeasureMakeTools, MoreMaterials, ScanTo
 ENTRY_POINTS: tuple = (
     "_install_more_files", "_install_scan_settings", "_install_more_measuring", "_install_more_editing", "_install_more_drawing",
     "_install_more_materials",
-    "_install_more_scan", "_install_more_sheets", "_install_more_realism", "_install_file_extras", "_install_more_looks")  # looks last: Shortcut keys lists every menu entry
+    "_install_more_scan", "_install_more_sheets", "_install_more_realism", "_install_file_extras", "_install_sketch_controls",
+    "_install_face_editing", "_install_more_looks")  # looks last: Shortcut keys lists every menu entry
 
 
 class MoreTools(*PARTS):

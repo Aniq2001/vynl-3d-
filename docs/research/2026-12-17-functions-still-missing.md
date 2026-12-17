@@ -29,7 +29,7 @@ rough materials, walkthrough video, own texture folder.
 Named materials, RAL colours, IFC / FBX / 3DS / USD import, USDZ export, a picture over many faces, painting on a surface,
 components with options and formulas, rings, loft, smooth and simplify, soft edges per model.
 
-## Batch 4 (second comparison, 17 December: being built in this order)
+## Batch 4 (second comparison, 17 December: B, C and D done, the others being built)
 | Group | Functions |
 |---|---|
 | A. Tools that act as SketchUp's | Click, move, click for Move, Rotate and Push/Pull; Rotate round a clicked centre; an edge or corner moved sideways; the Eraser no longer takes a whole building by a near miss; Ctrl copy stays on; Lasso direction; Line straight up; arrow keys that choose the drawing plane; true 2 Point Arc; Offset outwards and of open lines; Flip with three planes; paste that hangs on the mouse |

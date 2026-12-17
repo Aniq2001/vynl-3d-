@@ -27,6 +27,7 @@ ROOF_NZ = 0.3  # a face looking up more than this (about 72° or flatter) is roo
 LEAN_NZ = 0.02  # a steeper face leaning back more than this (about 89°) is roof too when it starts above
 #                the ground and nothing hangs over it: a spire, a steep mansard (see Solid.roof_faces)
 FLAT_ROOF_NZ = 0.999  # a roof looking up more than this is flat: its sides can be pulled out (pull_roof_edge)
+SHEET = 0.01  # m: how wide the footprint of an upright sheet without thickness is drawn
 ROOF_EDGE_THICKNESS = 0.3  # m: how much of the walls under a roof's side moves out with it
 ROOF_EDGE_BAND_MAX = 1.5  # m: a wall under the roof no taller than this (a band drawn there) moves whole
 FACES_KEPT = 50_000  # faces whose triangles are kept for the next shapes (Solid._triangulate); then they start again
@@ -240,6 +241,19 @@ class CutZone:
         _o, _u, _v, _poly, _lo, _hi, bmin, bmax = self._shape
         p = np.asarray(points, float)
         return bool(np.all(p.max(0) >= bmin) and np.all(p.min(0) <= bmax))
+
+
+class _Hanging(list):
+    """Solid._overhangs' faces, with their boxes in one array: which of thousands are over a point is asked often."""
+
+    def over(self, c) -> list:
+        if len(self) < 16:
+            return self
+        if not hasattr(self, "boxes"):
+            self.boxes = np.array([(*row[3], *row[4]) for row in self])
+        b = self.boxes
+        return [self[i] for i in np.flatnonzero((b[:, 0] <= c[0]) & (c[0] <= b[:, 2]) & (b[:, 1] <= c[1])
+                                                & (c[1] <= b[:, 3]))]
 
 
 class Solid:
@@ -917,6 +931,11 @@ class Solid:
                      if abs(self.normal(f)[2]) > 0.1]
         geom = shapely.union_all([p for p in parts if not p.is_empty]) if parts else Polygon()
         polys = _polygons(geom)
+        if not polys and self.faces and float(np.ptp(self.vertices[:, 2])) > 1e-3:  # upright sheets only (an open
+            # shape, editable.py): a thin strip under each of them
+            feet = [LineString(self.vertices[[a, b], :2]) for a, b in self.edges()
+                    if np.linalg.norm(self.vertices[a, :2] - self.vertices[b, :2]) > 1e-6]
+            polys = _polygons(shapely.union_all(feet).buffer(SHEET / 2, cap_style="flat", join_style="mitre")) if feet else []
         if not polys:
             return Polygon()
         return orient(max(polys, key=lambda p: p.area).simplify(1e-6), 1.0)
@@ -1029,13 +1048,13 @@ class Solid:
                 P = self.vertices[self.faces[g][0]]
                 if P[:, 2].min() > base + 0.05:
                     down.append((g, n, P, P[:, :2].min(0) - 1e-9, P[:, :2].max(0) + 1e-9))
-        return down
+        return _Hanging(down)
 
     def _under_cover(self, f: int, down) -> bool:
         """Whether a face in *down* (see heights) hangs over the middle of upward face *f* (the head of a window or
         door recess over its sill): then *f* is not open to the sky."""
         c = self.centroid(f)
-        for g, n, P, lo, hi in down:
+        for g, n, P, lo, hi in (down.over(c) if isinstance(down, _Hanging) else down):
             if g == f or not (lo[0] <= c[0] <= hi[0] and lo[1] <= c[1] <= hi[1]):
                 continue
             o = P[0]
@@ -1088,6 +1107,13 @@ class Solid:
                 if float(np.dot(dv, normals[k])) <= 0.15:
                     raise FaceError("Push/Pull direction is too flat against that face.")
             dir_vec = dv
+        if len(sel) == 1 and self.stands_alone(sel[0]):  # a face with nothing round it becomes a solid
+            return self._thickened(sel[0], d, normals[sel[0]] if dir_vec is None else dir_vec)
+        if len(sel) == 1:
+            from . import solid_bodies
+
+            if solid_bodies.touching(self):  # several bodies side by side (an imported model): just the one
+                return solid_bodies.push_alone(self, sel[0], d, new_sides, through, False, dir_vec)
         through = through and len(sel) == 1  # through=False: refuse instead (the roof edge tool)
         if through and d < 0:
             limit = self.push_limit(sel[0], dir_vec)
@@ -1166,6 +1192,28 @@ class Solid:
                 raise
             return self._swept_push(sel[0], d, dir_vec)
         return out
+
+    def stands_alone(self, f: int) -> bool:
+        """Is face *f* a sheet of its own: no other face on any of its edges?"""
+        mine = {(min(a, b), max(a, b)) for loop in self.faces[f] for a, b in _pairs(loop)}
+        return not any((min(a, b), max(a, b)) in mine for g, face in enumerate(self.faces) if g != f
+                       for loop in face for a, b in _pairs(loop))
+
+    def _thickened(self, f: int, d: float, way) -> "Solid":
+        """Sheet *f* pulled *d* along *way*: a closed solid between where it was and where it goes."""
+        n = len(self.vertices)
+        ids = sorted({v for loop in self.faces[f] for v in loop})
+        new = {v: n + k for k, v in enumerate(ids)}
+        V = np.vstack([self.vertices, self.vertices[ids] + np.asarray(way, float) * d])
+        here, there = [list(loop) for loop in self.faces[f]], [[new[v] for v in loop] for loop in self.faces[f]]
+        sides = [[[a, b, new[b], new[a]]] for loop in here for a, b in _pairs(loop)]
+        faces = [[list(loop) for loop in face] for face in self.faces]
+        if d > 0:
+            faces[f] = there
+            faces += [[loop[::-1] for loop in here], *sides]
+        else:  # pushed in: it stays in front, the far side is new
+            faces += [[loop[::-1] for loop in there], *[[side[0][::-1]] for side in sides]]
+        return Solid._cleaned(V, faces)
 
     def _sweep_box(self, f: int, d: float, direction=None) -> tuple:
         P = self.vertices[sorted({v for loop in self.faces[f] for v in loop})]
@@ -1320,6 +1368,10 @@ class Solid:
                 return out
             return solid_from_mesh(V, F)._strip_collinear()
         except FaceError:
+            from . import solid_bodies
+
+            if len(np.unique(solid_bodies.bodies(self))) > 1:
+                return solid_bodies.push_alone(self, f, d, direction=direction)
             raise FaceError("Can't push that far: the shape would come apart there. Try a shorter push.") from None
 
     def _push_offsets(self, sel, fverts, stretch, d, direction=None) -> np.ndarray:

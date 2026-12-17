@@ -108,7 +108,7 @@ def test_large_tool_set_buttons_are_the_windows_own_actions(win):
     acts = win.lts_actions
     assert acts["select"] is win.tool_actions["select"]
     assert acts["lasso"] is win.tool_actions["lasso"]
-    assert acts["arc2"] is win.tool_actions["curve"]  # 2 Point Arc is the Curve tool
+    assert acts["arc2"] is win.tool_actions["arc2"]  # 2 Point Arc (ui/arc_two.py); Curve keeps its own key A
     assert acts["make_component"] is win.make_component_act
     assert acts["zoom_extents"] is win.zoom_extents_act
     acts["rect"].trigger()
@@ -132,14 +132,14 @@ def test_tools_without_a_match_are_greyed_with_a_tooltip(win):
     assert all(win.lts_actions[s] in shown for s, _l in missing)  # greyed, never a gap
 
 
-def test_flip_sandbox_and_solid_tools_open_their_menus(win):
+def test_sandbox_and_solid_tools_open_their_menus(win):
     win.show_large_tool_set(True)
     _settle()
-    for slug, menu in (("flip", win.flip_along_menu), ("sandbox", win.sandbox_menu),
-                       ("solid", win.solid_tools_menu)):
+    for slug, menu in (("sandbox", win.sandbox_menu), ("solid", win.solid_tools_menu)):
         win.lts_actions[slug].trigger()
         assert menu.isVisible(), slug  # opened beside the button, without a second event loop
         menu.hide()
+    assert win.lts_actions["flip"] is win.tool_actions["flip"]  # the three planes (ui/flip_planes.py)
     assert win.flip_along_menu.title() == "Flip Along"
 
 

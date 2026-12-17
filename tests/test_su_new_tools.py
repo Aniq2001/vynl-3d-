@@ -209,4 +209,4 @@ def test_the_new_tools_sit_with_the_drawing_tools_in_the_menu(win):
     names = _menu(win, "Tools")
     assert names.index("Freehand") == names.index("Line") + 1
     at = names.index("3 Point Arc")
-    assert names[at + 1:at + 3] == ["Arc", "Pie"]
+    assert names[at + 1:at + 4] == ["2 Point Arc", "Arc", "Pie"]

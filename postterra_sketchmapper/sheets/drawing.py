@@ -80,6 +80,8 @@ class Line:
     rgb: tuple = INK
     dim: DimInfo | None = None  # the dimension it is a part of
     tag: str | None = None  # the tag (layer) of the thing it draws, for drawings at true size
+    weight: float | None = None  # a pen of its own, mm (None: its class's)
+    dash: tuple | None = None  # mm on, mm off, ... of its own (None: its class's)
 
     def __post_init__(self):
         _check_cls(self.cls)
@@ -154,10 +156,24 @@ class Picture:
     rect: tuple
     image: np.ndarray
     name: str = "Picture"
+    angle: float = 0.0  # degrees counter-clockwise, turned about the middle of rect
     cls: ClassVar[str] = "sheet"
 
     def __post_init__(self):
         self.rect = tuple(float(v) for v in self.rect)
+
+    def corners(self) -> np.ndarray:
+        x0, y0, x1, y1 = self.rect
+        c = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+        return (np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]) - c) @ turn_matrix(self.angle).T + c
+
+
+def turn_matrix(deg: float) -> np.ndarray:
+    """(2, 2) turning points counter-clockwise by deg: p @ turn_matrix(deg).T; exact on the quarter turns."""
+    q = float(deg) % 360.0
+    c, s = {0.0: (1.0, 0.0), 90.0: (0.0, 1.0), 180.0: (-1.0, 0.0), 270.0: (0.0, -1.0)}.get(
+        q, (math.cos(math.radians(q)), math.sin(math.radians(q))))
+    return np.array([[c, -s], [s, c]])
 
 
 def _ok(a) -> bool:
@@ -179,13 +195,13 @@ class Drawing:
         self.prims.extend(other.prims if isinstance(other, Drawing) else other)
         return self
 
-    def line(self, cls, pts, closed=False, rgb=INK) -> Line | None:
+    def line(self, cls, pts, closed=False, rgb=INK, weight=None, dash=None) -> Line | None:
         """A polyline; nothing is added (None) when it has fewer than 2 points or a point is not finite."""
         _check_cls(cls)
         p = _pts(pts)
         if len(p) < 2 or not _ok(p):
             return None
-        return self.add(Line(cls, p, closed, tuple(rgb)))
+        return self.add(Line(cls, p, closed, tuple(rgb), weight=weight, dash=dash))
 
     def fill(self, cls, rings, rgb=INK) -> Fill | None:
         """An even-odd filled area; rings with fewer than 3 points or a point that is not finite are left out,
@@ -235,6 +251,36 @@ class Drawing:
                 out.append(p)
         return Drawing(out)
 
+    def turned(self, deg: float) -> Drawing:
+        """A copy turned counter-clockwise by deg about (0, 0), its texts and pictures with it."""
+        R = turn_matrix(deg).T
+        out, dims = [], {}
+
+        def dim(p):
+            i = p.dim
+            if i is None:
+                return None
+            if id(i) not in dims:
+                dims[id(i)] = replace(i, a=i.a @ R, b=i.b @ R, p=i.p @ R, q=i.q @ R,
+                                      at=None if i.at is None else i.at @ R, angle=i.angle + deg)
+            return dims[id(i)]
+
+        for p in self.prims:
+            if isinstance(p, Line):
+                out.append(replace(p, pts=p.pts @ R, dim=dim(p)))
+            elif isinstance(p, Fill):
+                out.append(replace(p, rings=[r @ R for r in p.rings], dim=dim(p)))
+            elif isinstance(p, Text):
+                out.append(replace(p, pos=p.pos @ R, angle=p.angle + deg, dim=dim(p)))
+            elif isinstance(p, Picture):
+                x0, y0, x1, y1 = p.rect
+                d = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+                d = d @ R - d
+                out.append(replace(p, rect=(x0 + d[0], y0 + d[1], x1 + d[0], y1 + d[1]), angle=p.angle + deg))
+            else:
+                out.append(p)
+        return Drawing(out)
+
     def bbox(self) -> tuple | None:
         """(x0, y0, x1, y1) over every primitive (texts by their estimated box), None when there is nothing."""
         parts = []
@@ -245,7 +291,9 @@ class Drawing:
                 parts.extend(p.rings)
             elif isinstance(p, Text):
                 parts.append(p.corners())
-            elif isinstance(p, (Logo, Picture)):
+            elif isinstance(p, Picture):
+                parts.append(p.corners())
+            elif isinstance(p, Logo):
                 x0, y0, x1, y1 = p.rect
                 parts.append(np.array([[x0, y0], [x1, y1]]))
         parts = [q for q in parts if len(q)]

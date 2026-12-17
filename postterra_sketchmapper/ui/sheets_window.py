@@ -12,7 +12,7 @@ project and Save as set it, New clears it), else the design's title, else its so
 from __future__ import annotations
 
 import contextlib
-import datetime
+import copy
 import math
 from pathlib import Path
 
@@ -23,6 +23,9 @@ from PySide6.QtCore import Qt
 from .. import features
 from ..sheets import model, store
 from . import theme
+from .sheet_canvas import SheetCanvas
+from .sheet_menus import SheetMenus
+from .sheet_picking import SheetPicking
 
 SIDE_NAMES = {"N": "North", "E": "East", "S": "South", "W": "West"}  # tooltips of the side boxes
 SPIN_DELAY_MS = 600
@@ -75,7 +78,7 @@ def _items_count(items) -> int:
     return sum(len(v) for v in items.values() if isinstance(v, list))
 
 
-class SheetsWindow(QtWidgets.QDialog):
+class SheetsWindow(SheetMenus, SheetPicking, SheetCanvas, QtWidgets.QDialog):
     def __init__(self, win, parent=None):
         super().__init__(parent or (win if isinstance(win, QtWidgets.QWidget) else None))
         self.win = win
@@ -89,6 +92,7 @@ class SheetsWindow(QtWidgets.QDialog):
         self._sheets: list = []
         self._rev = None
         self._preview_img = None
+        self._cv_init()
         self._timer = QtCore.QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(PREVIEW_DELAY_MS)
@@ -345,6 +349,8 @@ class SheetsWindow(QtWidgets.QDialog):
         self.place_btn.clicked.connect(lambda on=False: self._wait_for_click("place" if on else None))
         self.arrow_btn.clicked.connect(lambda on=False: self._wait_for_click("arrow" if on else None))
         self.preview.installEventFilter(self)
+        if self._full:
+            self._mn_wire()
         self._fill_add_menu()
 
     # ---- state <-> project -----------------------------------------------------------------------------------
@@ -453,6 +459,8 @@ class SheetsWindow(QtWidgets.QDialog):
             self.sheet_list.clear()
             for s in self._sheets:
                 self.sheet_list.addItem(s.name)
+            if self._full:
+                self._mn_items()
             if self._sheets:
                 self.sheet_list.setCurrentRow(max(0, min(select, len(self._sheets) - 1)))
         finally:
@@ -466,6 +474,8 @@ class SheetsWindow(QtWidgets.QDialog):
             self.schedule_preview()
 
     def _show_sheet(self, select_view: int = 0):
+        self._picked = []
+        self.stop_tool()
         self._busy = True
         try:
             sh = self._cur_sheet()
@@ -530,6 +540,8 @@ class SheetsWindow(QtWidgets.QDialog):
                     show.update(looking=True, offset=True, plane=True)
                 elif v.kind == "elevation":
                     show["side"] = True
+                elif v.kind == "detail":  # it shows what its view shows
+                    show.update(shows=False, hidden=False)
             for k, (w, _label) in self._rows.items():
                 self.view_form.setRowVisible(w, show[k])
             if v is not None:
@@ -705,6 +717,8 @@ class SheetsWindow(QtWidgets.QDialog):
     # ---- the place of a view ---------------------------------------------------------------------------------
     def _wait_for_click(self, what):
         v = self._cur_view()
+        if what:
+            self.stop_tool()
         self._placing = (what, v) if what and v is not None else None
         self.place_btn.setChecked(self._placing is not None and what == "place")
         self.arrow_btn.setChecked(self._placing is not None and what == "arrow")
@@ -720,6 +734,8 @@ class SheetsWindow(QtWidgets.QDialog):
                     self.place_view(*at) if what == "place" else self.point_note_at(*at)
                 self._wait_for_click(None)
             return True
+        if obj is self.preview and self._cv_event(e):
+            return True
         return super().eventFilter(obj, e)
 
     def paper_point(self, pos):
@@ -727,6 +743,9 @@ class SheetsWindow(QtWidgets.QDialog):
         sh, pm = self._cur_sheet(), self.preview.pixmap()
         if sh is None or pm is None or pm.isNull():
             return None
+        if self._zoom > 1:
+            (x, y), (w, h) = self._cv_paper(pos), model.sheet_size(sh)
+            return (round(x, 2), round(y, 2)) if 0 <= x <= w and 0 <= y <= h else None
         area = self.preview.contentsRect()
         pw, ph = pm.width() / pm.devicePixelRatio(), pm.height() / pm.devicePixelRatio()
         u = (pos.x() - area.x() - (area.width() - pw) / 2) / pw
@@ -770,11 +789,16 @@ class SheetsWindow(QtWidgets.QDialog):
         if d.exec() != QtWidgets.QDialog.Accepted or v is not self._cur_view():
             return False
         d.apply(v)
+        self._mn_view_hatches(getattr(d, "new_patterns", None))
         self._commit()
         self._show_view()
         return True
 
     def remove_view(self):
+        if len([r for r in self._picked if r[0] == "view"]) > 1:
+            self._picked = [r for r in self._picked if r[0] == "view"]
+            self.delete_picked()
+            return
         sh, i = self._cur_sheet(), self.view_list.currentRow()
         if sh is None or not 0 <= i < len(sh.views):
             return
@@ -952,22 +976,23 @@ class SheetsWindow(QtWidgets.QDialog):
             self._warn([])
             return
         try:
-            from ..sheets import layout, paint
+            from ..sheets import paint
 
             with _waiting():
-                sd = layout.compose(self.prj, sh, self._project_name(), datetime.date.today(),
-                                    first_section=layout.sections_before(self._sheets, self.sheet_list.currentRow()))
+                sd = self._cv_compose(self._cv_reuse)
                 img = paint.render_drawing(sd, PREVIEW_DPI)
             self._preview_img = img
             self._warn(getattr(sd, "warnings", []) or [])
             self._show_image()
         except Exception as ex:
-            self._preview_img = None
+            self._preview_img = self._sd = None
             self.preview.clear()
             self._warn([f"This sheet could not be drawn: {type(ex).__name__}: {ex}"])
 
     def _show_image(self):
         if self._preview_img is None or self._preview_img.isNull():
+            return
+        if self._cv_show():
             return
         pm = QtGui.QPixmap.fromImage(self._preview_img)
         self.preview.setPixmap(pm.scaled(self.preview.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
@@ -1032,7 +1057,7 @@ class SheetsWindow(QtWidgets.QDialog):
 
             dims, unit = self.dxf_options()
             dxfout.export_dxf(self.prj, self._sheets, path, self._project_name(), warnings=warnings, real_dims=dims,
-                              model_unit=unit)
+                              model_unit=unit, pictures=self._full)
 
         return self._export("Export DXF", ".dxf", "DXF (*.dxf)", "DXF", run)
 
@@ -1092,6 +1117,9 @@ class SheetsWindow(QtWidgets.QDialog):
         dims = next((s.extra["dims"] for s in self._sheets if isinstance(s.extra.get("dims"), dict)), None)
         if dims is not None:
             sh.extra["dims"] = dict(dims)
+        hatched = next((s.extra["hatches"] for s in self._sheets if isinstance(s.extra.get("hatches"), dict)), None)
+        if hatched is not None:
+            sh.extra["hatches"] = copy.deepcopy(hatched)
 
     def edit_title_block(self):
         from ..sheets import block
@@ -1133,7 +1161,9 @@ class SheetsWindow(QtWidgets.QDialog):
 
     def _take_sheets(self, new: list, replace: bool):
         first = 0 if replace else len(self._sheets)
+        old = self._sheets
         self._sheets = list(new) if replace else [*self._sheets, *new]
+        self._mn_same_hatches(old)
         self._commit()
         self._fill_sheets(first)
         self.schedule_preview()

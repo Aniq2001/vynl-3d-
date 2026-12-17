@@ -4,9 +4,9 @@ A composed sheet ("sd") has width and height (paper mm), drawing (a sheets.drawi
 warnings. DXF paper space is millimetres from the paper's bottom-left corner, as the drawing already is. Hidden lines
 use the PT-HIDDEN line type, dashed as the PDF draws them (drawing.DASH, paper mm, $LTSCALE 1).
 
-Asked for: dimensions as real DIMENSION entities, and the plans, sections and elevations at their true size in model
-space with the project's tags as layers (dxfmodel). Pictures are left out, a 3D view set to a picture is drawn with
-its lines.
+Asked for: dimensions as real DIMENSION entities, the plans, sections and elevations at their true size in model
+space with the project's tags as layers (dxfmodel), and pictures as files in a folder beside the DXF (without it they
+are left out). A 3D view set to a picture is drawn with its lines.
 """
 from __future__ import annotations
 
@@ -15,10 +15,12 @@ import re
 from pathlib import Path
 
 import ezdxf
+import numpy as np
 from ezdxf.enums import TextEntityAlignment
+from ezdxf.lldxf.const import VALID_DXF_LINEWEIGHTS
 
 from . import settings
-from .drawing import CLASSES, DASH, INK, LAYERS, LINE_PITCH, Fill, Line, Logo, Text
+from .drawing import CLASSES, DASH, INK, LAYERS, LINE_PITCH, Fill, Line, Logo, Picture, Text
 
 LINEWEIGHTS = {"cut": 50, "outline": 25, "detail": 13, "hidden": 13, "dim": 13, "text": 18, "hatch": 9, "sheet": 35}
 _ALIGN = {"left": TextEntityAlignment.LEFT, "center": TextEntityAlignment.CENTER,
@@ -36,6 +38,22 @@ def _attribs(cls, rgb, layer=None) -> dict:
     a = {"layer": layer or LAYERS[cls]}
     if tuple(rgb) != tuple(INK):  # black is the layer's own colour; anything else keeps its true colour
         a["true_color"] = _true_color(rgb)
+    return a
+
+
+def _own_pen(lay, prim, a: dict, per_mm: float = 1.0) -> dict:
+    """*a* with the line weight and the dashes a line has of its own."""
+    if prim.weight is not None:
+        a["lineweight"] = min(VALID_DXF_LINEWEIGHTS, key=lambda v: abs(v - prim.weight * 100.0))
+    if prim.dash:
+        name = "PT-DASH-" + "-".join(f"{v:g}" for v in prim.dash).replace(".", "_")
+        doc = lay.doc
+        if name not in doc.linetypes:
+            signed = [v if i % 2 == 0 else -v for i, v in enumerate(prim.dash)]
+            doc.linetypes.add(name, pattern=[sum(prim.dash), *signed], description=name)
+        a["linetype"] = name
+        if per_mm != 1.0:
+            a["ltscale"] = per_mm
     return a
 
 
@@ -98,7 +116,7 @@ def _fill(lay, f: Fill, layer=None):
 def _add(lay, prim):
     if isinstance(prim, Line):
         lay.add_lwpolyline([(float(x), float(y)) for x, y in prim.pts], close=prim.closed,
-                           dxfattribs=_attribs(prim.cls, prim.rgb))
+                           dxfattribs=_own_pen(lay, prim, _attribs(prim.cls, prim.rgb)))
     elif isinstance(prim, Fill):
         _fill(lay, prim)
     elif isinstance(prim, Text):
@@ -138,6 +156,7 @@ def _add_true(lay, prim, per_mm: float, layer_of) -> None:
             a["lineweight"] = LINEWEIGHTS[prim.cls]
         if prim.cls == "hidden":
             a.update(linetype=HIDDEN_LTYPE, ltscale=per_mm)
+        _own_pen(lay, prim, a, per_mm)
         lay.add_lwpolyline([(float(x), float(y)) for x, y in prim.pts], close=prim.closed, dxfattribs=a)
     elif isinstance(prim, Fill):
         _fill(lay, prim, layer)
@@ -165,11 +184,33 @@ def _tag_layers(doc, prj):
     return layer_of
 
 
-def write_dxf(sds, names, path, real_dims: bool = False, model=None) -> Path:
+def _put_pictures(doc, lay, prims, path: Path, made: dict) -> None:
+    """The sheet's pictures as IMAGE entities; each is saved once, as a PNG in the folder "<file> pictures"."""
+    from PIL import Image
+
+    for p in prims:
+        if not isinstance(p, Picture):
+            continue
+        a = np.asarray(p.image, np.uint8)
+        if id(p.image) not in made:
+            folder = path.with_name(f"{path.stem} pictures")
+            folder.mkdir(parents=True, exist_ok=True)
+            f = folder / f"picture {len(made) + 1}.png"
+            Image.fromarray(a).save(f, "PNG")
+            name = f"{folder.name}/{f.name}"
+            made[id(p.image)] = (doc.add_image_def(name, (a.shape[1], a.shape[0])), p.image)
+        x0, y0, x1, y1 = p.rect
+        lay.add_image(made[id(p.image)][0], insert=tuple(p.corners()[0]), size_in_units=(x1 - x0, y1 - y0),
+                      rotation=p.angle, dxfattribs={"layer": LAYERS["sheet"]})
+
+
+def write_dxf(sds, names, path, real_dims: bool = False, model=None, pictures: bool = False) -> Path:
     """One paper-space layout per composed sheet, named from names (made unique); the file is written to path.
-    *model*: (project, sheets, "m" or "mm") draws the sheets' views at true size in model space as well."""
+    *model*: (project, sheets, "m" or "mm") draws the sheets' views at true size in model space as well. *pictures*:
+    the pictures too, as files in a folder beside it."""
     path = Path(path)
     doc = _new_doc()
+    made: dict = {}
     sds = list(sds)
     layout_names = _layout_names(list(names), len(sds))
     for i, (sd, name) in enumerate(zip(sds, layout_names)):
@@ -180,6 +221,8 @@ def write_dxf(sds, names, path, real_dims: bool = False, model=None) -> Path:
             lay = doc.layouts.new(name)
         lay.page_setup(size=(float(sd.width), float(sd.height)), margins=(0, 0, 0, 0), units="mm")
         with settings.use(dims=getattr(sd, "dims", None) or settings.DimStyle()):
+            if pictures:
+                _put_pictures(doc, lay, sd.drawing.prims, path, made)
             _add_all(lay, sd.drawing.prims, real_dims)
     if not sds:
         doc.layouts.rename("Layout1", "Sheet 1")
@@ -196,28 +239,30 @@ def write_dxf(sds, names, path, real_dims: bool = False, model=None) -> Path:
     return path
 
 
-def _composed(prj, sheets, project_name, warnings):
+def _composed(prj, sheets, project_name, warnings, pictures=False, path=None):
     from . import layout
-    from .drawing import Picture
 
     with settings.use(lines_only=True):
         sds = layout.compose_all(prj, sheets, project_name, warnings)
     if warnings is not None and any(isinstance(p, Picture) for sd in sds for p in sd.drawing.prims):
-        warnings.append("Pictures and logos are not part of a DXF or DWG file: use PDF to keep them.")
+        warnings.append(f"The pictures are in the folder “{Path(path).stem} pictures” beside the DXF: keep them "
+                        "together." if pictures else
+                        "Pictures and logos are not part of a DXF or DWG file: use PDF to keep them.")
     return sds
 
 
 def export_dxf(prj, sheets, path, project_name="", warnings: list | None = None, real_dims: bool = False,
-               model_unit: str | None = None) -> Path:
+               model_unit: str | None = None, pictures: bool = False) -> Path:
     """One layout per sheet (sections lettered across them); every sheet's warnings, each starting with its sheet's
     name, are added to *warnings* when it is given. *real_dims*: dimensions as DIMENSION entities. *model_unit*
-    ("m" or "mm"): the plans, sections and elevations at true size in model space too."""
+    ("m" or "mm"): the plans, sections and elevations at true size in model space too. *pictures*: the pictures as
+    files in a folder beside it."""
     import postterra_sketchmapper.sheets  # noqa: F401  (registers the built-in views)
 
     sheets = list(sheets)
-    sds = _composed(prj, sheets, project_name, warnings)
+    sds = _composed(prj, sheets, project_name, warnings, pictures, path)
     return write_dxf(sds, [s.name for s in sheets], path, real_dims,
-                     None if model_unit is None else (prj, sheets, model_unit))
+                     None if model_unit is None else (prj, sheets, model_unit), pictures)
 
 
 def write_dwg(sds, names, path, *, version: str | None = None, converter=None, real_dims=False, model=None) -> Path:

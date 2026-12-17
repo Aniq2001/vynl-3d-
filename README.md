@@ -220,21 +220,21 @@ On a short screen (1366 x 768, or a laptop scaled to 125 % or more) the rail's b
 | Tool | Key | Use |
 |---|---|---|
 | **Select** | Space | Click a building, model or sticker (Ctrl+click adds more). Drag any sticker to move it; a selected sticker gets grips to resize, stretch and turn it. |
-| **Rectangle** | R | Click two corners on the ground, or type them: `0,0` then `@12,8`. Started on a building's face (a roof, a wall) it draws on that face instead: click the opposite corner or type `width,height`; the rectangle becomes a face of its own. |
+| **Rectangle** | R | Click two corners on the ground, or type them: `0,0` then `@12,8`. Started on a building's face (a roof, a wall) it draws on that face instead: click the opposite corner or type `width,height`; the rectangle becomes a face of its own. An arrow key first (**→**, **←** or **↑**, also for Circle, Equal-sided Polygon and the arcs) stands it on an upright or level plane: a flat face that stands alone. With New height 0 it is a flat face on the ground, too. |
 | **Polygon** | Shift+L | Click or type the corners (`@10<90` = 10 m at 90°); click the first corner or press Enter to finish. Press **A** and the next side is **curved**: an arc that carries on smoothly from the side before (the first side becomes a half circle); **L** makes the sides straight again (typing `a` / `l` in the command line does the same, as in AutoCAD's PLINE). |
 | **Circle** | C | Click the centre, then click or type the radius: a round building of the New height, drawn with *Circle sides* straight sides (Drawing section). |
 | **Equal-sided Polygon** | | SketchUp's Polygon: click the centre, then click a corner or type the radius. Type `8s` for 8 sides (3 to 96), before or right after. The **Polygon** tool (Shift+L) still draws any outline, corner by corner. |
 | **Curve** | A | Press on a wall (or near a roof edge) and drag out or in: the wall bends into an arc. Type the exact bulge after the drag (`2`, or `-1.5` to bend it in); the status bar shows the arc's radius. The building keeps its colours and textures, and a bend so deep that walls would cross is refused. Works on plain blocks (a shaped roof first needs *Make block*). |
 | **Shapes** | | Opens the **Shapes** panel (below): ready building shapes to drop in, like Canva's shapes. |
-| **Line** | L | Click an edge of a face, then another edge of the same face: the line splits the face in two (corners and edge middles snap). Clicked on open ground it draws a new building's outline instead, as SketchUp's Line closes into a face (it carries on as Polygon). |
+| **Line** | L | Click an edge of a face, then another edge of the same face: the line splits the face in two (corners and edge middles snap). Clicked on open ground it draws a new building's outline instead, as SketchUp's Line closes into a face (it carries on as Polygon). **↑** draws straight up (the 3D Line takes over where it must); **↓** with the mouse on an edge keeps the line parallel to it, again: square to it. |
 | **Cut** | U | Doors, windows and openings on any wall (or roof): pick **Square**, **Circle**, **Curve** or **Free draw** in the chips at the top of the view (Tab goes to the next), draw the shape on the face, then move the mouse to push it in or pull it out and click, or type a depth (`0.3`) or `t` for a hole right through. Round shapes stay round. Each cut is one Undo step. |
 | **Roof** | Shift+R | A roof of its own on any building, apart from its walls: pick **Flat**, **Shed**, **Gable**, **Hip**, **Pyramid**, **Mansard**, **Gambrel**, **Butterfly**, **Saw-tooth** or **Draw** in the chips, then click a building. The bar under the chips sets the pitch, ridge height, eaves overhang, thickness (a flat roof's parapet) and turns the ridge; drag the ridge up, down or across, or an eaves edge out, and type `30°` or a length to make it exact. Tab changes the roof being edited; Delete takes it off. Each change is one Undo step. |
-| **Offset** | F | Click a face, move inwards and click, or type the distance: a copy of the face's outline inside it (a parapet, a frame, a roof light). |
-| **Push/Pull** | P | Drag a roof up/down to change the height, or a wall out/in. On a shaped building (one with its own faces) it pushes or pulls the face you grab: the faces at right angles to it stretch, the others get new side faces; type the distance after the drag to make it exact (it goes the way you dragged: drag into a wall and type `0.3` for a 0.3 m recess; a minus sign turns it round). |
-| **Move** | M | Drag the selected buildings and models together. Their stickers come along. Grab an edge of a shaped building instead and it moves that edge up or down: a line across a flat roof raised 2 m makes a gable roof; grab a point (a corner, or where lines meet on the roof) and just that point goes up. |
-| **Rotate** | Q | Drag around them to turn them (15° steps while Snap is on). Everything turns: press **→** or **←** to tilt models round the red or green axis (↑, ↓ or the same arrow again: back to blue; buildings stay upright); press a dimension, a guide line, the selected sticker or the section plane's edge to turn just that. Text labels put on a building or model turn with it. |
+| **Offset** | F | Click a face, move inwards and click, or type the distance: a copy of the face's outline inside it (a parapet, a frame, a roof light). Outside the face it goes outwards: on the wall round a window, or as a flat face that stands alone. With 3D lines selected (or a click on one) it makes parallel lines. |
+| **Push/Pull** | P | Drag a roof up/down to change the height, or a wall out/in. On a shaped building (one with its own faces) it pushes or pulls the face you grab: the faces at right angles to it stretch, the others get new side faces; type the distance after the drag to make it exact (it goes the way you dragged: drag into a wall and type `0.3` for a 0.3 m recess; a minus sign turns it round). Move, Rotate and Push/Pull also work by clicks: click, move the mouse, click again (Esc puts it back). |
+| **Move** | M | Drag the selected buildings and models together. Their stickers come along. Grab an edge of a building instead (of a plain block: one that is not selected) and it moves that edge, up, down or sideways (arrow keys lock it; a shape that would cross itself is refused): a line across a flat roof raised 2 m makes a gable roof; grab a point (a corner, or where lines meet on the roof) and just that point goes. What stands on the ground stays on it. |
+| **Rotate** | Q | Drag around them to turn them (15° steps while Snap is on). Everything turns: press **→** or **←** to tilt models round the red or green axis (↑, ↓ or the same arrow again: back to blue; buildings stay upright); press a dimension, a guide line, the selected sticker or the section plane's edge to turn just that. Text labels put on a building or model turn with it. To turn round a point, click it (a corner, or a place beside the things), click the direction to start from, then click again or type the angle. |
 | **Scale** | S | Drag away from or towards the middle to resize (0.1 steps while Snap is on). |
-| **Eraser** | E | Click a building, model, sticker or text label to delete it. |
+| **Eraser** | E | Click an edge, a line, a sticker or a text label to erase it, or drag over several (one undo step). An edge of a building splits away when it can, otherwise the building goes; an edge of a model or a group takes all of it. The middle of a face erases nothing: select the thing and press Delete. |
 | **Measure** | T | Click two points for the distance (Show ▾ → *Clear measurements*). |
 | **Text** | X | Click a wall, roof or the ground and type a label; it stays in the project. |
 | **Section** | Y | Click a wall or roof to cut the model open there (the cut faces into the building); drag to move the cut. ☰ View → *Section plane* shows or hides the cut and the plane, or removes it. |
@@ -293,7 +293,8 @@ fold the left / right panels · **Ctrl+Space** command line.
 ### More of SketchUp's ways (what its tutorials teach first)
 
 * **Copies and arrays**: hold **Ctrl** as you press with Move or Rotate (or tap Ctrl first: the tool says *Copy*) and
-  the drag moves or turns a copy, the original stays. Then type **`5x`** (or `*5`, `x5`) for 5 in a row spaced the
+  the drag moves or turns a copy, the original stays (a tap stays on until Ctrl is tapped again or the tool changes).
+  Then type **`5x`** (or `*5`, `x5`) for 5 in a row spaced the
   same, or **`/5`** for copies evenly between the original and the copy; another `8x` or `/3` replaces it. Rotate a
   copy 30° and type `11x` for a ring of 12 round the middle.
 * **Selection box** (Select): drag **left to right** for a *window* (a solid box: what is wholly inside), **right to
@@ -306,12 +307,12 @@ fold the left / right panels · **Ctrl+Space** command line.
 * **Right-click** in the 3D view (a click; a right drag still pans): Erase, Hide, Hide Others, Unhide, Make Group /
   Component, Explode, **Flip Along** red or green, **Zoom Selection** (Shift+W), Delete Guides, Select All / None, Zoom
   Extents, Standard Views and the projection. What is under the mouse is selected first.
-* **Hide / Unhide** (Edit menu): Hide, Hide Others, Unhide › Last / All. **Shift+click with the Eraser** hides
-  instead of erasing.
+* **Hide / Unhide** (Edit menu): Hide, Hide Others, Unhide › Last / All. **Shift with the Eraser** (a click or a drag)
+  hides instead of erasing.
 * **Camera** (☰ View → Camera): **Standard Views** (Top, Bottom, Front, Back, Left, Right, Iso), **Parallel
   Projection** or Perspective (Zoom Extents keeps it), **Previous / Next** view, **Field of View…**.
 * **Double click repeats**: with Push/Pull a double click on another face pushes or pulls it the last distance; with
-  Offset a double click on a face offsets it the last distance.
+  Offset a double click on a face or a line offsets it the last distance.
 * **Paint Bucket keys**: **Shift**+click paints every surface in the model that has the clicked surface's material,
   **Ctrl**+click those of the buildings connected to it (touching), **Ctrl+Shift**+click those of that building;
   **Alt**+click samples.
@@ -386,11 +387,14 @@ tools · Sandbox · stickers, then the rest as before. ☰ **Extensions** (next 
 quick ways to some others (Designs, Mirror, Tilt, Turn the scan, Rotated Rectangle, Unhide All, Units, North angle). All of them are in
 **Find a tool…** and have a typed command. They are our own tools, made for this app.
 
-* **Lasso** (☰ Tools, **Shift+Space**, or `LASSO`): draw a loop round things: what is wholly inside is selected
-  (drawn anticlockwise: whatever it touches). **Ctrl** adds, **Shift** adds or takes out, a click selects as Select does.
+* **Lasso** (☰ Tools, **Shift+Space**, or `LASSO`): draw a loop round things: drawn clockwise it takes whatever
+  it touches, anticlockwise only what is wholly inside. **Ctrl** adds, **Shift** adds or takes out, a click selects as Select does.
 * **Tag** (☰ Tools, or `TAG`): click a building, model or group to put it on the current tag (Tags panel);
   **Alt+click** takes a thing's tag as the current one.
-* **Flip Along** (☰ Tools, or right-click): Red, Green, or **Blue Direction** (upside down).
+* **Flip Along** (☰ Tools, or right-click): Red, Green, or **Blue Direction** (upside down). **Flip with Planes** (or
+  `FLIPPLANES`) shows three planes through the middle: click one; Ctrl+click flips a copy.
+* **2 Point Arc** (☰ Tools, or `ARC2P`): click both ends, then pull the middle out; magenta: it runs on smoothly from a
+  line. Type how far out, `5r` for the radius, `12s` for the pieces; a double click at a corner of a line rounds it.
 * **Dimension** (☰ Tools, or `DIM`): click the two points, then where the line goes. A click near a corner or the
   middle of an edge goes exactly onto it. It stays in the model, is saved with it, and moves with its building (and
   goes when it is deleted); type a text right after to replace the label (`<>` stands for the length).
@@ -437,7 +441,7 @@ Every function is in a menu and has a typed command (in brackets). HELP lists th
 - **File:** Earlier versions… (VERSIONS) opens one of the last 10 saves as a copy; Keep a live file for other programs
   (LIVEFILE) writes a GLB or OBJ again a few seconds after each change. **Edit:** Save Component as a File
   (SAVECOMPONENT) and Reload Component (RELOADCOMPONENT), which changes every copy.
-- **Edit:** Cut (Ctrl+X), Paste in Place (Ctrl+Alt+V), Repeat the last command (REPEAT), Swap with Another Component
+- **Edit:** Cut (Ctrl+X), Paste (Ctrl+V: it hangs on the mouse until a click, Esc leaves it out), Paste in Place (Ctrl+Alt+V), Repeat the last command (REPEAT), Swap with Another Component
   (SWAP), Select › Same shape, Everything touching and Invert selection, Reset Scale and Make This Its Own Size.
 - **Tools › More Drawing and Corners:** Ellipse (ELLIPSE 6,4), Smooth Closed Curve (CLOSEDCURVE), Round One Corner
   (FILLET 0.5), Cut Off One Corner (CHAMFER 0.5), Divide an Edge (DIVIDE 4 or DIVIDE 2.5m).
@@ -450,6 +454,13 @@ Every function is in a menu and has a typed command (in brackets). HELP lists th
   (WELDLINES, BREAKCURVE, DIVIDECURVE, MEETLINES, ROUNDLINES), the centre of an arc (ARCCENTRE), lines where things cross
   (CROSSLINES), RING, LOFT between outlines, smooth or simplify a model (SMOOTHMODEL, SIMPLIFYMODEL) and SOFTEDGES.
   Free lines are exported with the 3D outlines as DXF (or LINESDXF).
+- **Tools › Faces and Edges:** models become shapes whose faces can be edited, and back (EDITMODEL, TOMODEL; Push/Pull
+  does it by itself on a model of up to 3,000 faces). In Select a double click takes one face, a triple click the whole
+  object; Select Faces and Edges (PICKFACES) makes one click do it. What is chosen can be moved, pushed, painted, copied,
+  deleted and grown (MOVEFACES, PUSHFACES, PAINTFACES, COPYFACES, DELETEFACES, GROWFACES, CLOSEHOLES). Follow or carve
+  along lines and edges (FOLLOWPATH, CARVEPATH); bend, taper and twist (BENDMODEL, TAPERMODEL, TWISTMODEL); lines onto a
+  terrain and the terrain cut along them (DRAPELINES, CUTTERRAIN); a section cut as a group (SECTIONLINES); a door or
+  window stretched to the opening you click (FITOPENING); UNGLUE and GLUEAGAIN.
 - **Tools › Materials and pictures:** Materials in the model (MATERIALS: change one and every face that has it changes,
   areas, replace, save the list), RAL Classic colours (RAL, approximate), one picture over the whole selection
   (SPREADPICTURE), a texture round the walls (WRAPWALLS) and Paint on a surface with a brush (SURFACEPAINT).
@@ -461,6 +472,9 @@ Every function is in a menu and has a typed command (in brackets). HELP lists th
 - **Drawing sheets** (SHEETS): a 3D view or saved view on a sheet (SHEET3D), pictures, your own title block with logo,
   tables of areas, doors, windows and points (SHEETTABLE), notes with arrows (SHEETNOTE), hatches, any scale and paper
   size, metres to feet and inches, a whole set in one click (SHEETSET), real dimensions in DXF and printing (SHEETPRINT).
+  Work on the sheet itself with its right-click menus or More: choose (Shift for several), drag, line up, group and lock;
+  sizes by clicks that follow the model; section marks, details, a coordinate grid; lines, shapes and text on the paper;
+  guides; hatches by material, tag or group and from .pat files. Duplicate, rename and drag sheets in their list.
 - **View › Looks:** Soft shading in corners (OCCLUSION 60; not at Low graphics quality), Watermark with a text or your
   logo (WATERMARK), Colour by tag (COLORTAG) and Saved looks: keep the styles you like under a name (SAVEDLOOK).
 - **Edit › See-through…** (SEETHROUGH): glass or any opacity for walls, a roof, one face or a model, also in exported files.
@@ -1240,7 +1254,7 @@ single faces). Opening an older `.skp` file before the SDK is there opens the sa
 * Shadows fall on the ground only. Sun times are local solar time (12:00 = sun highest), north is +Y.
 * STL, PLY, OFF and 3MF keep colours but not textures; OBJ, GLB/glTF and Collada keep textures. SketchUp files read
   without the SDK come in with colours, not textures.
-* Groups and components: a glued copy stays where it is placed (it doesn't slide along the face later); cut opening
+* Groups and components: a copy glued to a wall slides along it when it is dragged or nudged (MOVE with typed points is free); cut opening
   cuts building walls only, the shape of the component seen from the face, without reveal faces; components that hold
   buildings stay upright; a change to one copy reaches the other copies when the edit ends, not during a drag; groups
   don't have tags of their own. *Always face camera* follows the main 3D view; models cast shadows only as face-camera

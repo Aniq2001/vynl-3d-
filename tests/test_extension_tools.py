@@ -69,7 +69,7 @@ def test_lasso_selects_what_is_inside(win):
     win._renderer_at = lambda x, y: ren
     corners = np.array([[x, y, z] for x in (0, 4) for y in (0, 4) for z in (0, 3)], float)
     pts, _front = project_to_display(ren, corners)
-    loop = orient(MultiPoint(pts).convex_hull.buffer(6, join_style="mitre"), -1.0)  # clockwise: a window
+    loop = orient(MultiPoint(pts).convex_hull.buffer(6, join_style="mitre"), 1.0)  # anticlockwise: a window
     ring = np.asarray(loop.exterior.coords)[:-1]
     win.set_mode("lasso")
     x0, y0 = ring[0]
@@ -78,6 +78,16 @@ def test_lasso_selects_what_is_inside(win):
         win._box_drag_to(int(x), int(y))
     win._end_box(win._drag)
     assert set(win._selected_building_ids()) == {a.id}
+    # a loop over half of it: clockwise takes what it touches, anticlockwise only what is wholly inside
+    (x0, y0), (x1, y1) = pts.min(axis=0) - 6, pts.max(axis=0) + 6
+    half = [(x0, y0), (x0, y1), ((x0 + x1) / 2, y1), ((x0 + x1) / 2, y0)]
+    for ring, want in ((half, {a.id}), (half[::-1], set())):
+        win._after_model_change(select=[])
+        assert win._begin_box_select(*(int(v) for v in ring[0]), lasso=True)
+        for x, y in ring[1:]:
+            win._box_drag_to(int(x), int(y))
+        win._end_box(win._drag)
+        assert set(win._selected_building_ids()) == want
 
 
 # ---------------------------------------------------------------------------------------------- Tag tool, Show only
@@ -433,6 +443,7 @@ def test_tools_menu_follows_sketchups_order(win):
         "Follow Me", "Offset", "Outer Shell", "Solid Tools", "Measure", "Protractor", "Axes", "Dimension", "Text",
         "3D Text…", "Section"]
     rest = _texts(_menu(win, "Tools"))[21:]
+    assert rest.pop(6) == "2 Point Arc"
     assert rest[:14] == ["Rectangle", "Rotated Rectangle", "Polygon", "Equal-sided Polygon", "Circle",
                         "3 Point Arc", "Arc", "Pie", "Curve", "Line", "Freehand", "Cut", "Roof", "Room"]
     assert rest[14:17] == ["Sandbox", "Place sticker", "Move sticker"]
@@ -442,7 +453,7 @@ def test_tools_menu_follows_sketchups_order(win):
         rest = rest[:17] + [t for t in rest[17:] if t != "Survey"]
     assert rest[17] == "Auto 3D model from the scan" and rest[-1] == "List the commands"
     flip = next(a.menu() for a in _menu(win, "Tools").actions() if a.text() == "Flip Along")
-    assert _texts(flip) == ["Red Direction", "Green Direction", "Blue Direction"]
+    assert _texts(flip) == ["Red Direction", "Green Direction", "Blue Direction", "Flip with Planes"]
 
 
 def test_no_tool_lost_when_reordering(win):

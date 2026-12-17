@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from . import kinds, layout, settings
+from . import handdims, hatchrules, kinds, layout, marks, settings
 from .annotate import ARROW_LEN, DIM_TEXT, EXT_GAP, EXT_OVER
 from .drawing import INK, Drawing, Fill, Line, Text
 
@@ -65,25 +65,39 @@ def _grown(prim, f: float, d):
     return None
 
 
+def _whole_view(prj, spec, sheets):
+    """(result, context) of a view as it stands in the model (not turned), with its marks and its drawn dimensions."""
+    plain = replace(spec, options={k: v for k, v in spec.options.items() if k != "turn"})
+    res, ctx = kinds.run_view(prj, plain)
+    if ctx is None:
+        return res, ctx
+    res = marks.on_view(prj, plain, res, sheets)
+    own = [p for _ref, d in handdims.drawings(prj, plain, ctx) for p in d.prims]
+    return (replace(res, drawing=Drawing([*res.drawing.prims, *own])) if own else res), ctx
+
+
 def true_size(prj, sheets, unit: str = "m") -> list:
     """[(prims, units of the drawing in a mm on paper, DimStyle)] of every plan, site plan, section and elevation, drawn at its
     true size in *unit*: the first plan (or site plan) where it is in the design's coordinates, the others in a row
     to its right, each with its title under it."""
     per_m = UNITS[unit][1]
+    sheets = list(sheets)
     out, seen, right, n = [], set(), None, 0
     for sheet in sheets:
-        with settings.use(dims=settings.DimStyle.from_dict(sheet.extra.get("dims")), lines_only=True):
+        with settings.use(dims=settings.DimStyle.from_dict(sheet.extra.get("dims")), lines_only=True,
+                          sheets=tuple(sheets), hatches=hatchrules.HatchSet.of(sheet)):
             for spec in sheet.views:
                 first = n
                 n += spec.kind == "section"
                 if spec.kind not in TRUE_KINDS:
                     continue
-                key = repr((spec.kind, spec.scale, spec.title, spec.items, sorted(spec.options.items(), key=str)))
+                key = repr((spec.kind, spec.scale, spec.title, spec.items, sorted(spec.options.items(), key=str),
+                            handdims.of(spec)))
                 if key in seen:
                     continue  # the same view on another sheet
                 seen.add(key)
                 try:
-                    res, ctx = kinds.run_view(prj, spec)
+                    res, ctx = _whole_view(prj, spec, sheets)
                 except Exception:  # noqa: BLE001 - its sheet says what is wrong
                     continue
                 box = res.drawing.bbox()

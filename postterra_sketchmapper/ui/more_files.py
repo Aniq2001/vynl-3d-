@@ -409,7 +409,7 @@ class MoreFiles:
         if not drawing.shapes:
             return self.error(f"{Path(path).name} has no closed shapes to bring in (open lines, text and pictures are "
                               "left out).")
-        dlg = SvgImportDialog(drawing, self.new_h.value(), self)
+        dlg = SvgImportDialog(drawing, self.new_h.value() or 6.0, self)
         if dlg.exec() == QtWidgets.QDialog.Accepted:
             self._morefiles_svg_add(drawing, path, **dlg.choices())
 

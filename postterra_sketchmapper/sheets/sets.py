@@ -201,8 +201,12 @@ def for_any_project(sheet: Sheet) -> dict:
         d[block.KEY] = b
     else:
         d.pop(block.KEY, None)
+    d["views"] = [v for v in d["views"] if v.get("kind") != "detail"]  # it is round a place in this design
+    d.pop("hatches", None)  # by this design's materials and groups
     for v in d["views"]:
         v["items"] = None
+        v.pop("dims", None)  # drawn on this design
+        v.pop("id", None)
         o = v.get("options") or {}
         for k in ("scene", "camera", "origin", "normal"):
             o.pop(k, None)

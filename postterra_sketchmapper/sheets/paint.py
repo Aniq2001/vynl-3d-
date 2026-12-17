@@ -55,13 +55,14 @@ def _color(rgb) -> QtGui.QColor:
     return QtGui.QColor(int(rgb[0]), int(rgb[1]), int(rgb[2]))
 
 
-def _pen(cls, rgb, s) -> QtGui.QPen:
-    w = max(WEIGHTS[cls] * s, 0.5)
+def _pen(cls, rgb, s, weight=None, dash=None) -> QtGui.QPen:
+    w = max((WEIGHTS[cls] if weight is None else weight) * s, 0.5)
     pen = QtGui.QPen(_color(rgb), w)
     pen.setCapStyle(QtCore.Qt.PenCapStyle.FlatCap)
     pen.setJoinStyle(QtCore.Qt.PenJoinStyle.MiterJoin)
-    if cls == "hidden":
-        pen.setDashPattern([DASH[0] * s / w, DASH[1] * s / w])  # Qt counts dashes in pen widths
+    dash = DASH if dash is None and cls == "hidden" else dash
+    if dash:
+        pen.setDashPattern([v * s / w for v in dash])  # Qt counts dashes in pen widths
     return pen
 
 
@@ -124,6 +125,14 @@ def _paint_picture(p: QtGui.QPainter, prim: Picture, H, s):
         size = QtCore.QSize(max(1, round(box.width())), max(1, round(box.height())))
         img = img.scaled(size, QtCore.Qt.IgnoreAspectRatio, QtCore.Qt.SmoothTransformation)
     p.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform, True)
+    if prim.angle:
+        p.save()
+        p.translate(box.center())
+        p.rotate(-prim.angle)
+        p.translate(-box.center())
+        p.drawImage(box, img)
+        p.restore()
+        return
     p.drawImage(box, img)
 
 
@@ -137,7 +146,7 @@ def paint(painter: QtGui.QPainter, sd, px_per_mm: float) -> None:
     renderer = None
     for prim in sd.drawing.prims:
         if isinstance(prim, Line):
-            painter.setPen(_pen(prim.cls, prim.rgb, s))
+            painter.setPen(_pen(prim.cls, prim.rgb, s, prim.weight, prim.dash))
             painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
             painter.drawPath(_path([prim.pts], prim.closed, H, s))
         elif isinstance(prim, Fill):

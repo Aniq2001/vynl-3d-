@@ -135,7 +135,8 @@ def box_hits(screen_pts, front, rect, crossing: bool) -> bool:
 
 
 def loop_is_anticlockwise(pts) -> bool:
-    """Is a Lasso's loop (display pixels, y up) drawn anticlockwise on screen? Then it takes what it touches."""
+    """Is a Lasso's loop (display pixels, y up) drawn anticlockwise on screen? Then it takes only what is wholly inside
+    it; drawn clockwise it takes whatever it touches (loop_takes_touched)."""
     p = np.asarray(pts, float)
     if len(p) < 3:
         return False
@@ -143,9 +144,14 @@ def loop_is_anticlockwise(pts) -> bool:
     return float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))) > 0.0
 
 
+def loop_takes_touched(pts) -> bool:
+    """A Lasso's loop drawn clockwise takes what it touches (as SketchUp's), anticlockwise only what is inside."""
+    return len(pts) >= 3 and loop_is_anticlockwise(np.asarray(pts, float)[::-1])
+
+
 class _LassoPath(QtWidgets.QWidget):
     """The Lasso's loop over the 3D view (Qt pixels): solid while it takes what is wholly inside, dashed while it
-    goes round anticlockwise and takes what it touches."""
+    goes round clockwise and takes what it touches."""
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -292,7 +298,7 @@ class SketchUpExtras:
         on = self._copy_mode != self.click_mode
         self._copy_mode = self.click_mode if on else None
         what = "moves" if self.click_mode == "movebld" else "turns"
-        self._hint(f"Copy: the next drag {what} a copy (then type 5x or /5 for more) · tap Ctrl again to stop"
+        self._hint(f"Copy: each drag {what} a copy (then type 5x or /5 for more) · tap Ctrl again to stop"
                    if on else "Copy off: the drag moves the things themselves")
         return on
 
@@ -304,7 +310,6 @@ class SketchUpExtras:
 
     def _copy_for_drag(self, bids, mids) -> tuple:
         """Copies of the items in place (one undo step with the drag that follows), selected: the drag moves them."""
-        self._copy_mode = None
         nb, nm = self.project.copy_items(bids, mids, 0.0, 0.0)
         self._after_model_change(select=list(nb))
         self._set_selection(set(nb), set(nm))
@@ -382,15 +387,15 @@ class SketchUpExtras:
             d["started"] = True
             d["band"] = _LassoPath(self.plotter.interactor)
             d["band"].setGeometry(self.plotter.interactor.rect())
-        crossing = loop_is_anticlockwise(loop)
+        crossing = loop_takes_touched(loop)
         band = d["band"]
         band.crossing = crossing
         band.points = [self._display_to_qt(*q) for q in loop]
         band.show()
         band.update()
         d["end"] = (x, y)
-        self.statusBar().showMessage("Lasso, drawn anticlockwise: what the loop touches" if crossing
-                                     else "Lasso: what is wholly inside the loop")
+        self.statusBar().showMessage("Lasso, drawn clockwise: what the loop touches" if crossing
+                                     else "Lasso, drawn anticlockwise: only what is wholly inside the loop")
 
     def _box_drag_to(self, x, y):
         d = self._drag
@@ -434,7 +439,7 @@ class SketchUpExtras:
             if shape is None or shape.is_empty:
                 self.statusBar().showMessage("Draw a loop round what you want to select")
                 return
-            crossing = loop_is_anticlockwise(loop)
+            crossing = loop_takes_touched(loop)
             area = shape
             bids, mids = self.items_in_box(d["ren"], shape, crossing=crossing)
         else:

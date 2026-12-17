@@ -3496,7 +3496,10 @@ class Project(GroupOps):
 
     def move_edge(self, bid: int, a, b, delta, checkpoint: bool = True, base=None):
         """Move the edge from *a* to *b* by *delta* (x, y, z): pull a ridge line up for a gable roof. An edge of a
-        roof piece only (a ridge, a hip) is a hand edit of the roof; one the walls have too moves the walls."""
+        roof piece only (a ridge, a hip) is a hand edit of the roof; one the walls have too moves the walls.
+        A move that would push the building's faces through each other is refused (edge_moves.py)."""
+        from . import edge_moves
+
         def ids_of(s, need=True):
             ids = []
             for p in (a, b):
@@ -3512,8 +3515,8 @@ class Project(GroupOps):
         b0 = self._roof_target(bid, base)
         if (b0.roof is not None and ids_of(b0.roof.solid, False) is not None
                 and ids_of(_solid_of(b0), False) is None):
-            return self.roof_face_edit(bid, lambda s: s.move_vertices(ids_of(s), delta), checkpoint, base)
-        return self._face_edit(bid, lambda s: s.move_vertices(ids_of(s), delta), checkpoint, base)
+            return self.roof_face_edit(bid, lambda s: edge_moves.moved(s, ids_of(s), delta), checkpoint, base)
+        return self._face_edit(bid, lambda s: edge_moves.moved(s, ids_of(s), delta), checkpoint, base)
 
     def make_block(self, bid: int):
         """Back to a plain block (footprint and height), dropping shaped roofs and face edits."""
@@ -4439,7 +4442,14 @@ class Project(GroupOps):
     def move_items(self, bids, mids, dx: float, dy: float, dz: float = 0.0, checkpoint: bool = True, base=None):
         """Move buildings and models (with their stickers); dz lifts buildings' base and roof too."""
         d = (_num(dx, "distance"), _num(dy, "distance"), _num(dz, "distance"))
-        self._transform_items(bids, mids, lambda _b: _translation(*d), checkpoint, base)
+        self._transform_items(bids, mids, lambda b: _translation(*self._on_glue(b, d)), checkpoint, base)
+
+    @staticmethod
+    def _on_glue(base, d) -> tuple:
+        """The window drags what is glued to a wall along that wall only (ui/shape_tools.py puts "glue", the wall's
+        normal, in the pose)."""
+        n = base.get("glue")
+        return d if n is None else tuple(float(c) for c in np.asarray(d, float) - n * float(np.dot(d, n)))
 
     def rotate_items(self, bids, mids, angle_deg: float, origin=None, checkpoint: bool = True, base=None):
         """Turn about the vertical axis through *origin* (x, y); default: the middle of the items' box."""

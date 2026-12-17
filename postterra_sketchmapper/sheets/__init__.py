@@ -102,3 +102,4 @@ from .model import Sheet, ViewSpec  # noqa: F401
 from .scene import GeomItem, register_geometry_source  # noqa: F401
 from . import views  # noqa: F401,E402  (registers the built-in view kinds)
 from . import notes, pictures, tables, view3d  # noqa: F401,E402  (what else a sheet can hold)
+from . import details, handdims, marks, shapes  # noqa: F401,E402  (details, dimensions, marks, things drawn)

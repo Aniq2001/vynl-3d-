@@ -46,8 +46,8 @@ MODES = {
 }
 PICK_MODES = {"select", "eraser", "movebld", "rotatebld", "scalebld", "paint"}  # the tools that can click a line
 AXES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
-AXIS_COLOUR = {"x": "#e11d48", "y": "#16a34a", "z": "#2563eb"}
-AXIS_WORD = {"x": "red", "y": "green", "z": "blue (up)"}
+AXIS_COLOUR = {"x": "#e11d48", "y": "#16a34a", "z": "#2563eb", "edge": "#d946ef"}
+AXIS_WORD = {"x": "red", "y": "green", "z": "blue (up)", "edge": "held to the edge"}
 KEY_AXIS = {Qt.Key_Right: "x", Qt.Key_Left: "y", Qt.Key_Up: "z", Qt.Key_Down: None}
 NEAR_LINE = 7.0  # px: a click this close to a line is on it
 NEAR_AXIS = 8.0  # px: the mouse this close to an axis through the last point is on it
@@ -62,8 +62,7 @@ COMMANDS = (
     ("weldlines", "weld joinlines", "Join the selected 3D lines into one curve.", "Join Lines into a Curve"),
     ("breakcurve", "explodecurve", "Break the selected curves into separate straight lines.", "Break into Pieces"),
     ("dividecurve", "divideline", "Cut the selected 3D lines into equal parts: DIVIDECURVE 4.", "Divide a Line"),
-    ("arccentre", "findcentre findcenter",  # (ARCCENTER is the Arc tool)
-     "A guide point in the middle of the selected arcs and circles.",
+    ("arccentre", "findcentre findcenter", "A guide point in the middle of the selected arcs and circles.",
      "Find the Middle of an Arc"),
     ("meetlines", "extendlines trimlines", "Extend or trim two selected 3D lines to where they cross (MEETLINES "
                                            "EXTEND: cut nothing off).", "Extend or Trim to the Crossing"),
@@ -814,7 +813,7 @@ class MoreDrawing:
                 return np.asarray(own[k], float), None, k == 0 and len(own) > 2
         hit = self.pinpoint_pick_3d(x, y, base=base, hit=spot, allow_face=True, show=False)
         if base is not None and lock is not None:
-            u = self._md_axis(lock)
+            u = self._edge_way_dir if lock == "edge" else self._md_axis(lock)
             if hit is not None and hit.kind not in ("on_face", "on_edge"):  # level with what the mouse is on
                 t = float((np.asarray(hit.point) - base) @ u)
                 self._pp_show_hit(hit, ren=ren)
@@ -989,6 +988,8 @@ class MoreDrawing:
             self._md_say("Click the first point, then the arrows hold the line on the red, green or blue direction")
             return True
         axis = KEY_AXIS[key]
+        if axis is None and self._line3d_down(st):  # along the edge under the mouse, or square to it (line_ways.py)
+            return True
         st["lock"] = None if axis is None or st["lock"] == axis else axis
         self._md_say("The line goes any way" if st["lock"] is None
                      else f"Held on the {AXIS_WORD[st['lock']]} direction · the same arrow again lets go")

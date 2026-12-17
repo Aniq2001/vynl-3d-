@@ -121,11 +121,11 @@ class ShapesPanel(QtWidgets.QWidget):
         self.turn.setToolTip("Turn the shape before you place it (15° a step)")
         form.addRow("Turn", self.turn)
         self.height = QtWidgets.QDoubleSpinBox()
-        self.height.setRange(0.5, 500.0)
+        self.height.setRange(0.0, 500.0)
         self.height.setDecimals(1)
         self.height.setSingleStep(0.5)
         self.height.setSuffix(" m")
-        self.height.setToolTip("How tall the new building is (the same as New height)")
+        self.height.setToolTip("How tall the new building is (the same as New height) · 0: a flat face")
         form.addRow("Height", self.height)
         lay.addLayout(form)
         if height_source is not None:  # one value: this box and New height move together

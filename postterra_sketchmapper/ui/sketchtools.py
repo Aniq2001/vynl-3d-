@@ -18,6 +18,7 @@ from shapely.geometry import LineString, Point
 from .. import _vtk as vtk
 from .. import cad
 from ..cad import CadInputError
+from ..line_align import classify_line_alignment, solid_face_edge_dirs
 from ..modeling import (SHAPE_NAMES, edge_geometry, hard_corners, line_ray_param, nearest_edge, preset_shape,
                         tangent_arc)
 from ..solid import FaceError, face_axes
@@ -39,15 +40,145 @@ DRAG_UNITS = {"roof": "height (m)", "wall": "distance (m)", "move": "distance (m
               "shape": "distance (m)", "shapeturn": "angle (°)"}  # a shape on a face (ui/freerect.py)
 
 
-def classify_face_line_snap(poly, prev, q, tol: float, step: float = 0.0, lock_deg: float = 10.0):
+def face_guides_2d(guides, guide_points, origin, u, v, normal, poly_bounds=None, poly=None) -> dict:
+    """Project coplanar Tape Measure guides (2D or 3D) and guide points into a face's local 2D ``(u, v)`` frame.
+
+    Returns ``{"lines": [(p2, u2), ...], "intersections": [pt2, ...], "points": [pt2, ...]}`` where:
+    * ``lines`` are coplanar guides (``|(p3 - origin) · n| <= 0.08`` and ``|u3 · n| <= 0.05``);
+    * ``intersections`` are all Guide × Guide crossings (``|det| > 1e-4``) and Guide × Face-Boundary crossings;
+    * ``points`` are ``guide_points`` lying within ``0.08 m`` of the face plane.
+    """
+    origin = np.asarray(origin, float).ravel()[:3]
+    u = np.asarray(u, float).ravel()[:3]
+    v = np.asarray(v, float).ravel()[:3]
+    n = np.asarray(normal, float).ravel()[:3]
+    nn = float(np.linalg.norm(n))
+    if nn < 1e-12:
+        return {"lines": [], "intersections": [], "points": []}
+    n = n / nn
+
+    if poly is not None and poly_bounds is None:
+        poly_bounds = poly.bounds
+
+    plane_tol = 0.08
+    dir_tol = 0.05
+    lines: list[tuple[np.ndarray, np.ndarray]] = []
+    for g in (guides or ()):
+        if g.get("p3") is not None and g.get("u3") is not None:
+            p3 = np.asarray(g["p3"], float).ravel()[:3]
+            u3 = np.asarray(g["u3"], float).ravel()[:3]
+        else:
+            p2_raw = np.asarray(g["p"], float).ravel()[:2]
+            u2_raw = np.asarray(g["u"], float).ravel()[:2]
+            p3 = np.array([p2_raw[0], p2_raw[1], float(g.get("z", 0.0))], float)
+            u3 = np.array([u2_raw[0], u2_raw[1], 0.0], float)
+        un = float(np.linalg.norm(u3))
+        if un < 1e-9:
+            continue
+        u3 = u3 / un
+        if abs(float(np.dot(p3 - origin, n))) > plane_tol:
+            continue
+        if abs(float(np.dot(u3, n))) > dir_tol:
+            continue
+        rel = p3 - origin
+        p2 = np.array([float(np.dot(rel, u)), float(np.dot(rel, v))], float)
+        u2 = np.array([float(np.dot(u3, u)), float(np.dot(u3, v))], float)
+        u2n = float(np.hypot(u2[0], u2[1]))
+        if u2n < 1e-6:
+            continue
+        u2 /= u2n
+        lines.append((p2, u2))
+
+    intersections = _guide_2d_intersections(lines, poly=poly, poly_bounds=poly_bounds)
+
+    points: list[np.ndarray] = []
+    for q in (guide_points or ()):
+        q3 = np.asarray(q, float).ravel()[:3]
+        if len(q3) < 3 or abs(float(np.dot(q3 - origin, n))) > plane_tol:
+            continue
+        rel = q3 - origin
+        points.append(np.array([float(np.dot(rel, u)), float(np.dot(rel, v))], float))
+
+    return {"lines": lines, "intersections": intersections, "points": points}
+
+
+def _guide_2d_intersections(lines, poly=None, poly_bounds=None) -> list[np.ndarray]:
+    """Compute Guide × Guide (|det| > 1e-4) and Guide × Face-Boundary-Edge 2D intersection points."""
+    if poly is not None and poly_bounds is None:
+        poly_bounds = poly.bounds
+    out: list[np.ndarray] = []
+    norm_lines: list[tuple[np.ndarray, np.ndarray]] = []
+    for p, d in (lines or ()):
+        pa = np.asarray(p, float).ravel()[:2]
+        da = np.asarray(d, float).ravel()[:2]
+        dn = float(np.hypot(da[0], da[1]))
+        if dn > 1e-9:
+            norm_lines.append((pa, da / dn))
+
+    # 1. Guide × Guide intersections
+    for i in range(len(norm_lines)):
+        p1, d1 = norm_lines[i]
+        for j in range(i + 1, len(norm_lines)):
+            p2, d2 = norm_lines[j]
+            det = float(d1[0] * d2[1] - d1[1] * d2[0])
+            if abs(det) <= 1e-4:
+                continue
+            dp = p2 - p1
+            t = float(dp[0] * d2[1] - dp[1] * d2[0]) / det
+            pt = p1 + t * d1
+            if poly_bounds is not None:
+                x0, y0, x1, y1 = poly_bounds
+                pad = max(1.0, 0.25 * max(x1 - x0, y1 - y0))
+                if not (x0 - pad <= pt[0] <= x1 + pad and y0 - pad <= pt[1] <= y1 + pad):
+                    continue
+            out.append(pt)
+
+    # 2. Guide × Face-Boundary-Edge intersections
+    segs = []
+    if poly is not None:
+        rings = [np.asarray(r.coords, float)[:, :2] for r in [poly.exterior, *poly.interiors]]
+        for r in rings:
+            for k in range(len(r) - 1):
+                segs.append((r[k], r[k + 1]))
+    elif poly_bounds is not None:
+        x0, y0, x1, y1 = poly_bounds
+        c = [np.array([x0, y0], float), np.array([x1, y0], float),
+             np.array([x1, y1], float), np.array([x0, y1], float)]
+        segs = [(c[0], c[1]), (c[1], c[2]), (c[2], c[3]), (c[3], c[0])]
+
+    for gp, gu in norm_lines:
+        for a, b in segs:
+            ab = b - a
+            det = float(gu[0] * ab[1] - gu[1] * ab[0])
+            if abs(det) <= 1e-6:
+                continue
+            dp = a - gp
+            s = float(gu[1] * dp[0] - gu[0] * dp[1]) / det
+            if -1e-6 <= s <= 1.0 + 1e-6:
+                out.append(a + float(np.clip(s, 0.0, 1.0)) * ab)
+
+    return out
+
+
+def classify_face_line_snap(
+    poly,
+    prev,
+    q,
+    tol: float,
+    step: float = 0.0,
+    lock_deg: float = 10.0,
+    guides_2d=(),
+    guide_pts_2d=(),
+):
     """SketchUp-style Line snapping on a building face (especially vertical walls) in face-local 2D coordinates.
 
-    Checks the raw cursor point *q* against face edges FIRST (before grid-step rounding can pull a point off a
-    wall edge or non-grid midpoint), prioritizing **Endpoint**, then **Midpoint**, then **On Edge** (with H/V
-    axis-lock intersections when *prev* is given), and finally **On Face** inside the polygon.
+    Prioritizes **Intersection** (guide × guide and guide × face edge), **Guide Point**, then **Endpoint**,
+    **Midpoint**, **On Edge** (with H/V axis-lock intersections when *prev* is given), **On Guide**, and finally
+    **On Face** inside the polygon.
 
     Returns ``((x, y), kind, label)`` where *kind* is ``"edge"`` | ``"inside"`` | ``None`` and *label* is
-    ``"Endpoint"`` | ``"Midpoint"`` | ``"On Edge"`` | ``"On Face"`` | ``None``.
+    ``"Intersection"`` | ``"Guide Point"`` | ``"Endpoint"`` | ``"Midpoint"`` | ``"On Edge"`` | ``"On Guide"`` |
+    ``"On Face"`` | ``None``.
     """
     q_raw = np.asarray(q, float)
     prev_arr = None if prev is None else np.asarray(prev, float)
@@ -58,6 +189,9 @@ def classify_face_line_snap(poly, prev, q, tol: float, step: float = 0.0, lock_d
 
     def _not_prev(pt):
         return prev_arr is None or float(np.hypot(*(pt - prev_arr))) > 1e-6
+
+    def _kind_for(pt):
+        return "edge" if edges.distance(Point(*pt)) <= 1e-4 else "inside"
 
     def _axis_lock(pt):
         if prev_arr is None:
@@ -71,6 +205,33 @@ def classify_face_line_snap(poly, prev, q, tol: float, step: float = 0.0, lock_d
         if ang >= 90.0 - lock_deg:
             return np.array([0.0, 1.0])
         return None
+
+    # 0. Wall-face guide intersections & guide points take top priority
+    if guides_2d:
+        intersections = _guide_2d_intersections(guides_2d, poly=poly, poly_bounds=poly.bounds)
+        best_ix = None
+        for pt in intersections:
+            if not poly.buffer(1e-5).covers(Point(*pt)) or not _not_prev(pt):
+                continue
+            d = float(np.hypot(*(q_raw - pt)))
+            if d <= tol and (best_ix is None or d < best_ix[0]):
+                best_ix = (d, pt)
+        if best_ix is not None:
+            pt = best_ix[1]
+            return (float(pt[0]), float(pt[1])), _kind_for(pt), "Intersection"
+
+    if guide_pts_2d:
+        best_gp = None
+        for gp in guide_pts_2d:
+            pt = np.asarray(gp, float).ravel()[:2]
+            if not poly.buffer(1e-5).covers(Point(*pt)) or not _not_prev(pt):
+                continue
+            d = float(np.hypot(*(q_raw - pt)))
+            if d <= tol and (best_gp is None or d < best_gp[0]):
+                best_gp = (d, pt)
+        if best_gp is not None:
+            pt = best_gp[1]
+            return (float(pt[0]), float(pt[1])), _kind_for(pt), "Guide Point"
 
     def _snap_on_boundary(pt_ref):
         s = np.asarray(edges.interpolate(edges.project(Point(*pt_ref))).coords[0][:2], float)
@@ -139,6 +300,38 @@ def classify_face_line_snap(poly, prev, q, tol: float, step: float = 0.0, lock_d
         res = _snap_on_boundary(q_raw)
         if res is not None:
             return res
+
+    # 1b. Snap onto a coplanar wall guide line ("On Guide")
+    if guides_2d:
+        axis = _axis_lock(q_raw)
+        best_g = None
+        for gp, gu in guides_2d:
+            gp = np.asarray(gp, float).ravel()[:2]
+            gu = np.asarray(gu, float).ravel()[:2]
+            gun = float(np.hypot(gu[0], gu[1]))
+            if gun < 1e-9:
+                continue
+            gu = gu / gun
+            cand = None
+            if axis is not None and prev_arr is not None:
+                det = float(axis[0] * gu[1] - axis[1] * gu[0])
+                if abs(det) > 1e-4:
+                    dp = gp - prev_arr
+                    t = float(dp[0] * gu[1] - dp[1] * gu[0]) / det
+                    ix = prev_arr + t * axis
+                    if float(np.hypot(*(q_raw - ix))) <= tol:
+                        cand = ix
+            if cand is None:
+                proj = gp + float(np.dot(q_raw - gp, gu)) * gu
+                if float(np.hypot(*(q_raw - proj))) <= tol:
+                    cand = proj
+            if cand is not None and poly.buffer(1e-5).covers(Point(*cand)) and _not_prev(cand):
+                d = float(np.hypot(*(q_raw - cand)))
+                if best_g is None or d < best_g[0]:
+                    best_g = (d, cand)
+        if best_g is not None:
+            pt = best_g[1]
+            return (float(pt[0]), float(pt[1])), _kind_for(pt), "On Guide"
 
     # 2. Interior / axis-locked / grid-stepped point
     q_cur = q_raw.copy()
@@ -481,16 +674,24 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         self._last_mouse = (x, y)
         if self.click_mode == "shape" and getattr(self, "_shape_key", None) is not None:
             return self._shape_preview(x, y)
-        if (self.click_mode == "line" and getattr(self, "_face_draw", None) is None
+        if (self.click_mode in ("line", "rect") and getattr(self, "_face_draw", None) is None
                 and not getattr(self, "_draw_pts", None)):
             fd = self._face_under(x, y) if hasattr(self, "_face_under") else None
             if fd is not None:
-                pt, kind = self._line_point(fd, fd["pos"], None)
-                label = fd.get("snap_label")
-                if pt is not None and label in ("Endpoint", "Midpoint", "On Edge"):
-                    self._sketch_show_face_snap(fd, pt, label)
-                    self._line_hover_shown = True
-                    return
+                if self.click_mode == "line":
+                    pt, _kind = self._line_point(fd, fd["pos"], None)
+                    label = fd.get("snap_label")
+                    if pt is not None and label in ("Intersection", "Guide Point", "Endpoint", "Midpoint", "On Edge", "On Guide"):
+                        self._sketch_show_face_snap(fd, pt, label)
+                        self._line_hover_shown = True
+                        return
+                elif (getattr(getattr(self, "project", None), "guides", None)
+                      or getattr(getattr(self, "project", None), "guide_points", None)):
+                    pt, label = self._face_rect_snap(fd, fd["pos"])
+                    if label in ("Intersection", "Guide Point", "On Guide"):
+                        self._sketch_show_face_snap(fd, pt, label)
+                        self._line_hover_shown = True
+                        return
             if getattr(self, "_line_hover_shown", False):
                 self._line_hover_shown = False
                 if hasattr(self, "_clear_preview"):
@@ -754,12 +955,68 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         self._update_poly_start_marker(z, closing=bool(getattr(self, "_poly_closing", False)), screen=screen)
         new, _t, radius = self._poly_side(cur)
         pts = np.vstack([*self._draw_pts, *new])
-        last = np.asarray(self._draw_pts[-1], float)[:2]
-        cur2 = np.asarray(cur, float)[:2]
-        mid = (last + cur2) * 0.5
-        label = (f"r = {radius:.2f} m" if radius is not None
-                 else f"{np.linalg.norm(cur2 - last):.2f} m")
-        self._show_preview([np.column_stack([pts, np.full(len(pts), z)])], [[float(mid[0]), float(mid[1]), z]], [label])
+        pts3 = np.column_stack([pts, np.full(len(pts), z)])
+        cur_xy = np.asarray(cur, float)[:2]
+        start_xy = np.asarray(self._draw_pts[-1], float)[:2]
+        mid = (start_xy + cur_xy) * 0.5
+        if radius is not None:
+            self._preview_alignment = None
+            self._show_preview([pts3], [[float(mid[0]), float(mid[1]), z]], [f"r = {radius:.2f} m"])
+            return
+
+        axes_angle = self._infer_axes_angle() if hasattr(self, "_infer_axes_angle") else 0.0
+        infer_res = getattr(self, "_infer_result", None)
+        axis_hit = getattr(self, "_axis_hit", None)
+        infer_kind = None
+        if infer_res is not None:
+            if infer_res.kind in ("axis_x", "axis_y", "axis_z", "parallel", "perpendicular", "perp"):
+                infer_kind = infer_res.kind
+            elif getattr(infer_res, "guides", ()):
+                for g in infer_res.guides:
+                    if g.kind in ("axis_x", "axis_y", "axis_z", "parallel", "perpendicular", "perp"):
+                        if float(np.hypot(g.start[0] - start_xy[0], g.start[1] - start_xy[1])) < 1e-3:
+                            infer_kind = g.kind
+                            break
+        if infer_kind is None and axis_hit in ("x", "y", "z"):
+            infer_kind = f"axis_{axis_hit}"
+
+        ref_dirs = []
+        if len(self._draw_pts) >= 2:
+            for p_a, p_b in zip(self._draw_pts, self._draw_pts[1:]):
+                ref_dirs.append(np.asarray(p_b, float)[:2] - np.asarray(p_a, float)[:2])
+        if infer_res is not None and getattr(infer_res, "ref_edge", None) is not None:
+            re_seg = infer_res.ref_edge
+            if len(re_seg) >= 4:
+                ref_dirs.append(np.array([re_seg[2] - re_seg[0], re_seg[3] - re_seg[1]], float))
+
+        align = classify_line_alignment(
+            start_xy,
+            cur_xy,
+            axes_angle=axes_angle,
+            infer_kind=infer_kind,
+            ref_dirs=ref_dirs or None,
+        )
+        self._preview_alignment = align
+        length = float(np.linalg.norm(cur_xy - start_xy))
+        label = f"{length:.2f} m · {align.label}" if align.aligned and align.label else f"{length:.2f} m"
+        if len(self._draw_pts) == 1:
+            self._show_preview(
+                [pts3],
+                [[float(mid[0]), float(mid[1]), z]],
+                [label],
+                color=align.color,
+                label_color=align.badge_color,
+            )
+        else:
+            self._show_preview(
+                [pts3],
+                [[float(mid[0]), float(mid[1]), z]],
+                [label],
+                color="#00e5ff",
+                label_color=align.badge_color,
+                active_line=[np.vstack([pts3[-2], pts3[-1]])],
+                active_color=align.color,
+            )
 
     def _poly_key(self, mode) -> bool:
         """A (Curve) or L (Line; Shift+L Polygon) while a Polygon is being drawn: the next side curved, or straight
@@ -937,36 +1194,107 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                 best = (d, i)
         return None if best is None else best[1]
 
+    def _coplanar_edge_at(self, x, y, px_tol: float = 10.0, hit=None):
+        """Return ``(bid, a3, b3, roof_part)`` when display point *(x, y)* lies within *px_tol* pixels of a
+        visible front-facing interior coplanar split edge on the building under the cursor, else ``None``."""
+        from ..gui import _world_to_display
+
+        if hasattr(self, "_in_plan") and self._in_plan(x, y):
+            return None
+        if hit is None:
+            hit = self._model_hit(x, y)
+        if hit is None or hit.get("bid") is None:
+            return None
+        bid = int(hit["bid"])
+        hb = self._hidden_now()[0] if hasattr(self, "_hidden_now") else set(getattr(self, "hidden_ids", ()))
+        if bid in hb:
+            return None
+        b = self.project.building(bid)
+        if b is None:
+            return None
+        roof_part = bool(hit.get("roof"))
+        s = (b.roof.solid if b.roof is not None else None) if roof_part else b.solid
+        if s is None:
+            return None
+        edges = s.coplanar_split_edges()
+        if not edges:
+            return None
+        ren = self._renderer_at(x, y)
+        cam = ren.GetActiveCamera()
+        parallel = bool(cam.GetParallelProjection())
+        cam_pos = np.asarray(cam.GetPosition(), float)
+        ahead = np.asarray(cam.GetDirectionOfProjection(), float)
+        tol = float(px_tol) * self.plotter.interactor.devicePixelRatioF()
+        m = np.array([float(x), float(y)], float)
+        hit_pos = None if hit.get("pos") is None else np.asarray(hit["pos"], float)[:3]
+        normals = s.normals()
+        best = None
+        for u, v, f, _g in edges:
+            pa = s.vertices[u]
+            pb = s.vertices[v]
+            sa = np.asarray(_world_to_display(self.plotter, pa, ren), float)
+            sb = np.asarray(_world_to_display(self.plotter, pb, ren), float)
+            seg = sb - sa
+            seg2 = float(seg @ seg)
+            t = 0.0 if seg2 < 1e-12 else float(np.clip(float((m - sa) @ seg) / seg2, 0.0, 1.0))
+            px = float(np.linalg.norm(m - (sa + t * seg)))
+            if px > tol:
+                continue
+            q3 = pa + t * (pb - pa)
+            n = normals[f]
+            if parallel:
+                if float(np.dot(n, -ahead)) <= 1e-3:
+                    continue
+            else:
+                if float(np.dot(n, cam_pos - q3)) <= 1e-3:
+                    continue
+                if float(np.dot(q3 - cam_pos, ahead)) <= 0.0:
+                    continue
+            if hit_pos is not None and float(np.dot(q3 - hit_pos, ahead)) > 0.25:
+                continue  # occluded behind the picked surface
+            if best is None or px < best[0]:
+                best = (px, bid, pa.copy(), pb.copy(), roof_part)
+        return None if best is None else best[1:]
+
     def _begin_eraser_drag(self, x, y) -> bool:
         """Left press in Eraser (without Ctrl/Alt/Shift): a click erases what is under it, a drag sweeps across
-        guidelines, guide points and labels to erase every one it touches."""
+        guidelines, guide points, labels and interior coplanar split edges to erase every one it touches."""
         if self.click_mode != "eraser" or getattr(self, "is_presenting", False):
             return False
         iren = self.plotter.iren.interactor
         if iren.GetControlKey() or iren.GetShiftKey() or (hasattr(self, "_su_alt_held") and self._su_alt_held()):
             return False
         self._drag = {"kind": "eraser", "press": (float(x), float(y)), "last": (float(x), float(y)),
-                      "moved": False, "erased": 0}
+                      "moved": False, "erased": 0, "erased_edge": False}
         return True
 
     def _eraser_drag_to(self, x, y):
         d = self._drag
         x, y = float(x), float(y)
         px, py = d["press"]
+        first_move = False
         if not d["moved"]:
             if abs(x - px) + abs(y - py) <= 4:
                 return
             d["moved"] = True
+            first_move = True
         lx, ly = d["last"]
         dist = math.hypot(x - lx, y - ly)
         steps = max(1, min(64, int(math.ceil(dist / 4.0))))
-        for k in range(1, steps + 1):
+        for k in range(0 if first_move else 1, steps + 1):
             sx = lx + (x - lx) * (k / steps)
             sy = ly + (y - ly) * (k / steps)
             for _ in range(8):  # several guides may cross at the same pixel
                 if not (hasattr(self, "erase_label_at") and self.erase_label_at(sx, sy)):
                     break
                 d["erased"] += 1
+            edge = self._coplanar_edge_at(sx, sy)
+            if edge is not None:
+                bid, a3, b3, roof_part = edge
+                if self.project.erase_face_edge(bid, a3, b3, roof_part=roof_part):
+                    d["erased"] += 1
+                    d["erased_edge"] = True
+                    self._after_model_change()
         d["last"] = (x, y)
 
     def _end_eraser_drag(self, d):
@@ -977,6 +1305,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             return
         if d["erased"] > 1:
             self.statusBar().showMessage(f"{d['erased']} item(s) erased (Ctrl+Z to undo)")
+        elif d.get("erased_edge"):
+            self.statusBar().showMessage("Erased face edge and healed surface (Ctrl+Z to undo)")
 
     def _erase_at(self, x, y):
         if hasattr(self, "erase_label_at") and self.erase_label_at(x, y):  # a label drawn on top (ui/labelpick.py)
@@ -998,6 +1328,19 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         if hasattr(self, "_room_erase_click") and self._room_erase_click(x, y):  # a room (ui/roomtool.py)
             return True
         hit = self._model_hit(x, y)
+        if hit is not None and hit.get("bid") is not None:
+            iren = getattr(getattr(self.plotter, "iren", None), "interactor", None)
+            mod_held = bool(iren is not None and iren.GetControlKey()) or (
+                hasattr(self, "_su_alt_held") and self._su_alt_held()
+            )
+            if not mod_held:
+                edge = self._coplanar_edge_at(x, y, hit=hit)
+                if edge is not None:
+                    bid, a3, b3, roof_part = edge
+                    if self.project.erase_face_edge(bid, a3, b3, roof_part=roof_part):
+                        self._after_model_change()
+                        self.statusBar().showMessage("Erased face edge and healed surface (Ctrl+Z to undo)")
+                        return True
         if hit is not None and (hit.get("mid") is not None or hit.get("bid") is not None):
             if hasattr(self, "_hit_items"):  # a thing in a group: the whole group goes
                 return self.delete_items(*self._hit_items(hit.get("bid"), hit.get("mid")))
@@ -1042,7 +1385,20 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             self.plotter.render()
 
     # ------------------------------------------------------------------ Wall Line snapping & Push/Pull carving limit
-    def _sketch_show_face_snap(self, fd, pt, label: str, extra_lines=None, label_pos=None, text=None):
+    def _sketch_show_face_snap(
+        self,
+        fd,
+        pt,
+        label: str,
+        extra_lines=None,
+        label_pos=None,
+        text=None,
+        *,
+        color: str = "#00e5ff",
+        label_color: str = "#00718a",
+        active_line=None,
+        active_color: str | None = None,
+    ):
         """Draw a crisp snap diamond on face *fd* at *pt* with its Endpoint / Midpoint / On Edge badge."""
         u, v = face_axes(fd["normal"])
         lift = np.asarray(fd["normal"], float) * 0.03
@@ -1051,24 +1407,44 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         marker = np.array([c + r * u, c + r * v, c - r * u, c - r * v, c + r * u], float)
         lines = [*(extra_lines or []), marker]
         pos = c if label_pos is None else np.asarray(label_pos, float)
-        self._show_preview(lines, [pos], [label if text is None else text])
+        self._show_preview(
+            lines,
+            [pos],
+            [label if text is None else text],
+            color=color,
+            label_color=label_color,
+            active_line=active_line,
+            active_color=active_color,
+        )
 
     def _line_point(self, fd, p, prev):
-        """SketchUp-style Line snapping on building faces: Endpoint, Midpoint, On Edge, and On Face."""
+        """SketchUp-style Line snapping on building faces: Guide Intersection, Guide Point, Endpoint, Midpoint,
+        On Edge, On Guide, and On Face."""
         if fd is None or "solid" not in fd or "face" not in fd:
             return super()._line_point(fd, p, prev)
         poly, o, u, v, q = self._face_2d(fd, p)
         prev2 = None if prev is None else np.array([(prev - o) @ u, (prev - o) @ v])
-        xy, kind, label = classify_face_line_snap(poly, prev2, (q.x, q.y), self._line_tol(fd), self._snap_step())
+        prj = getattr(self, "project", None)
+        guides = getattr(prj, "guides", None) or ()
+        gpts = getattr(prj, "guide_points", None) or ()
+        guides_2d, guide_pts_2d = (), ()
+        if guides or gpts:
+            fg = face_guides_2d(guides, gpts, o, u, v, fd["normal"], poly_bounds=poly.bounds, poly=poly)
+            guides_2d, guide_pts_2d = fg["lines"], fg["points"]
+        xy, kind, label = classify_face_line_snap(
+            poly, prev2, (q.x, q.y), self._line_tol(fd), self._snap_step(),
+            guides_2d=guides_2d, guide_pts_2d=guide_pts_2d,
+        )
         fd["snap_label"] = label
         if xy is None:
             return None, None
         return o + xy[0] * u + xy[1] * v, kind
 
     def _face_preview(self, x, y):
-        """Face drawing preview: adds live Endpoint / Midpoint / On Edge / Close markers & labels for Line on faces."""
+        """Face drawing preview: live alignment colors plus guide/edge/Close snap markers & labels for Line on faces."""
         fd = getattr(self, "_face_draw", None)
         if fd is None or fd.get("mode") != "line":
+            self._preview_alignment = None
             return super()._face_preview(x, y)
         self._line_onto_face_under(fd, x, y)
         p = self._on_face_plane(x, y, fd)
@@ -1087,16 +1463,76 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         pts = np.vstack([*path, end]) + lift
         a, b = pts[-2], pts[-1]
         length = float(np.linalg.norm(b - a))
+        axes_angle = self._infer_axes_angle() if hasattr(self, "_infer_axes_angle") else 0.0
+        ref_dirs = solid_face_edge_dirs(fd.get("solid"), fd.get("face"))
+        if len(path) >= 2:
+            ref_dirs.append(np.asarray(path[-1], float) - np.asarray(path[-2], float))
+        align = classify_line_alignment(
+            path[-1],
+            end,
+            axes_angle=axes_angle,
+            ref_dirs=ref_dirs or None,
+        )
+        self._preview_alignment = align
+
+        if len(path) == 1:
+            line_color = align.color
+            active_line = None
+            active_color = None
+        else:
+            line_color = "#00e5ff"
+            active_line = [np.vstack([a, b])]
+            active_color = align.color
+
         if closing:
-            text = f"Close · {length:.2f} m"
-            self._sketch_show_face_snap(fd, end, "Close", extra_lines=[pts], label_pos=(a + b) / 2.0, text=text)
+            parts = ["Close", f"{length:.2f} m"]
+            if align.aligned and align.label:
+                parts.append(align.label)
+            text = " · ".join(parts)
+            self._sketch_show_face_snap(
+                fd,
+                end,
+                "Close",
+                extra_lines=[pts],
+                label_pos=(a + b) / 2.0,
+                text=text,
+                color=line_color,
+                label_color=align.badge_color,
+                active_line=active_line,
+                active_color=active_color,
+            )
         else:
             snap_label = fd.get("snap_label")
-            if snap_label in ("Endpoint", "Midpoint", "On Edge"):
-                text = f"{length:.2f} m · {snap_label}"
-                self._sketch_show_face_snap(fd, end, snap_label, extra_lines=[pts], label_pos=(a + b) / 2.0, text=text)
+            snap_labels = ("Intersection", "Guide Point", "Endpoint", "Midpoint", "On Edge", "On Guide")
+            parts = [f"{length:.2f} m"]
+            if snap_label in snap_labels:
+                parts.append(snap_label)
+            if align.aligned and align.label:
+                parts.append(align.label)
+            text = " · ".join(parts)
+            if snap_label in snap_labels:
+                self._sketch_show_face_snap(
+                    fd,
+                    end,
+                    snap_label,
+                    extra_lines=[pts],
+                    label_pos=(a + b) / 2.0,
+                    text=text,
+                    color=line_color,
+                    label_color=align.badge_color,
+                    active_line=active_line,
+                    active_color=active_color,
+                )
             else:
-                self._show_preview([pts], [(a + b) / 2.0], [f"{length:.2f} m"])
+                self._show_preview(
+                    [pts],
+                    [(a + b) / 2.0],
+                    [text],
+                    color=line_color,
+                    label_color=align.badge_color,
+                    active_line=active_line,
+                    active_color=active_color,
+                )
 
     def _sketch_face_push_limit(self, d, s0):
         """Cached inward Push/Pull opposite-wall carving limit (< 0) for a single-face drag, or None."""
@@ -1126,6 +1562,15 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             limit = self._sketch_face_push_limit(d, s0)
             if limit is not None and t < 0 and t <= limit + 1e-4:
                 try:
+                    b0 = d["base"]["buildings"].get(bid) if d.get("base") else prj.building(bid)
+                    if d.get("push_dir") is None and b0 is not None and b0.roof is not None:
+                        v, f, k, s = prj.face_push_preview(bid, d["pos"], d["normal"], limit, base=d["base"],
+                                                           soft=d.get("soft"), copy=d.get("pushcopy", False))
+                        d["t"] = limit
+                        d["sign"] = -1.0
+                        d["limited"] = True
+                        self._live_show(bid, v, f, k, solid=s)
+                        return f"Offset limited to {limit:.2f} m (carved through)"
                     if d.get("push_dir") is not None:
                         s = push_solid_face(s0, d["pos"], d["normal"], limit, soft=None,
                                             copy=d.get("pushcopy", False), direction=d.get("push_dir"))

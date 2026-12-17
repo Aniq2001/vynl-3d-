@@ -141,6 +141,14 @@ class RoofObject:
             return drag
         copy = bool(drag.get("pushcopy") or getattr(self, "_pushpull_copy", lambda: False)())
         want_vert = bool(getattr(self, "_push_vertical", False)) and 0.15 < float(n[2]) < 0.999
+        alone = getattr(self, "selected_roof", None) == b.id
+        if (not alone and not copy and not want_vert
+                and self.project._roof_sits_flush(b)
+                and self.project._flush(b.roof, rf)
+                and len(self.project.merged_face_keys(b.id, f"roof_solid:{int(rf)}")) > 1):
+            return drag
+        if alone:
+            drag["roof_alone"] = True
         if roof_face_is_solid_push(b.roof, rf, copy=copy, custom_dir=want_vert):
             drag["roof_solid"] = True
             drag["run"] = 1
@@ -212,6 +220,14 @@ class RoofObject:
         if roof_selected:
             self.selected_roof = bid
             self.render_outlines()
+            if hasattr(self, "_select_tree_from_lists"):
+                self._select_tree_from_lists()
+            if hasattr(self, "_refresh_sections"):
+                self._refresh_sections()
+            if hasattr(self, "_outliner_follow"):
+                self._outliner_follow()
+            if hasattr(self, "_refresh_tray"):
+                self._refresh_tray()
         words = LOCKED_WORDS if locked else FREE_WORDS
         self._hint(words + " (Ctrl+Z to undo)")
         self.statusBar().showMessage(words)

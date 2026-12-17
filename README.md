@@ -438,6 +438,13 @@ Every function is in a menu and has a typed command (in brackets). HELP lists th
   (MEASURESELECTION), Face Area, Radius, Diameter and Angle Dimension, Cut List with a cutting plan (CUTLIST) and
   3D Print Check (PRINTCHECK).
 - **View › Camera:** Look Straight at a Face (FACEVIEW).
+- **View › Looks:** Soft shading in corners (OCCLUSION 60; not at Low graphics quality), Watermark with a text or your
+  logo (WATERMARK), Colour by tag (COLORTAG) and Saved looks: keep the styles you like under a name (SAVEDLOOK).
+- **View › Sun study…** (SUNSTUDY): pictures of the shadows hour by hour on one page, in clock time, as PNG or PDF.
+- **Edit › Shortcut keys…** (MYKEYS): change any key, with a warning when it is taken; share the list as a file.
+- **Tools › Command scripts** (SCRIPT, RECORDSCRIPT): record what you do and play it again; a script is plain text.
+- **File › Scan and import settings…** (SCANSETTINGS): which way is up and the unit of imported models, how the points
+  look, and the settings for Find outlines. Tools has Find outlines in the scan, Build and Remove 3D blocks.
 
 ## Command line (AutoCAD style)
 

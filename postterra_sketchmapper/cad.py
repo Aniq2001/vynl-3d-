@@ -644,7 +644,7 @@ def suggestions(prefix: str, limit: int = 6) -> list[CommandSpec]:
     if not word or limit <= 0:
         return []
     ranked = []
-    for spec in (*COMMANDS, *EXTRA_COMMANDS.values()):
+    for spec in COMMANDS:
         if word == spec.name or word in spec.aliases:
             ranked.append((0, spec.name, spec))
         elif spec.name.startswith(word):

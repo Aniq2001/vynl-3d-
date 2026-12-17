@@ -174,7 +174,7 @@ def _scene(win):
     win._in_plan = lambda x, y: False
     win._view_at = lambda x, y: win.main_view
     win._size_box_click = lambda x, y: False  # (off screen every size box sits at the same spot)
-    win.select_label_at = lambda x, y: False
+    win.select_label_at = lambda x, y, **k: False
     win._sticker_at = sticker_at
     win._sticker_face_hit = face_hit
     win._model_hit = model_hit

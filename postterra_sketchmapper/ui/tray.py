@@ -228,7 +228,8 @@ class TrayPanels:
             act.toggled.connect(lambda on, k=key: self._tray_toggled(k, on))
             group.addAction(act)
             self.tray_actions[key] = act
-        self.tray_rail = ToolRail([self.scene_act, None] + [self.tray_actions[k] for k, *_ in PANELS])
+        # Levels / Storeys opens from the Window menu: one icon more and Fit, Show and the view picker lose the tool row
+        self.tray_rail = ToolRail([self.scene_act, None] + [self.tray_actions[k] for k, *_ in PANELS if k != "storeys"])
         self.tray_rail.setObjectName("TrayRail")
         # it never stretches sideways: lying on the top it sits straight after the tools, not across the window
         self.tray_rail.setSizePolicy(QtWidgets.QSizePolicy.Maximum, QtWidgets.QSizePolicy.Preferred)

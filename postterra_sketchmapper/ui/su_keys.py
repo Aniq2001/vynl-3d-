@@ -206,7 +206,7 @@ class SuKeys:
         note = "" if sides == n else f" ({what.lower()}s have {box.minimum()} to {box.maximum()})"
         last = getattr(self, "_su_circle", None)
         if (last is not None and last[4] == self.click_mode and self._circle_center is None  # no new centre clicked
-                and len(self.project._undo) == last[2] and self.project.building(last[3]) is not None):
+                and len(self.project._undo) == last[2] and self.project._undo[-1] is last[3]):  # (flat or a block)
             center, radius = last[0], last[1]
             self.undo()  # the circle just drawn goes, and comes back with its new sides: one undo step still
             self._circle_center = np.asarray(center, float)
@@ -223,8 +223,8 @@ class SuKeys:
         center = getattr(self, "_circle_center", None)
         center = None if center is None else np.array(center, float)
         done = super()._circle_radius(radius)
-        if done and center is not None and self.project.buildings:
-            self._su_circle = (center, float(radius), len(self.project._undo), self.project.buildings[-1].id,
+        if done and center is not None and self.project._undo:
+            self._su_circle = (center, float(radius), len(self.project._undo), self.project._undo[-1],
                                self.click_mode)
         return done
 

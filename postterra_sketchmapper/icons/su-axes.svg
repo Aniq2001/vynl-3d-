@@ -1,9 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <!-- PostTerra SketchMapper's own icon (su-axes) -->
-  <path d="M6 18h14" />
-  <path d="M17 15l3 3l-3 3" />
-  <path d="M6 18v-14" />
-  <path d="M3 7l3 -3l3 3" />
-  <path d="M6 18l7 -7" />
-  <path d="M10 11h3v3" />
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+  <!-- PostTerra SketchMapper's own icon (su-axes), drawn by tools/draw_tool_icons.py -->
+  <path d="M9 15v-11M6.800 6.200l2.200 -2.200l2.200 2.200M9 15h11.500M18.300 12.800l2.200 2.200l-2.200 2.200M9 15l-5.500 5.500M3.500 17.300v3.200h3.200" stroke-width="1.6"/><circle cx="9" cy="15" r="2.6" fill="#F37021" stroke="none"/>
 </svg>

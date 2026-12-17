@@ -183,6 +183,7 @@ class SectionBoxPart:
         if key == self._sb_key and (key is None or "sbox_frame" in self.plotter.actors):
             return
         self._sb_key = key
+        self._sb_sync()
         for name in ("sbox_frame", "sbox_grips", "sbox_hot"):
             self.plotter.remove_actor(name, render=False)
         if key is None:

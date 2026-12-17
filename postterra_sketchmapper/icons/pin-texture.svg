@@ -1,13 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <!-- PostTerra SketchMapper's own icon (pin-texture) -->
-  <circle cx="5" cy="5" r="2" />
-  <circle cx="19" cy="5" r="2" />
-  <circle cx="5" cy="19" r="2" />
-  <circle cx="19" cy="19" r="2" />
-  <path d="M7 5h10" />
-  <path d="M7 19h10" />
-  <path d="M5 7v10" />
-  <path d="M19 7v10" />
-  <path d="M9 12h6" />
-  <path d="M12 9v6" />
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+  <!-- PostTerra SketchMapper's own icon (pin-texture), drawn by tools/draw_tool_icons.py -->
+  <path d="M5 5h14v14h-14z" stroke-width="1.6"/><circle cx="5" cy="5" r="2.4" fill="#F37021" stroke="none"/><circle cx="19" cy="5" r="2.4" fill="#F37021" stroke="none"/><circle cx="5" cy="19" r="2.4" fill="#F37021" stroke="none"/><circle cx="19" cy="19" r="2.4" fill="#F37021" stroke="none"/>
 </svg>

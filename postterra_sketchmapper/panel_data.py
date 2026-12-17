@@ -8,6 +8,8 @@ replaced by a new dict, never changed in place (undo keeps the old one). No Qt h
                                                  later (copy_rows.py)
     "section_box": {"lo", "hi", "on"}            the box that cuts the view (batch5.py)
     "texts": {"m7": {...}}                       what 3D Text was made from, to change it later (batch5.py)
+    "north": degrees                             where +Y points, clockwise from true north, while the design has no
+                                                 place on Earth (the North tool)
 
 A key that is missing means: the usual way.
 """
@@ -63,6 +65,9 @@ def clean(raw) -> dict:
     texts = batch5.clean_texts(raw.get("texts"))
     if texts:
         out["texts"] = texts
+    north = number(raw.get("north"), 0.0, 0.0, 360.0)
+    if north:
+        out["north"] = north
     return out
 
 

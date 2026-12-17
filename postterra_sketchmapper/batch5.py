@@ -288,7 +288,7 @@ def north_direction(north: float) -> np.ndarray:
 # ---------------------------------------------------------------------------------------------- templates
 def template_file(folder, name: str) -> Path:
     """The file of a template called *name*; ValueError: a name that can't be one."""
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", str(name)).strip(" .")
+    name = " ".join(re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", str(name)).split()).strip(" .")
     if not name:
         raise ValueError("Give the template a name.")
     return Path(folder) / f"{name[:80]}.ptsm"

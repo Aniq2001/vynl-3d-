@@ -141,6 +141,21 @@ def test_24s_remakes_the_circle_just_drawn(win):
     assert (x1 - x0) / 2 == pytest.approx(5.0)
 
 
+def test_24s_remakes_a_flat_circle_too(win):
+    win.new_h.setValue(0.0)
+    win.set_mode("circle")
+    win._circle_center = np.array([0.0, 0.0])
+    assert win._circle_radius(5.0)
+    undo = len(win.project._undo)
+    win._cmd_submit("12s")
+    (m,) = win.project.models
+    assert sum(len(p.vertices) for p in m.parts) == 12 and len(win.project._undo) == undo
+    win.undo()
+    assert not win.project.models
+    win._cmd_submit("8s")  # nothing just drawn: only the next one
+    assert not win.project.models
+
+
 def test_24s_before_a_circle_sets_its_sides(win):
     win.set_mode("circle")
     win._cmd_submit("36s")

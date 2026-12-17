@@ -295,6 +295,7 @@ class TopBar(QtWidgets.QWidget):
         if not (text or force) and panel.recently_closed():  # that click closed it (a popup closes on outside clicks)
             return
         panel.set_theme(self._theme)
+        panel.arrange = getattr(self, "arrange_menu", None)  # the short menu (ui/simple_tools.py)
         panel.popup(self.menu_btn, text)
 
     def add_panel_toggles(self, left: QtGui.QAction | None, right: QtGui.QAction | None = None) -> None:

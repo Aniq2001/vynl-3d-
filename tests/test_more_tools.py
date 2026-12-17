@@ -82,3 +82,28 @@ def test_element_types_are_saved_undone_copied_and_go_with_the_building(tmp_path
     assert Project.from_dict(prj.to_dict()).ifc_types == prj.ifc_types
     prj.remove_items([a.id], [])
     assert prj.ifc_types == {} and b.id in {x.id for x in prj.buildings}
+
+
+def test_prices_typed_in_the_report_are_saved_and_count_as_a_change(tmp_path):
+    prj = Project()
+    prj.add_building(box(0, 0, 4, 4), 3.0)
+    prj.mark_saved()
+    prj.report_prices["material", "Brick"] = 12.5
+    assert prj.has_unsaved_changes
+    prj.save(tmp_path / "p.ptsm")
+    assert Project.open(tmp_path / "p.ptsm").report_prices == {("material", "Brick"): 12.5}
+    doc = dict(prj.to_dict(), report_prices=[["x"], 3, ["a", True], ["b", 2]])  # a damaged file still opens
+    assert Project.from_dict(doc).report_prices == {"b": 2.0}
+
+
+def test_the_scan_and_import_settings_open_from_the_file_menu(win):
+    """They were on the Workflow panel, which is gone."""
+    files = next(a.menu() for a in win.main_menu.actions() if a.menu() and a.menu().title().replace("&", "") == "File")
+    act = next(a for a in files.actions() if a.text() == "Scan and import settings…")
+    act.trigger()
+    dlg = win._scan_settings
+    for box_ in (win.up_axis, win.import_units, win.bin_layout, win.color_mode, win.point_size, win.p_cell, win.m_method):
+        assert dlg.isAncestorOf(box_) and box_.isVisibleTo(dlg), box_
+    dlg.close()
+    assert win.run_command("scansettings") and win._scan_settings is dlg and dlg.isVisible()
+    dlg.close()

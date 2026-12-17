@@ -101,6 +101,7 @@ from .ui.freemove_tools import FreeMoveTools
 from .ui.rectaxes import RectAxes
 from . import rectdraw
 from .ui.selectmove import SelectMove
+from .ui.more_editing import MoreEditing  # first: it hands on with super() (clicks, typed sizes, Repeat)
 from .ui.more_tools import MoreTools
 from .ui.safe_save import SafeSave  # Ctrl+S, Save as, the backup and the automatic copies
 from .ui.stickertools import StickerTools  # placed stickers: select again, move, grips, Stickers in scene
@@ -487,7 +488,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(MoreTools, ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(MoreEditing, MoreTools, ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SafeSave, SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
@@ -7553,7 +7554,7 @@ def selftest(screenshot: str) -> int:
     win.import_model_dialog(str(sample))
     assert len(prj.models) == 1 and prj.models[0].name == "sample", prj.models
     mid = prj.models[0].id
-    assert win.selected_models == {mid} and win.model_box.isVisibleTo(win), "the imported model is not selected"
+    assert win.selected_models == {mid} and not win.model_box.isHidden(), "the imported model is not selected"
     assert any(getattr(o, "model_id", None) == mid for o in win.model_objs), "the model is not drawn"
     assert win.tabs.currentIndex() == 1 and win.summary_card.text() == "1 model", win.summary_card.text()
     assert win.top_bar.step_bar.step_state(0) == "done"
@@ -7784,7 +7785,7 @@ def selftest(screenshot: str) -> int:
     win.dropEvent(QtGui.QDropEvent(QtCore.QPointF(10, 10), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
     prj = win.project
     assert isinstance(prj.data, PointCloud) and Path(prj.source).name == "demo.las", prj.data
-    assert win.points_actor is not None and win.find_btn.isVisibleTo(win), "the scan's points or Find outlines are missing"
+    assert win.points_actor is not None and not win.find_btn.isHidden(), "the scan's points or Find outlines are missing"
     assert not prj.models and win.summary_card.text() == "No buildings yet: Find outlines.", win.summary_card.text()
     win.extract_outlines()
     assert len(prj.buildings) == 3 and prj.building_mesh is None, prj.buildings

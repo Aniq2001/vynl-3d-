@@ -425,6 +425,20 @@ quick ways to some others (Designs, Mirror, Tilt, Turn the scan, Rotated Rectang
   every texture and colour off. **Select same material / same tag** (☰ Edit › Select, right-click) and **Show only
   this material** (right-click, ☰ Extensions).
 
+### Files, editing and measuring added from SketchUp, SketchCraft and IngeTrazo
+Every function is in a menu and has a typed command (in brackets). HELP lists them all.
+- **Files › Export other formats:** IFC for Revit, ArchiCAD and other BIM programs (IFC; Edit › Element type says what a
+  thing is, IFCTYPE), FBX (FBX), one web page a client opens in any browser (WEBPAGE), the section cut as an SVG or DXF
+  drawing (SECTIONCUT). File › Import SVG drawing… (SVGIN) makes footprints of an SVG's shapes.
+- **Edit:** Cut (Ctrl+X), Paste in Place (Ctrl+Alt+V), Repeat the last command (REPEAT), Swap with Another Component
+  (SWAP), Select › Same shape, Everything touching and Invert selection, Reset Scale and Make This Its Own Size.
+- **Tools › More Drawing and Corners:** Ellipse (ELLIPSE 6,4), Smooth Closed Curve (CLOSEDCURVE), Round One Corner
+  (FILLET 0.5), Cut Off One Corner (CHAMFER 0.5), Divide an Edge (DIVIDE 4 or DIVIDE 2.5m).
+- **Tools › Measure and make:** Generate Report with prices, saved as CSV (REPORT), Measure Selection with its volume
+  (MEASURESELECTION), Face Area, Radius, Diameter and Angle Dimension, Cut List with a cutting plan (CUTLIST) and
+  3D Print Check (PRINTCHECK).
+- **View › Camera:** Look Straight at a Face (FACEVIEW).
+
 ## Command line (AutoCAD style)
 
 In the status row, one line (**▴** beside it opens the messages above it; HELP opens them by itself). Type a command

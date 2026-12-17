@@ -30,6 +30,7 @@ from . import handoff  # files from a second start (dropped on the icon) come to
 from .qt_env import set_windows_app_id
 from . import warehouse as wh
 from .cad import OutlineCorners  # the snap grid's corners, kept until an outline changes
+from .line_align import LineAlignment, classify_line_alignment
 from .loaders import POINT_EXTS, SUPPORTED_EXTS, OutlineFile, PointCloud, load_file
 from .modeling import (edge_geometry, edge_runs, hard_corners, line_ray_param, nearest_edge, ray_plane_z, rectangle,
                        shadow_polygon, snap_point, sun_direction)
@@ -522,6 +523,11 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._drag = None  # what a drag tool is doing right now (dict), or None
         self._draw_pts = []  # corners clicked so far with Rectangle / Polygon
         self._tape_start = None
+        self._preview_alignment: LineAlignment | None = None
+        self._preview_color: str | None = None
+        self._preview_label_color: str | None = None
+        self._preview_active_kept = None
+        self._preview_active_color: str | None = None
         self._measure_names = []  # the measurements' actors (the project keeps the measurements, ui/labelpick.py)
         self.ground_actor = None
         self.grid_actor = None
@@ -3111,8 +3117,14 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             ren.RemoveActor(self._shadow_actor)
             self._shadow_actor = None
             removed = True
-        for name in ("ground", "grid", "dims", "preview", "preview_label", "shadows"):
+        for name in ("ground", "grid", "dims", "preview", "preview_active", "preview_label", "shadows"):
             self.plotter.remove_actor(name, render=False)
+        self._preview_alignment = None
+        self._preview_kept = None
+        self._preview_color = None
+        self._preview_label_color = None
+        self._preview_active_kept = None
+        self._preview_active_color = None
         if removed:
             ren.update_bounds_axes()
             ren.Modified()
@@ -4066,7 +4078,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         handles = {_addr(a) for a in self._handle_props}
         wanted = {k: p for k, p in wanted.items() if k not in handles}  # the handles belong to the main view
         # a plan view shows its own drawing, plus the scan points (when shown), drawing previews and measurements
-        plan_names = {"preview", "preview_label", *self._measure_names}
+        plan_names = {"preview", "preview_active", "preview_label", *self._measure_names}
         plan_ok = {_addr(a) for name, a in self.plotter.actors.items() if name in plan_names}
         if self.points_actor is not None and self.points_actor.GetVisibility():
             plan_ok.add(_addr(self.points_actor))
@@ -5160,6 +5172,26 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
     def _on_mouse_leave(self, _obj, _event):
         if hasattr(self, "_pp_clear"):
             self._pp_clear()
+        actors = getattr(getattr(self, "plotter", None), "actors", {})
+        need_render = False
+        if hasattr(self, "_infer_clear"):
+            if getattr(self, "_infer_render_key", None) is not None or "infer_label-labels" in actors:
+                self._infer_clear(render=False)
+                need_render = True
+        if hasattr(self, "_clear_marker"):
+            if (getattr(self, "_marker_key", None) is not None
+                    or "osnap_marker" in actors
+                    or "osnap_label-labels" in actors):
+                self._clear_marker()
+                need_render = True
+        if hasattr(self, "_clear_axis_guide"):
+            if (getattr(self, "_axis_key", None) is not None
+                    or "axis_guide" in actors
+                    or "axis_label-labels" in actors):
+                self._clear_axis_guide()
+                need_render = True
+        if need_render:
+            self.plotter.render()
 
     def _drag_update_paced(self, x, y):
         if self._drag is not None:
@@ -5340,7 +5372,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         if hit is None:
             return None
         actor, cell, pos, n = hit
-        bid, mid, addr, found, part, roof = None, None, _addr(actor), None, None, False
+        bid, mid, addr, found, part, roof, face_key = None, None, _addr(actor), None, None, False, None
         for i, (a, obj) in enumerate(zip(self.model_actors, self.model_objs)):
             if _addr(a) != addr:
                 continue
@@ -5349,13 +5381,16 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                 bid = int(obj.building_ids[cell])
                 rp = getattr(obj, "roof_part", None)  # a triangle of the building's roof piece (roofs.py)
                 roof = rp is not None and 0 <= cell < len(rp) and bool(rp[cell])
+                fks = getattr(obj, "face_keys", None)
+                if fks is not None and 0 <= cell < len(fks) and fks[cell]:
+                    face_key = str(fks[cell])
             if getattr(obj, "model_id", None) is not None:
                 mid = int(obj.model_id)
                 # which of its parts (a door's leaf, frame, glass ...): a model is drawn one surface per part
                 part = sum(1 for o in self.model_objs[:i] if getattr(o, "model_id", None) == mid)
         # obj / cell: the surface and triangle clicked (Sample Paint copies the real picture there)
         return {"bid": bid, "mid": mid, "pos": pos, "normal": n, "obj": found, "cell": cell, "part": part,
-                "roof": roof}
+                "roof": roof, "face_key": face_key}
 
     def _footprint_at(self, xy):
         """The visible building whose footprint holds the point (the smallest one, e.g. a tower on a roof)."""
@@ -5645,7 +5680,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         base = np.array([*self._draw_pts[-1], p[2]]) if self._draw_pts else None
         if not self._poly_xy(self._cad_xy(p[:2], base, (x, y))[0]):
             return False
-        self._update_preview(x, y)
+        if self._draw_pts:
+            self._update_preview(x, y)
         return True
 
     def _poly_xy(self, xy):
@@ -5719,39 +5755,94 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         if lock is not None and lock.get("mode") == "tape" and lock.get("base") is not None:
             self._axis_lock = None
         self._poly_arc, self._poly_tangent = False, None  # the next Polygon starts with straight sides
+        self._poly_closing = False
         self._face_draw = None
+        if hasattr(self, "_clear_poly_start_marker"):
+            self._clear_poly_start_marker()
+        if hasattr(self, "_clear_marker"):
+            self._clear_marker()
+        if hasattr(self, "_clear_axis_guide"):
+            self._clear_axis_guide()
         if hasattr(self, "_infer_reset"):
             self._infer_reset(render=False)
         if hasattr(self, "_pg_clear"):
             self._pg_clear(render=False)
         if hasattr(self, "_pp_clear"):
             self._pp_clear()
-        for name in ("preview", "preview_label"):
+        for name in ("preview", "preview_active", "preview_label"):
             self.plotter.remove_actor(name, render=False)
+        self._preview_alignment = None
+        self._preview_kept = None
+        self._preview_color = None
+        self._preview_label_color = None
+        self._preview_active_kept = None
+        self._preview_active_color = None
         self.plotter.render()
 
     def _ground_preview_z(self, base_z=None, offset: float = 0.002) -> float:
         """Z elevation for ground drawing previews so cyan lines stay cleanly above any visible GeoTIFF / photo ground."""
         return self._ground_overlay_z(base_z, lift=offset)
 
-    def _show_preview(self, lines, label_pts, labels):
+    def _show_preview(
+        self,
+        lines,
+        label_pts,
+        labels,
+        *,
+        color: str = "#00e5ff",
+        label_color: str = "#00718a",
+        active_line=None,
+        active_color: str | None = None,
+    ):
         mesh = lines_mesh(lines)
         kept_ren, line, label = getattr(self, "_preview_kept", None) or (None, None, None)
         ren = getattr(self.plotter, "renderer", None)
         # the line and label of the last move, if still shown, take the new points and text: taking them out and making
         # them again on every move cost a few ms
-        if (ren is not None and kept_ren is ren and ren.HasViewProp(line) and ren.HasViewProp(label)
-                and set_point_labels(label, label_pts, labels)):
+        if ren is not None and kept_ren is ren and ren.HasViewProp(line) and ren.HasViewProp(label):
             line.GetMapper().GetInput().ShallowCopy(mesh)
+            if color != getattr(self, "_preview_color", None):
+                line.GetProperty().SetColor(*pv.Color(color).float_rgb)
+                self._preview_color = color
+            if label_color != getattr(self, "_preview_label_color", None) or not set_point_labels(label, label_pts, labels):
+                label = self.plotter.add_point_labels(np.asarray(label_pts, float), labels, name="preview_label",
+                                                      font_size=13, text_color="white", shape_color=label_color,
+                                                      shape_opacity=0.85, show_points=False, always_visible=True,
+                                                      reset_camera=False, render=False)
+                self._preview_kept = (ren, line, label)
+                self._preview_label_color = label_color
         else:  # both pieces first, then one frame (each add would otherwise draw a whole frame of its own)
-            line = self.plotter.add_mesh(mesh, color="#00e5ff", line_width=3, pickable=False, name="preview",
+            line = self.plotter.add_mesh(mesh, color=color, line_width=3, pickable=False, name="preview",
                                          reset_camera=False, lighting=False, render=False)
             self._pull_line_in_front(line)
             label = self.plotter.add_point_labels(np.asarray(label_pts, float), labels, name="preview_label",
-                                                  font_size=13, text_color="white", shape_color="#00718a",
+                                                  font_size=13, text_color="white", shape_color=label_color,
                                                   shape_opacity=0.85, show_points=False, always_visible=True,
                                                   reset_camera=False, render=False)
             self._preview_kept = (ren, line, label)
+            self._preview_color = color
+            self._preview_label_color = label_color
+
+        if active_line:
+            act_color = active_color or color
+            act_mesh = lines_mesh(active_line)
+            act_ren, act_line = getattr(self, "_preview_active_kept", None) or (None, None)
+            if ren is not None and act_ren is ren and ren.HasViewProp(act_line):
+                act_line.GetMapper().GetInput().ShallowCopy(act_mesh)
+                if act_color != getattr(self, "_preview_active_color", None):
+                    act_line.GetProperty().SetColor(*pv.Color(act_color).float_rgb)
+                    self._preview_active_color = act_color
+            else:
+                act_line = self.plotter.add_mesh(act_mesh, color=act_color, line_width=3.5, pickable=False,
+                                                 name="preview_active", reset_camera=False, lighting=False,
+                                                 render=False)
+                self._pull_line_in_front(act_line)
+                self._preview_active_kept = (ren, act_line)
+                self._preview_active_color = act_color
+        elif getattr(self, "_preview_active_kept", None) is not None or "preview_active" in getattr(self.plotter, "actors", {}):
+            self.plotter.remove_actor("preview_active", render=False)
+            self._preview_active_kept = None
+            self._preview_active_color = None
         self.plotter.render()
 
     def _update_preview(self, x, y):
@@ -5762,8 +5853,24 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                 return self._guide_preview(x, y)
             b = self._tape_locked(self._tape_point(x, y), x, y)  # an arrow key holds it on an axis
             if b is not None:
-                a = self._tape_start
-                self._show_preview([np.vstack([a, b])], [(a + b) / 2], [f"{np.linalg.norm(b - a):.2f} m"])
+                a = np.asarray(self._tape_start, float)
+                b_arr = np.asarray(b, float)
+                axes_angle = self._infer_axes_angle() if hasattr(self, "_infer_axes_angle") else 0.0
+                lock = getattr(self, "_axis_lock", None)
+                infer_kind = None
+                if lock is not None and lock.get("mode") == "tape" and lock.get("axis") in ("x", "y", "z"):
+                    infer_kind = f"axis_{lock['axis']}"
+                align = classify_line_alignment(a, b_arr, axes_angle=axes_angle, infer_kind=infer_kind)
+                self._preview_alignment = align
+                dist = float(np.linalg.norm(b_arr - a))
+                lbl = f"{dist:.2f} m · {align.label}" if align.aligned and align.label else f"{dist:.2f} m"
+                self._show_preview(
+                    [np.vstack([a, b_arr])],
+                    [(a + b_arr) / 2.0],
+                    [lbl],
+                    color=align.color,
+                    label_color=align.badge_color,
+                )
             return
         p = self._ground_point(x, y)
         if p is None or not self._draw_pts:
@@ -5776,10 +5883,11 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             poly = self._rect_poly(cur)  # corner to corner, or from the centre (Alt at the start; ui/freerect.py)
             r = np.asarray(poly.exterior.coords)[:, :2]
             x0, y0, x1, y1 = poly.bounds
+            self._preview_alignment = None
             self._show_preview([np.column_stack([r, np.full(len(r), z)])], [[(x0 + x1) / 2, (y0 + y1) / 2, z]],
                                [self._rect_label(cur)])  # its own sides, turned or not (ui/rectaxes.py)
         else:
-            self._poly_preview(cur, z)  # the side to the cursor, straight or curved (ui/sketchtools.py)
+            self._poly_preview(cur, z, screen=(x, y))  # the side to the cursor, straight or curved (ui/sketchtools.py)
 
     # ---- tape measure
     def _tape_point(self, x, y):
@@ -5875,11 +5983,28 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self.error("Choose a material first (Stickers step → Surface material).")
             return False
         name, img = mat
-        kind = self.project.surface_kind_at(hit["bid"], hit["pos"], hit["normal"])  # a spire is roof
+        bid = int(hit["bid"])
+        roof_part = bool(hit.get("roof", False))
+        face_key = hit.get("face_key") or self.project.face_key_at(bid, hit["pos"], hit["normal"], roof_part=roof_part)
+        if face_key:
+            self.project.set_face_texture(bid, face_key, img, self.t_w.value(), self.t_h.value(), name)
+            kind = self.project._face_key_kind(bid, face_key)
+            face_label = "wall face" if kind == "walls" else ("roof face" if kind == "roof" else "floor face")
+            if getattr(self, "edit_path", None) and hasattr(self, "_components_after_change"):
+                self._components_after_change()
+            self.render_model()
+            self.statusBar().showMessage(
+                f"Painted {face_label} of building #{bid} with {name} · "
+                "Ctrl+click connected · Shift+click all matching (Ctrl+Z to undo)"
+            )
+            return True
+        kind = self.project.surface_kind_at(bid, hit["pos"], hit["normal"])  # a spire is roof
         self.project.set_surface_texture(kind, img, self.t_w.value(), self.t_h.value(), name,
-                                         building_ids=[hit["bid"]])
+                                         building_ids=[bid])
+        if getattr(self, "edit_path", None) and hasattr(self, "_components_after_change"):
+            self._components_after_change()
         self.render_model()
-        self.statusBar().showMessage(f"Painted the {kind} of building #{hit['bid']} with {name} (Ctrl+Z to undo)")
+        self.statusBar().showMessage(f"Painted the {kind} of building #{bid} with {name} (Ctrl+Z to undo)")
         return True
 
     # ---- drag tools
@@ -7602,7 +7727,7 @@ def selftest(screenshot: str) -> int:
         return np.round(win.project.buildings[0].polygon.bounds, 2)
 
     win.new_scene()
-    win.snap.setCurrentIndex(3)  # 1 m
+    win.snap.setCurrentIndex(win.snap.findData(1.0))
     look((6, 4, 0))
     win.set_mode("rect")
     assert win.drawing_box.isVisibleTo(win), "Snap / New height should show while drawing"
@@ -7638,8 +7763,9 @@ def selftest(screenshot: str) -> int:
     win.set_mode("paint")
     click((16, 2.5, 10))
     bid = win.project.buildings[0].id
-    assert win.project.building_textures[bid]["roof"].name == "Brick"
-    print("paint bucket: roof painted with Brick")
+    _tex = win.project.face_texture_at(bid, (16, 2.5, 10), (0, 0, 1))
+    assert _tex is not None and _tex.name == "Brick"
+    print("paint bucket: roof face painted with Brick")
 
     look((-15, 6, 0))
     win.set_mode("poly")

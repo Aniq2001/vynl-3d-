@@ -223,20 +223,31 @@ class InferenceTools:
         return cad._segment_array(segs), centers
 
     def _infer_snap_axis_step(self, raw_xy, base, res: inf.InferenceResult) -> inf.InferenceResult:
-        """For pure axis_x / axis_y inference without a From-Point cross, honour the grid snap step."""
+        """On one line only (an axis, an edge's extension, parallel or perpendicular): honour the grid snap step."""
         step = self._snap_step() if hasattr(self, "_snap_step") else 0.0
-        if not step or base is None or len(res.guides) != 1 or res.kind not in ("axis_x", "axis_y"):
+        if not step or len(res.guides) != 1:
             return res
         angle = self._infer_axes_angle()
-        b = np.asarray(base, float)[:2]
         r = np.asarray(raw_xy, float)[:2]
-        if abs(angle) < 1e-9:
+        if res.kind in ("extension", "parallel", "perpendicular"):  # on the line: a round length from its start
+            start, p = np.asarray(res.guides[0].start, float)[:2], np.asarray(res.point, float)[:2]
+            far = float(np.linalg.norm(p - start))
+            n = round(far / step)
+            if n < 1:
+                return res
+            p = start + (p - start) * (n * step / far)
+            pt = (float(p[0]), float(p[1]))
+        elif base is None or res.kind not in ("axis_x", "axis_y"):
+            return res
+        elif abs(angle) < 1e-9:
+            b = np.asarray(base, float)[:2]
             if res.kind == "axis_x":
                 pt = (round(float(r[0]) / step) * step, float(b[1]))
             else:
                 pt = (float(b[0]), round(float(r[1]) / step) * step)
         else:
             red, green = rd.axis_dirs(angle)
+            b = np.asarray(base, float)[:2]
             u = red if res.kind == "axis_x" else green
             t = float(np.dot(r - b, u))
             t_snapped = round(t / step) * step
@@ -395,6 +406,9 @@ class InferenceTools:
         for name in _INFER_ACTORS:
             if name in actors:
                 self.plotter.remove_actor(name, render=False)
+            label_name = f"{name}-labels"
+            if label_name in actors:
+                self.plotter.remove_actor(label_name, render=False)
 
         s = self._pick_tolerance(screen, 7) if hasattr(self, "_pick_tolerance") else 0.35
 
@@ -503,10 +517,16 @@ class InferenceTools:
         had = self._infer_render_key is not None
         self._infer_render_key = None
         actors = self.plotter.actors
+        removed = False
         for name in _INFER_ACTORS:
             if name in actors:
                 self.plotter.remove_actor(name, render=False)
-        if render and had:
+                removed = True
+            label_name = f"{name}-labels"
+            if label_name in actors:
+                self.plotter.remove_actor(label_name, render=False)
+                removed = True
+        if render and (had or removed):
             self.plotter.render()
 
     def _infer_reset(self, render: bool = False) -> None:
@@ -561,7 +581,12 @@ class InferenceTools:
         )
         self._infer_render(res, z, screen)
         if res is not None:
-            return float(res.point[0] - p0[0]), float(res.point[1] - p0[1]), res
+            v = np.asarray(res.point, float)[:2] - p0
+            step = float(self._snap_step()) if hasattr(self, "_snap_step") else 0.0
+            far = float(np.linalg.norm(v))
+            if step > 0 and far > 1e-9 and res.kind in ("axis_x", "axis_y", "parallel", "perpendicular"):
+                v = v * (round(far / step) * step / far)  # only its direction is held: how far still snaps
+            return float(v[0]), float(v[1]), res
         return float(raw_xy[0] - p0[0]), float(raw_xy[1] - p0[1]), None
 
     def _infer_lock_from_result(self, res: inf.InferenceResult | None) -> inf.InferenceLock | None:

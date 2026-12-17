@@ -7623,6 +7623,7 @@ def selftest(screenshot: str) -> int:
     th.apply(app, appearance.theme_now()[0])
     win = MainWindow()
     win.synchronous = True
+    win.new_h.setValue(6.0)  # the checks below draw blocks; a flat face first is check_drawing_stays_flat_until_pulled
     from .selftest_more import FakeTiles
 
     win._map_opener = FakeTiles()  # no check may fetch real map tiles
@@ -7846,9 +7847,10 @@ def selftest(screenshot: str) -> int:
     assert not win.click_at(*_world_to_display(win.plotter, (609.9, 0.0, 5.0))), "a click on a wall erases nothing"
     assert prj.building(circle.id) is not None
     assert win.click_at(*_world_to_display(win.plotter, (610.0, 0.0, 14.0))), "the eraser missed the building's edge"
-    assert prj.building(circle.id) is None
+    gone = prj.building(circle.id).solid.marks  # its rim is gone, the building stays
+    assert len(gone) > 20 and set(gone.values()) == {"hidden"}, gone
     win.undo()
-    assert prj.building(circle.id) is not None
+    assert prj.building(circle.id).solid is None
     win.set_section((600.0, 0.0, 3.0), (1.0, 0.0, 0.0))
 
     def cuts():

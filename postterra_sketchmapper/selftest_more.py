@@ -2493,6 +2493,43 @@ def _qt_mouse(win, kind, p, button=Qt.LeftButton):
                                                            Qt.NoModifier))
 
 
+def check_drawing_stays_flat_until_pulled(win, files):
+    """A rectangle on the ground is a flat face, Push/Pull makes it a block, and the Eraser takes the line between two
+    blocks, not a block."""
+    prj = win.project
+    steps, had = len(prj._undo), win.new_h.value()
+    blocks, faces = {b.id for b in prj.buildings}, {m.id for m in prj.models}
+    win.new_h.setValue(0.0)
+    try:
+        for x in (7000.0, 7010.0):
+            win.set_mode("rect")
+            win._rect_xy((x, 0.0))
+            assert win._rect_xy((x + 10.0, 8.0)), "the rectangle was not drawn"
+        assert {b.id for b in prj.buildings} == blocks, "drawing made a block by itself"
+        new = [m for m in prj.models if m.id not in faces]
+        assert len(new) == 2, [m.name for m in new]
+        for m, x in zip(new, (7005.0, 7015.0)):
+            z = float(m.bounds()[0][2])
+            prj.push_pull_face(win._fe_auto_edit(m.id), (x, 4.0, z), (0.0, 0.0, 1.0), 5.0)
+        a, b = [b for b in prj.buildings if b.id not in blocks]
+        assert a.solid is None and abs(a.height - 5.0) < 0.02, (a.height, a.solid)
+        win._after_model_change()
+        win.set_mode("eraser")
+        from .line_erase import erase_line
+
+        top = (7010.0, 4.0, a.roof_z)
+        assert erase_line(prj, a.id, (7010.0, 0.0, a.roof_z), (7010.0, 8.0, a.roof_z), top, [a.id, b.id]) == "joined"
+        one = [b for b in prj.buildings if b.id not in blocks]
+        assert len(one) == 1 and abs(one[0].area - 160.0) < 1e-6, [b.area for b in one]
+    finally:
+        win.new_h.setValue(had)
+        win.set_mode("select")
+        while len(prj._undo) > steps and prj.undo():
+            pass
+        win._after_model_change(select=[])
+    assert {b.id for b in prj.buildings} == blocks and {m.id for m in prj.models} == faces
+
+
 def check_the_cut_tool_draws_and_pushes_on_walls(win, files):
     """The Cut tool (U) on a 12 × 8 × 9 m block, by clicks in the window's own view: a square pushed in 0.3 m, a circle
     pulled out 0.4 m, an arched door from the wall's foot (a curve with straight sides) pushed in, and a free-drawn
@@ -4564,6 +4601,7 @@ CHECKS = (
     check_follow_me_3d_text_walk_protractor_and_rotated_rectangle,
     check_sandbox_terrain_scale_grips_and_tape_resize,
     check_lines_on_walls_push_in_and_out,
+    check_drawing_stays_flat_until_pulled,
     check_the_cut_tool_draws_and_pushes_on_walls,
     check_high_contrast_is_solid_and_saved,
     check_sounds_are_off_until_switched_on,

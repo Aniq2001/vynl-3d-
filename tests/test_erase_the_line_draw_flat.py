@@ -58,6 +58,19 @@ def test_any_other_line_is_hidden_and_the_blocks_stay():
     assert all(p[2] == 8.0 for p in next(iter(nb.solid.marks)))
 
 
+def test_the_rim_of_a_round_block_goes_at_once():
+    from shapely.geometry import Point
+
+    prj = Project()
+    b = prj.add_building(Point(0, 0).buffer(5, quad_segs=12), 4.0)
+    s = _solid_of(b)
+    i, j = next((i, j) for i, j in s.edges() if s.vertices[i][2] == s.vertices[j][2] == 4.0)
+    p, q = s.vertices[i], s.vertices[j]
+    assert line_erase.erase_line(prj, b.id, p, q, (p + q) / 2) == "hidden"
+    marks = prj.building(b.id).solid.marks
+    assert len(marks) == 48 and all(e[0][2] == e[1][2] == 4.0 for e in marks)
+
+
 def test_an_eaves_line_of_a_roof_is_hidden_and_the_roof_stays():
     prj = Project()
     b = prj.add_building(box(0, 0, 10, 8), 4.0)
@@ -87,6 +100,18 @@ def test_a_side_of_a_flat_face_opens_it_and_a_shared_side_joins():
     assert len(runs) == 1 and lines3d.run_length(*runs[0]) == pytest.approx(4 + 9 + 4)
     prj.undo(), prj.undo()
     assert {m.id for m in prj.models} == {one, two}
+
+
+def test_a_line_of_many_pieces_goes_piece_by_piece():
+    prj = Project()
+    m = lines3d.add_lines(prj, [(np.array([[0, 0, 0], [4, 0, 0], [4, 4, 0], [0, 4, 0.0]]), False)])
+    assert line_erase.erase_piece(prj, m.id, (4, 2, 0))
+    runs = [r for x in prj.models for r in lines3d.runs_of(x)]
+    assert sorted(lines3d.run_length(*r) for r in runs) == [4, 4]
+    assert line_erase.erase_piece(prj, prj.models[0].id, (2, 0, 0))
+    assert not line_erase.erase_piece(prj, prj.models[0].id, (2, 4, 0)) and not prj.models
+    prj.undo(), prj.undo(), prj.undo()
+    assert [lines3d.run_length(*r) for r in lines3d.runs_of(prj.models[0])] == [12]
 
 
 def test_the_side_of_a_circle_is_the_whole_circle():
@@ -187,6 +212,24 @@ def test_a_flat_face_in_the_window_loses_a_side(win):  # noqa: F811
     assert not win.click_at(*px(win, (5, 4, 0))) and len(prj.models) == 1
     assert win.click_at(*px(win, (5, 0, 0)))
     assert len(prj.models) == 1 and lines3d.is_lines(prj.models[0])
+    assert win.click_at(*px(win, (5, 8, 0)))
+    assert len(prj.models) == 1 and sum(lines3d.run_length(*r) for r in lines3d.runs_of(prj.models[0])) == pytest.approx(16)
+
+
+def test_a_flat_face_has_an_outline_and_lies_over_a_ground_photo(win, tmp_path):  # noqa: F811
+    from PIL import Image
+
+    prj = win.project
+    Image.effect_noise((64, 64), 60).convert("RGB").save(tmp_path / "ground.png")
+    prj.add_photo_ground(tmp_path / "ground.png")
+    win._create_building(box(0, 0, 4, 3))
+    m = prj.models[-1]
+    assert 0.005 < m.bounds()[0][2] < 0.01 and "style_edges" in win.plotter.actors
+    win.show_outlines.setChecked(False)
+    assert "style_edges" not in win.plotter.actors
+    bid = win._fe_auto_edit(m.id)
+    b = prj.push_pull_face(bid, (2, 1, m.bounds()[0][2]), (0, 0, 1), 3.0)
+    assert b.base_z == 0 and b.height == pytest.approx(3.0)
 
 
 def test_a_line_across_a_flat_face_cuts_it_and_three_sides_close_against_it(win):  # noqa: F811

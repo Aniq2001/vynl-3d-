@@ -51,30 +51,36 @@ def _looks(prj, b0, nb) -> dict:
     return out
 
 
-def explode(prj, bid: int):
-    """Building *bid* taken apart into loose faces and edges (one undo step). Returns it; it keeps its number."""
+def explode(prj, bids) -> list:
+    """The buildings *bids* taken apart into loose faces and edges (one undo step; all of them or, with a ValueError,
+    none). Returns them; they keep their numbers."""
     from .project import _with_solid
     from .roofs import whole
 
-    b0 = _needed(prj, bid)
-    if not can_explode(b0):
-        raise ValueError("It is exploded already: click one face or edge of it.")
-    nb = replace(_with_solid(replace(b0, roof=None), whole(b0)), exploded=True)
-    looks = _looks(prj, b0, nb)
+    made = {}
+    for b0 in [_needed(prj, i) for i in bids]:
+        if not can_explode(b0):
+            raise ValueError("It is exploded already: click one face or edge of it.")
+        nb = replace(_with_solid(replace(b0, roof=None), whole(b0)), exploded=True)
+        made[b0.id] = nb, _looks(prj, b0, nb)
+    if not made:
+        return []
     prj.checkpoint()
-    prj.buildings = [nb if b.id == b0.id else b for b in prj.buildings]
-    prj.building_face_textures.pop(b0.id, None)
-    if looks:
-        prj.building_face_textures[b0.id] = looks
+    prj.buildings = [made[b.id][0] if b.id in made else b for b in prj.buildings]
+    for i, (_nb, looks) in made.items():
+        prj.building_face_textures.pop(i, None)
+        if looks:
+            prj.building_face_textures[i] = looks
     prj._rebuild()
-    return prj.building(b0.id)
+    return [prj.building(i) for i in made]
 
 
-def whole_again(prj, bid: int):
-    """An exploded building is one thing to click again (one undo step); its shape stays as it is now."""
-    b0 = _needed(prj, bid)
-    if not b0.exploded:
+def whole_again(prj, bids) -> list:
+    """The exploded buildings *bids* are one thing each to click again (one undo step); they keep their shape."""
+    ids = {_needed(prj, i).id for i in bids}
+    if not all(prj.building(i).exploded for i in ids):
         raise ValueError("It is one piece already.")
-    prj.checkpoint()
-    prj.buildings = [replace(b, exploded=False) if b.id == b0.id else b for b in prj.buildings]
-    return prj.building(b0.id)
+    if ids:
+        prj.checkpoint()
+        prj.buildings = [replace(b, exploded=False) if b.id in ids else b for b in prj.buildings]
+    return [prj.building(i) for i in sorted(ids)]

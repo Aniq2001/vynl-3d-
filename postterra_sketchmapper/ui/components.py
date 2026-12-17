@@ -18,8 +18,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from ..groups import GLUE_CHOICES, GLUE_LABELS
-from ..loose_faces import can_explode
-from ..solid_ops import _OneStep
+from ..loose_faces import can_explode, whole_again
 
 COMPONENT_TYPES = ("Undefined", "Part", "Assembly", "Product")
 FADED_OPACITY = 0.18  # the rest of the model while a group is open
@@ -775,9 +774,7 @@ class ComponentTools:
             self._hint("Select an exploded building to make it whole")
             return False
         try:
-            with _OneStep(self.project):
-                for bid in bids:
-                    self.project.make_building_whole(bid)
+            whole_again(self.project, bids)
         except ValueError as e:
             self._hint(str(e))
             return False
@@ -809,10 +806,8 @@ class ComponentTools:
                 mids += parts
                 done.append(f"'{name}' into {len(parts)} models")
             if whole:
-                with _OneStep(prj):
-                    for bid in whole:
-                        prj.explode_building(bid)
-                        bids.append(bid)
+                prj.explode_buildings(whole)
+                bids += whole
                 n = len(whole)
                 done.append(f"{n} building{'s' if n > 1 else ''}: a click takes one face or edge now, "
                             "the Eraser one edge")

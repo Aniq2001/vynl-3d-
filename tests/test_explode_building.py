@@ -400,3 +400,28 @@ def test_the_panel_offers_it(win):
     win.explode_selected()
     win._fill_entity()
     assert "Explode" not in names(win.ei_box) and "Make Whole" in names(win.ei_box)
+
+
+def test_many_at_once_are_one_step_and_one_redraw(win, monkeypatch):
+    prj = win.project
+    ids = [prj.add_building(box(6 * i, 0, 6 * i + 4, 4), 3.0).id for i in range(12)]
+    win._after_model_change()
+    win._set_selection(set(ids), set())
+    steps, count, usual = len(prj._undo), [], prj._rebuild
+    monkeypatch.setattr(prj, "_rebuild", lambda *a, **k: (count.append(1), usual(*a, **k))[1])
+    assert win.explode_selected() and "12 buildings" in said(win)
+    assert all(b.exploded for b in prj.buildings) and len(prj._undo) == steps + 1
+    assert len(count) <= 2, f"the model was rebuilt {len(count)} times"
+    win._set_selection(set(ids), set())
+    assert win.make_whole_selected() and not any(b.exploded for b in prj.buildings)
+    assert len(prj._undo) == steps + 2
+
+
+def test_one_that_is_locked_keeps_all_as_they_were(prj):
+    a, b = (prj.add_building(box(x, 0, x + 4, 4), 3.0) for x in (0, 10))
+    prj.add_layer("Shut")
+    prj.move_to_layer([b.id], [], "Shut")
+    prj.layer("Shut").locked = True
+    with pytest.raises(ValueError, match="locked"):
+        prj.explode_buildings([a.id, b.id])
+    assert not prj.building(a.id).exploded

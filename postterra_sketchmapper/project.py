@@ -4071,15 +4071,18 @@ class Project(GroupOps):
 
     def explode_building(self, bid: int) -> Building:
         """Take a building apart into loose faces and edges, as SketchUp's Explode (loose_faces.py). One undo step."""
+        return self.explode_buildings([bid])[0]
+
+    def explode_buildings(self, bids) -> list:
         from . import loose_faces
 
-        return loose_faces.explode(self, bid)
+        return loose_faces.explode(self, bids)
 
     def make_building_whole(self, bid: int) -> Building:
         """An exploded building is one thing again (loose_faces.py). One undo step."""
         from . import loose_faces
 
-        return loose_faces.whole_again(self, bid)
+        return loose_faces.whole_again(self, [bid])[0]
 
     def explode_model(self, mid) -> list:
         """Take an imported model apart (one undo step): each part becomes a model of its own, in the same place,

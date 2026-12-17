@@ -55,6 +55,7 @@ class _Mouse:
 def win(qapp, tmp_path, monkeypatch):
     monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path))
     w = MainWindow()
+    w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w.synchronous = True
     w.resize(1000, 700)
     w.show()

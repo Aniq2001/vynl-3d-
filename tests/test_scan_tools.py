@@ -15,6 +15,7 @@ E0, N0 = 412_345.0, 171_234.0
 @pytest.fixture
 def win(qapp):
     w = gui.MainWindow()
+    w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w.synchronous = True
     w.plotter.ren_win.SetSize(1000, 700)
     yield w

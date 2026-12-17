@@ -1082,7 +1082,9 @@ class FaceTools:
         if d.get("roof_solid"):  # solid push/pull directly on b.roof.solid (edited/cut/vertical/angled roof face)
             return self._roof_solid_push_update(d, t)
         if d["kind"] == "face":  # only drawn while the mouse moves (one building); _face_drag_commit makes it
-            from ..outlines import solid_mesh
+            from .. import roofs
+            from ..outlines import extrude_buildings, solid_mesh
+            from ..project import _solid_of, _with_solid
 
             bid = d["ids"][0]
             b0 = d["base"]["buildings"].get(bid) if d.get("base") else prj.building(bid)

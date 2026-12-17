@@ -319,7 +319,7 @@ def test_bom_dialog_offscreen_live_recalc_export_and_callbacks(qapp, tmp_path):
     # Verify add_menu_entry helper
     menu = QtWidgets.QMenu()
     act = add_menu_entry(menu, dlg)
-    assert "Framing & BOM" in act.text()
+    assert "Framing && BOM" in act.text()  # (shown with one &)
 
     dlg.close()
     dlg.deleteLater()

@@ -635,22 +635,30 @@ class RoofTools(LiveBuilding, RoofManualTools):
         self.statusBar().showMessage(msg)
         self._hint(msg)
 
-    def _roof_put(self, b, kind: str) -> bool:
-        """Put a *kind* roof on building *b* (one undo step), keeping the old roof's eaves, thickness and turn."""
+    def _roof_put(self, b, kind: str, hit=None) -> bool:
+        """Put a *kind* roof on building *b* (one undo step), keeping the old roof's eaves, thickness and turn; with
+        *hit* (a click on another block of it than the roof's) on that block, which then has a roof of its own."""
         spec = RoofSpec(kind)
         if b.roof is not None and b.roof.parametric:
             old = b.roof.spec
-            spec = replace(spec, overhang=old.overhang, thickness=old.thickness, turn=old.turn)
+            spec = replace(spec, overhang=old.overhang, thickness=old.thickness,
+                           turn=old.turn if hit is None else False)
         self._roof_last = None
+        count = len(self.project.buildings)
         try:
-            nb = self.project.set_roof(b.id, spec)
+            nb = (self.project.set_roof(b.id, spec) if hit is None else
+                  self.project.put_roof_at(b.id, spec, hit["pos"], hit["normal"]))
         except (FaceError, ValueError) as e:
             self._roof_say(str(e))
             return False
         self.roof_editing = nb.id if self.click_mode == "roof" else self.roof_editing
         self._after_model_change(select=[nb.id])
         note = getattr(self.project, "last_roof_note", "")
-        self.statusBar().showMessage(note or f"{roofs.LABELS[kind]} roof on building #{nb.id} · Ctrl+Z to undo")
+        apart = len(self.project.buildings) > count
+        self.statusBar().showMessage(note or f"{roofs.LABELS[kind]} roof on " + (
+            f"this block, now building #{nb.id}; the other roof stays" if apart and nb.id != b.id else
+            f"building #{nb.id}; the block with the other roof is now building #{max(x.id for x in self.project.buildings)}"
+            if apart else f"building #{nb.id}") + " · Ctrl+Z to undo")
         self._roof_bar_update()
         return True
 
@@ -682,6 +690,10 @@ class RoofTools(LiveBuilding, RoofManualTools):
             self._roof_bar_update()
             self._hint("Fold / Pull · drag any roof vertex or ridge up/sideways to auto-fold")
             return True
+        from .. import roof_blocks
+
+        if not hit.get("roof") and roof_blocks.other_block(b, hit["pos"], hit["normal"]) is not None:
+            return self._roof_put(b, self.roof_kind, hit)  # another block of it than the one with the roof
         was = self.roof_editing
         if was != b.id:
             self._roof_last = None
@@ -1065,8 +1077,14 @@ class RoofTools(LiveBuilding, RoofManualTools):
             b = None if bid is None else self.project.building(int(bid))
             if b is None:
                 return False
-            F, eave = roofs.walls_top(b.solid, b.polygon, b.roof_z)
-            d = {"bid": b.id, "pts": [], "stage": "points", "F": F, "eave": float(eave), "z": None}
+            from .. import roof_blocks
+
+            other = None if hit.get("roof") else roof_blocks.other_block(b, hit["pos"], hit["normal"])
+            near = None if b.roof is None else (b.roof.outline, b.roof.eave)
+            F, eave = (roof_blocks.seat(b, other) if other is not None else
+                       roofs.walls_top(b.solid, b.polygon, b.roof_z, near=near))
+            d = {"bid": b.id, "pts": [], "stage": "points", "F": F, "eave": float(eave), "z": None,
+                 "at": None if other is None else (hit["pos"], hit["normal"])}
             if not self._roof_draw_add(d, x, y):
                 return True
             self._roof_draw = d
@@ -1217,7 +1235,9 @@ class RoofTools(LiveBuilding, RoofManualTools):
             self._hint("Move the mouse up for the ridge's height, or type it")
             return False
         try:
-            nb = self.project.set_roof(d["bid"], self._roof_draw_spec(d, float(h)))
+            spec = self._roof_draw_spec(d, float(h))
+            nb = (self.project.set_roof(d["bid"], spec) if d.get("at") is None else
+                  self.project.put_roof_at(d["bid"], spec, *d["at"]))
         except (FaceError, ValueError) as e:
             self._roof_say(str(e))
             return False

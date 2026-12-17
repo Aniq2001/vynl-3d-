@@ -87,7 +87,7 @@ def _palette_colors() -> dict[str, str]:
 
 def add_menu_entry(menu: QtWidgets.QMenu, win: Any) -> QtGui.QAction:
     """Add "Build Stages & Guide…" to *menu* and connect it to `open_stages_dialog(win)`."""
-    act = menu.addAction("Build Stages & Guide…")
+    act = menu.addAction("Build Stages && Guide…")
     act.triggered.connect(lambda *_: open_stages_dialog(win))
     return act
 

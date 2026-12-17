@@ -122,7 +122,9 @@ Memory 12.4 / 15.7 GB  ▴ Command: [            ]  SNAP GRID ORTHO OSNAP   mess
   into it). Type a few words, in any order: every tool, camera tool, side panel and menu command that has them is listed
   under the box with its icon, where it lives and its key; words in a tool's description count too, so "door" finds
   Designs…. **Enter** runs the first one (↑ ↓ choose another), a click runs any row, **Esc** clears the box.
-* **Top bar**: **New**, **Open**, **Save**, **Save as** and **Import 3D model** have buttons after the file's name.
+* **Top bar**: **New**, **Open**, **Save**, **Save as**, **Import 3D model**, the
+  **TIFF / GeoTIFF Photo Studio** and **Put an aerial photo or GeoTIFF map under the design** have buttons after the
+  file's name.
   **☰** opens the **menu panel**: a search box across the top, the sections (File, Edit,
   Workflow, Tools, View, Help) down the left, and the chosen section's commands on the right with their icons and
   shortcuts; on/off settings are switches, one-of-several choices have a dot, and File starts with big **New, Open,
@@ -196,7 +198,9 @@ Memory 12.4 / 15.7 GB  ▴ Command: [            ]  SNAP GRID ORTHO OSNAP   mess
 * **Theme studio** (*Customize theme…* in the picker, or ☰ View → **Theme studio…**): change the colours, the glass
   (see-through, blur, Liquid / Frosted / Solid), the roundness of every corner, the font and its size, and the extras
   (snow, petals, leaves, ghosts, rising lights, feathers, lights, snow caps, star). Every change shows on the app at once and saves itself; the first change to a ready
-  theme makes "*name* (my copy)", so the ready ones stay as they are. **Undo changes** puts back the theme and layout
+  theme makes "*name* (my copy)", so the ready ones stay as they are. Colours › **Blocks** sets the colour of plain walls
+  and roofs (white to start with) in the open design and in new ones: painted faces keep their paint, and a design saved
+  before keeps its own colours. **Undo changes** puts back the theme, block colours and layout
   that showed when the studio opened and removes the copies made since. A warning shows when text would be hard to
   read on the panels. **Export… / Import…** pass a theme to another PC as a `.pttheme` file. The **Layout** section
   mirrors left and right (tool rail on the right, panels on the left), sets the card spacing and the rail icon size,
@@ -601,7 +605,9 @@ Drawn and automatic buildings can be reshaped face by face. A building gets its 
   Designs › Roofs.
 * **Roof** (Shift+R): a building's roof is a piece of its own, on top of its walls. Pick a type in the chips at
   the top of the 3D view and click a building: it gets that roof (its walls, colours, textures, doors, windows and
-  cuts stay). That roof is then the one being edited: handles show on its ridge and eaves, and the bar under the
+  cuts stay). In a building made of many blocks (wings pulled out, towers pulled up) the roof goes on the block
+  clicked; when another block has a roof already, the clicked one becomes a building of its own, so both keep their
+  roofs (Ctrl+Z puts it back). That roof is then the one being edited: handles show on its ridge and eaves, and the bar under the
   chips shows its **Pitch**, **Ridge** height, **Eaves** overhang and **Thick**ness (a flat roof: its **Parapet**)
   and **Turn ridge**. Drag the ridge up or down for its height or across to move it over, or an eaves edge out or
   in for the overhang; the roof follows the mouse and changes once, at the release. Then type `30°` (or `30d`) for

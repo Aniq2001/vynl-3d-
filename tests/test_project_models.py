@@ -443,7 +443,7 @@ def test_flat_formats_get_each_objects_colour(full, tmp_path):
     scene.export_3d(tmp_path / "scene.ply")
     ply = trimesh.load(tmp_path / "scene.ply", process=False)
     colours = {tuple(c[:3]) for c in ply.visual.face_colors}
-    assert (30, 140, 60) in colours and (222, 214, 200) in colours
+    assert (30, 140, 60) in colours and (255, 255, 255) in colours
 
     scene.export_3d(tmp_path / "scene.off")
     face_line = next(line for line in (tmp_path / "scene.off").read_text().splitlines() if line.startswith("3 "))

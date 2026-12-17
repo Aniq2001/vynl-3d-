@@ -431,6 +431,7 @@ def make_window(monkeypatch, tmp_path):
     from postterra_sketchmapper.ui.more_editing import MoreEditing
 
     w = gui.MainWindow()
+    w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w.synchronous = True
     monkeypatch.setattr(w, "_in_plan", lambda x, y: True)
     monkeypatch.setattr(w, "_ground_point", lambda x, y: np.array([x / 10.0, y / 10.0, 0.0]))

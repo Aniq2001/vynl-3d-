@@ -137,6 +137,7 @@ def win(qapp, tmp_path, monkeypatch):
     from postterra_sketchmapper import gui
 
     w = gui.MainWindow()
+    w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w.synchronous = True
     w._create_building(box(0, 0, 10, 6))
     w._create_building(box(20, 0, 20.3, 0.2))  # a small block: its top is the shape

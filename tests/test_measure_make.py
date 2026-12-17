@@ -565,6 +565,7 @@ def win(qapp):
     from postterra_sketchmapper import gui
 
     w = gui.MainWindow()
+    w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w.synchronous = True
     w.table = {name: run for word, (name, run) in w._more_runners.items() if word == name}
     yield w

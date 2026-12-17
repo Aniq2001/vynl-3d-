@@ -11,6 +11,7 @@ from postterra_sketchmapper import gui
 @pytest.fixture
 def win(qapp):
     w = gui.MainWindow()
+    w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w.synchronous = True
     yield w
     w._may_close = lambda *a: True

@@ -92,6 +92,7 @@ from .ui.protractor_gizmo import ProtractorGizmoTools
 from .ui.texture_position import TexturePositionTools
 from .ui.image_place_tools import ImagePlaceTools
 from .ui.escalator_anim_tools import EscalatorAnimTools
+from .ui.animation_tools import AnimationTools
 from .ui.present_explore_tools import PresentExploreTools
 from .ui.freemove_tools import FreeMoveTools
 from .ui.rectaxes import RectAxes
@@ -481,7 +482,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SafeSave, SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
@@ -631,6 +632,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._init_inference_tools()  # SketchUp-style smart inference guides, hover-to-teach & Shift lock
         self._init_pinpoint_tools()  # Live 3D inference pinpoint dots & exact 3D snapping (ui/pinpoint_tools.py)
         self._init_sketch()
+        self._init_animation_tools()  # SketchUp-style scene walkthrough player & export (ui/animation_tools.py)
         self._init_faces()
         self._init_free_rect()  # Move / Rotate a shape drawn on a face, Tab: a turned Rectangle (ui/freerect.py)
         self._init_select_move()  # Select: drag what is selected to move it, arrow keys nudge it (ui/selectmove.py)
@@ -1115,6 +1117,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self.present_overlay.retint(name)
         if hasattr(self, "_explore_retint"):
             self._explore_retint(name)
+        if hasattr(self, "_walkthrough_retint"):
+            self._walkthrough_retint(name)
         if hasattr(self, "showcase_card"):
             self.showcase_card.retint(name)
         if getattr(self, "_help_dialog", None) is not None:
@@ -6277,6 +6281,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         if self.is_presenting:
             self.leave_present()
         self.cancel_command(quiet=True)
+        if hasattr(self, "stop_walkthrough"):
+            self.stop_walkthrough(restore_camera=False)
         self._roof_project_changed()  # no roof drag, drawing or roof being edited (ui/rooftools.py)
         self.project.new_scene()
         self.selected_models, self.hidden_models = set(), set()
@@ -6505,6 +6511,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._update_info()
         if self.project.fog != fog:
             self.sync_fog_from_project()
+        if hasattr(self, "_sync_walkthrough_ui"):
+            self._sync_walkthrough_ui()
         self.statusBar().showMessage(done)
 
     # ------------------------------------------------------------------ surface materials
@@ -6664,6 +6672,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self._infer_reset(render=False)
         self._cut_interrupted()  # a shape under way belongs to the old project's building
         self._roof_project_changed()  # so does a roof handle drag, and no roof is being edited (ui/rooftools.py)
+        if hasattr(self, "stop_walkthrough"):
+            self.stop_walkthrough(restore_camera=False)
         self.project = prj
         self.selected_models, self.hidden_models = set(), set()
         self.selected_roof = None
@@ -6683,6 +6693,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self.reset_view()
         self._hide_history.clear()  # it names the old project's things
         self.sync_fog_from_project()
+        if hasattr(self, "_sync_walkthrough_ui"):
+            self._sync_walkthrough_ui()
         if hasattr(self, "refresh_outliner"):
             self.refresh_outliner()
         self._suggest_compact()  # a heavy model: say how to make it lighter
@@ -6857,6 +6869,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self.stop_present_explore(restore_camera=False)
         if hasattr(self, "stop_escalator_animations"):
             self.stop_escalator_animations()
+        if hasattr(self, "stop_walkthrough"):
+            self.stop_walkthrough(restore_camera=False)
         self.plotter.close()
         super().closeEvent(e)
 

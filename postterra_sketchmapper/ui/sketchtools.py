@@ -1273,6 +1273,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
     def add_scene_now(self, name=""):
         scene = self.project.add_scene(self._camera_state(), name)
         self._refresh_scenes_bar(force=True)
+        if hasattr(self, "_sync_walkthrough_ui"):
+            self._sync_walkthrough_ui()
         self.statusBar().showMessage(f"{scene['name']} saved · click its tab to come back to this view")
         return scene
 
@@ -1355,11 +1357,15 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         if ok and name.strip():
             self.project.scenes[i]["name"] = name.strip()
             self._refresh_scenes_bar(force=True)
+            if hasattr(self, "_sync_walkthrough_ui"):
+                self._sync_walkthrough_ui()
 
     def _delete_scene(self, i):
         del self.project.scenes[i]
         self._current_scene = None
         self._refresh_scenes_bar(force=True)
+        if hasattr(self, "_sync_walkthrough_ui"):
+            self._sync_walkthrough_ui()
 
     # ------------------------------------------------------------------ typed commands
     def _cmd_circle(self):

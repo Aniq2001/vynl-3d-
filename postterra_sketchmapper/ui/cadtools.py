@@ -1161,6 +1161,10 @@ class CadTools:
             lb, lm = self.project.hidden_items()
             hb |= set(lb)
             hm |= set(lm)
+        if hasattr(self, "edit_hidden_context"):
+            eb, em = self.edit_hidden_context()
+            hb |= set(eb)
+            hm |= set(em)
         return hb, hm
 
     def _show_marker(self, snap, z, screen) -> bool:

@@ -902,16 +902,8 @@ class MapPicker(QtWidgets.QWidget):
         p.drawText(QtCore.QRectF(x, rect.top() + 3, px, 12), QtCore.Qt.AlignCenter, text)
 
     def _paint_credit(self, p):
-        f = p.font()
-        f.setPointSizeF(7.5)
-        f.setBold(False)
-        p.setFont(f)
-        text = SOURCES[self.source]["credit"]
-        w = p.fontMetrics().horizontalAdvance(text) + 18
-        rect = QtCore.QRectF(self.width() - self.MARGIN - w, self.height() - self.MARGIN - 20, w, 20)
-        self._glass(p, rect, 10)
-        p.setPen(th.qcolor(self._palette()["muted"]))
-        p.drawText(rect, QtCore.Qt.AlignCenter, text)
+        """Credit overlay banner intentionally suppressed."""
+        return
 
     def note(self) -> str:
         """The line shown at the top of the map ('' for none)."""

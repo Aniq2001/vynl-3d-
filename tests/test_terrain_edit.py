@@ -293,12 +293,12 @@ def test_toggle_terrain_gives_the_map_its_hills_and_takes_them_back(placed):
     mpp = osm.metres_per_pixel(KUCHING[0], mapheights.MAX_ZOOM)
     assert np.allclose(P[:, 2] - z, 0.1 * P[:, 0] / mpp, atol=0.03)  # level with the design at its place
     assert not win.plotter.actors["ground"].GetVisibility()  # a flat ground would hide the valleys
-    assert "Terrain Tiles" in win.map_credit.GetInput()
+    assert win._map_hills and not win.map_credit.GetVisibility()
     win.render_ground()
     assert not win.plotter.actors["ground"].GetVisibility()
     win.terrain_act.trigger()
     assert not win.project.map_terrain and np.ptp(_map_z(win)[:, 2]) == 0
-    assert win.plotter.actors["ground"].GetVisibility() and "Terrain Tiles" not in win.map_credit.GetInput()
+    assert win.plotter.actors["ground"].GetVisibility() and not win._map_hills and not win.map_credit.GetVisibility()
 
 
 def test_the_ground_comes_back_when_the_map_goes(placed):

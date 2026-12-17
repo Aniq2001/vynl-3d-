@@ -16,11 +16,15 @@ from __future__ import annotations
 
 import numpy as np
 
+from PySide6 import QtWidgets
+from PySide6.QtCore import Qt
+
 from .. import cad, turning
 from ..cad import CadInputError
 from ..handles import rotation_from_point
 from ..project import guide_endpoints_3d
 from .cadtools import _Ask
+from .protractor_gizmo import ray_plane_intersect, signed_angle_in_plane
 
 TURN_PIXELS = 10  # how near (screen pixels) a press must be to a dimension, guide or section edge to turn it
 STEP_DEGREES = 15.0  # while snapping is on, as the Rotate tool
@@ -28,6 +32,19 @@ STEP_DEGREES = 15.0  # while snapping is on, as the Rotate tool
 
 def _wrap(a: float) -> float:
     return (a + 180.0) % 360.0 - 180.0
+
+
+def _parse_turn_angle(text: str):
+    """Parse degrees (``30``, ``-45°``) or roof slope (``4:12``) into float degrees; None if invalid."""
+    from .sketchup_tools import parse_angle as _su_parse_angle
+
+    val = _su_parse_angle(text)
+    if val is not None:
+        return float(val)
+    try:
+        return float(cad.parse_angle(text))
+    except CadInputError:
+        return None
 
 
 class TurnTools:
@@ -141,26 +158,118 @@ class TurnTools:
         d["angle"] = value
         return f"Tilted exactly {value:.1f}° round the {turning.AXIS_WORDS[d['axis']]} axis"
 
-    # ------------------------------------------------------------------ turning one thing on its own
+    # ------------------------------------------------------------------ turning one thing on its own / 3D fold axis
     def _ext_turn_begin(self, x, y) -> bool:
-        """gui._begin_drag asks here first in Rotate: a press on a dimension, a guide line, the selected sticker or
-        the section plane's edge turns just that."""
+        """gui._begin_drag asks here first in Rotate: handles active custom 3D fold clicks, single-item turns
+        (dimension, sticker, guide, section plane), and click-drag custom 3D fold axis presses."""
         if self._in_plan(x, y):
             return False
+        if getattr(self, "_fold_rot", None) is not None:
+            return self._fold_rot_click(x, y)
         d = (self._turn_dim_press(x, y) or self._turn_sticker_press(x, y) or self._turn_guide_press(x, y)
-             or self._turn_section_press(x, y))
+             or self._turn_section_press(x, y) or self._turn_fold_axis_press(x, y))
         if d is None:
             return False
         d.update(kind="turnthing", angle=0.0, press=(x, y))
         if d["turn"] in ("dim", "sticker"):
             self.project.checkpoint()  # one undo step for the whole drag
         self._drag = d
-        self.statusBar().showMessage({"dim": "Turning the dimension round its middle",
-                                      "sticker": "Turning the sticker on its wall",
-                                      "guide": "Turning the guide round the point pressed",
-                                      "section": "Turning the section plane"}[d["turn"]]
-                                     + " · type an angle after the drag to make it exact")
+        msg_map = {
+            "dim": "Turning the dimension round its middle · type an angle after the drag to make it exact",
+            "sticker": "Turning the sticker on its wall · type an angle after the drag to make it exact",
+            "guide": "Turning the guide round the point pressed · type an angle after the drag to make it exact",
+            "section": "Turning the section plane · type an angle after the drag to make it exact",
+            "fold_axis": "Drag along a 3D edge or direction to lock the custom fold axis · release to set",
+        }
+        self.statusBar().showMessage(msg_map[d["turn"]])
         return True
+
+    def _fold_snap_3d_point(self, x, y, fallback_plane_pt=None):
+        """Pick a 3D point for custom 3D fold axis definition, snapping to 3D building/roof/model vertices & edges.
+        Returns ``(point_3d, snapped_to_edge_or_vertex, hit_dict_or_None)``."""
+        hit = self._model_hit(x, y) if hasattr(self, "_model_hit") else None
+        if hit is not None and not (hasattr(self, "_is_ground_model_hit") and self._is_ground_model_hit(hit)):
+            raw_pt = hit.get("pos") if hit.get("pos") is not None else hit.get("point")
+            if raw_pt is not None:
+                pt = np.asarray(raw_pt, float)[:3]
+                tol = max(0.35, float(self._pick_tolerance((x, y))) * 1.5) if hasattr(self, "_pick_tolerance") else 0.5
+                bid = hit.get("bid")
+                mid = hit.get("mid")
+                if bid is not None:
+                    b = self.project.building(bid)
+                    if b is not None:
+                        from ..project import _solid_of
+
+                        solids = [_solid_of(b)]
+                        if b.roof is not None and b.roof.solid is not None:
+                            solids.append(b.roof.solid)
+                        # Check vertices first
+                        best_v = None
+                        for s in solids:
+                            if len(s.vertices):
+                                dists = np.linalg.norm(s.vertices - pt, axis=1)
+                                k = int(np.argmin(dists))
+                                if dists[k] <= tol and (best_v is None or dists[k] < best_v[0]):
+                                    best_v = (float(dists[k]), s.vertices[k].copy())
+                        if best_v is not None:
+                            return best_v[1], True, hit
+                        # Check 3D edges
+                        best_e = None
+                        for s in solids:
+                            ne = s.nearest_edge(pt, max_dist=tol, skip_floor=False)
+                            if ne is not None and (best_e is None or ne[2] < best_e[0]):
+                                a, b_idx, dist = ne
+                                pa, pb = s.vertices[a], s.vertices[b_idx]
+                                seg = pb - pa
+                                t = float(np.clip(np.dot(pt - pa, seg) / max(float(np.dot(seg, seg)), 1e-12), 0.0, 1.0))
+                                best_e = (float(dist), pa + t * seg)
+                        if best_e is not None:
+                            return best_e[1], True, hit
+                if mid is not None:
+                    m = self.project.model(mid)
+                    if m is not None:
+                        mv, _mf = m.world_mesh()
+                        if len(mv):
+                            dists = np.linalg.norm(mv - pt, axis=1)
+                            k = int(np.argmin(dists))
+                            if dists[k] <= tol:
+                                return mv[k].copy(), True, hit
+                return pt, False, hit
+        if fallback_plane_pt is not None and hasattr(self, "_display_ray"):
+            o, ray = self._display_ray(x, y)
+            fp = ray_plane_intersect(o, ray, fallback_plane_pt, np.array([0.0, 0.0, 1.0]))
+            if fp is not None:
+                return fp, False, None
+        gp = self._ground_point(x, y) if hasattr(self, "_ground_point") else None
+        if gp is not None:
+            return np.asarray(gp, float)[:3], False, None
+        return None, False, None
+
+    def _turn_fold_axis_press(self, x, y):
+        """Start a SketchUp-style Rotate (Q) click-drag custom 3D fold axis when pressing on a 3D edge/vertex,
+        off the selected item, or with Shift/Alt held while items are selected."""
+        if self._turn_axis_now() != "z":
+            return None
+        bids, mids = self._selection()
+        if not bids and not mids:
+            return None
+        pt, on_edge_or_vertex, hit = self._fold_snap_3d_point(x, y)
+        if pt is None:
+            return None
+        hit_bid = None if hit is None else hit.get("bid")
+        hit_mid = None if hit is None else hit.get("mid")
+        on_selected = (hit_bid is not None and hit_bid in bids) or (hit_mid is not None and hit_mid in mids)
+        mod_held = bool(QtWidgets.QApplication.keyboardModifiers() & (Qt.ShiftModifier | Qt.AltModifier))
+        if not (on_edge_or_vertex or not on_selected or mod_held):
+            return None
+        return {
+            "turn": "fold_axis",
+            "pivot": pt.copy(),
+            "p1": None,
+            "axis_vec": None,
+            "bids": list(bids),
+            "mids": list(mids),
+        }
 
     def _turn_dim_press(self, x, y):
         act = getattr(self, "show_dims_act", None)
@@ -263,8 +372,27 @@ class TurnTools:
                 "start3": start}
 
     def _ext_turn_to(self, x, y):
-        """gui._drag_update: the drag of one thing turning."""
+        """gui._drag_update: the drag of one thing turning (or dragging out a custom 3D fold axis)."""
         d = self._drag
+        if d["turn"] == "fold_axis":
+            p1, _snapped, _hit = self._fold_snap_3d_point(x, y, fallback_plane_pt=d["pivot"])
+            if p1 is None:
+                return
+            vec = p1 - d["pivot"]
+            dist = float(np.linalg.norm(vec))
+            if dist < 1e-4:
+                return
+            axis_vec = vec / dist
+            d["p1"] = p1.copy()
+            d["axis_vec"] = axis_vec
+            if hasattr(self, "_pg_show"):
+                self._pg_show(d["pivot"], axis_vec, label="Custom Fold Axis", locked=True, render=False)
+            if hasattr(self, "_pg_show_axis_vector"):
+                self._pg_show_axis_vector(d["pivot"], p1, render=True)
+            self.statusBar().showMessage(
+                "Custom 3D fold axis aligned · release to lock, then click 2 points or type angle / slope (e.g. 4:12)"
+            )
+            return
         o, ray = self._display_ray(x, y)
         if d["turn"] == "sticker":
             st = d["st"]
@@ -329,6 +457,11 @@ class TurnTools:
             if d["index"] < len(self.guides):
                 self.guides[d["index"]] = turning.turn_guide(d["base"], a, d["centre3"][:2])
             self.render_guides()
+        elif kind == "fold_rotate":
+            turning.fold_items(prj, d["bids"], d["mids"], a, d["axis_vec"], d["pivot"],
+                               checkpoint=False, base=d["base"])
+            self._after_model_change(select=list(d["bids"]))
+            self._set_selection(set(d["bids"]), set(d["mids"]))
         else:
             s = turning.turn_section(d["base"], a, d["axis"])
             self.set_section(s["origin"], s["normal"])
@@ -336,7 +469,32 @@ class TurnTools:
         self.plotter.render()
 
     def _ext_turn_end(self, d):
-        """gui._end_drag: the turn is done; a number typed next makes it exact."""
+        """gui._end_drag: the turn is done (or custom 3D fold axis is locked for the next two clicks)."""
+        if d["turn"] == "fold_axis":
+            if d.get("axis_vec") is not None:
+                self._fold_rot = {
+                    "pivot": d["pivot"].copy(),
+                    "axis": d["axis_vec"].copy(),
+                    "p1": d["p1"].copy(),
+                    "bids": list(d["bids"]),
+                    "mids": list(d["mids"]),
+                    "base": None,
+                    "ref_u": None,
+                    "angle": 0.0,
+                    "checkpointed": False,
+                }
+                if hasattr(self, "_pg_show"):
+                    self._pg_show(d["pivot"], d["axis_vec"], label="Custom Fold Axis", locked=True, render=False)
+                if hasattr(self, "_pg_show_axis_vector"):
+                    self._pg_show_axis_vector(d["pivot"], d["p1"], render=True)
+                self.cmd_bar.set_prompt("Click reference arm or type fold angle / slope (e.g. 30, 4:12)")
+                self.statusBar().showMessage(
+                    "Custom 3D fold axis locked · click reference arm then fold angle, or type degrees / slope (4:12)"
+                )
+                return
+            if hasattr(self, "_pg_clear"):
+                self._pg_clear(render=True)
+            return
         if hasattr(self, "_pg_clear"):
             self._pg_clear(render=False)
         if d["turn"] == "sticker":
@@ -344,16 +502,144 @@ class TurnTools:
         self._last_drag = d
         self._last_drag_undo = len(self.project._undo)
         self.cmd_bar.set_prompt("Type the exact angle")
-        what = {"dim": "Dimension", "sticker": "Sticker", "guide": "Guide", "section": "Section plane"}[d["turn"]]
-        undo = " (Ctrl+Z to undo)" if d["turn"] in ("dim", "sticker") else ""
+        what = {"dim": "Dimension", "sticker": "Sticker", "guide": "Guide",
+                "section": "Section plane", "fold_rotate": "Selection"}[d["turn"]]
+        undo = " (Ctrl+Z to undo)" if d["turn"] in ("dim", "sticker", "fold_rotate") else ""
         self.statusBar().showMessage(f"{what} turned {d.get('angle', 0.0):.0f}°{undo}")
         self.plotter.render()
 
+    def _fold_rot_move(self, x, y):
+        """Hover handler while a custom 3D fold axis is locked (Phase 2: reference arm; Phase 3: live fold)."""
+        st = getattr(self, "_fold_rot", None)
+        if st is None:
+            return
+        o, ray = self._display_ray(x, y)
+        pt = ray_plane_intersect(o, ray, st["pivot"], st["axis"])
+        if pt is None:
+            return
+        arm = pt - st["pivot"]
+        if float(np.linalg.norm(arm)) < 1e-6:
+            return
+        if st["ref_u"] is None:
+            if hasattr(self, "_pg_show"):
+                self._pg_show(st["pivot"], st["axis"], label="Fold Ref Arm", locked=True, base_u=arm, render=False)
+            if hasattr(self, "_pg_show_axis_vector"):
+                self._pg_show_axis_vector(st["pivot"], st["p1"], render=True)
+            return
+        a = self._step_angle(signed_angle_in_plane(st["ref_u"], arm, st["axis"]))
+        st["angle"] = a
+        turning.fold_items(self.project, st["bids"], st["mids"], a, st["axis"], st["pivot"],
+                           checkpoint=False, base=st["base"])
+        self._after_model_change(select=list(st["bids"]))
+        self._set_selection(set(st["bids"]), set(st["mids"]))
+        if hasattr(self, "_pg_show"):
+            self._pg_show(st["pivot"], st["axis"], label="Fold", locked=True,
+                          base_u=st["ref_u"], angle_deg=a, render=False)
+        if hasattr(self, "_pg_show_axis_vector"):
+            self._pg_show_axis_vector(st["pivot"], st["p1"], render=True)
+        self.statusBar().showMessage(
+            f"Folding {a:.1f}° around custom 3D axis · click to finish or type angle / slope (e.g. 4:12)"
+        )
+
+    def _fold_rot_click(self, x, y) -> bool:
+        """Click 1 sets the reference arm in the fold plane; Click 2 completes the fold rotation."""
+        st = getattr(self, "_fold_rot", None)
+        if st is None:
+            return False
+        o, ray = self._display_ray(x, y)
+        pt = ray_plane_intersect(o, ray, st["pivot"], st["axis"])
+        if pt is None:
+            self._press_pos = None
+            return True
+        arm = pt - st["pivot"]
+        arm_proj = arm - st["axis"] * float(np.dot(arm, st["axis"]))
+        norm = float(np.linalg.norm(arm_proj))
+        if norm < 1e-6:
+            self._press_pos = None
+            return True
+        if st["ref_u"] is None:
+            ref_u = arm_proj / norm
+            self.project.checkpoint()
+            st["base"] = self.project.item_pose(st["bids"], st["mids"])
+            st["checkpointed"] = True
+            st["ref_u"] = ref_u
+            if hasattr(self, "_pg_show"):
+                self._pg_show(st["pivot"], st["axis"], label="Fold", locked=True,
+                              base_u=ref_u, angle_deg=0.0, render=False)
+            if hasattr(self, "_pg_show_axis_vector"):
+                self._pg_show_axis_vector(st["pivot"], st["p1"], render=True)
+            self.statusBar().showMessage(
+                "Reference arm set · click fold angle or type degrees / slope (e.g. 30, 4:12) · Esc cancels"
+            )
+            self._press_pos = None
+            return True
+        a = self._step_angle(signed_angle_in_plane(st["ref_u"], arm_proj, st["axis"]))
+        self._fold_rot_finish(a)
+        self._press_pos = None
+        return True
+
+    def _fold_rot_typed(self, text: str) -> bool:
+        """Apply a typed angle (``30``, ``-45``) or roof slope (``4:12``) while a custom 3D fold axis is active."""
+        st = getattr(self, "_fold_rot", None)
+        if st is None:
+            return False
+        val = _parse_turn_angle(text)
+        if val is None:
+            return False
+        if not st["checkpointed"]:
+            self.project.checkpoint()
+            st["base"] = self.project.item_pose(st["bids"], st["mids"])
+            st["checkpointed"] = True
+        self._fold_rot_finish(float(val))
+        return True
+
+    def _fold_rot_finish(self, angle: float) -> None:
+        st = self._fold_rot
+        self._fold_rot = None
+        turning.fold_items(self.project, st["bids"], st["mids"], angle, st["axis"], st["pivot"],
+                           checkpoint=False, base=st["base"])
+        self._after_model_change(select=list(st["bids"]))
+        self._set_selection(set(st["bids"]), set(st["mids"]))
+        if hasattr(self, "_pg_clear"):
+            self._pg_clear(render=False)
+        self._last_drag = {
+            "kind": "turnthing",
+            "turn": "fold_rotate",
+            "bids": list(st["bids"]),
+            "mids": list(st["mids"]),
+            "axis_vec": st["axis"].copy(),
+            "pivot": st["pivot"].copy(),
+            "base": st["base"],
+            "angle": float(angle),
+        }
+        self._last_drag_undo = len(self.project._undo)
+        msg = f"Folded {angle:.1f}° around custom 3D axis (Ctrl+Z to undo)"
+        if hasattr(self, "cmd_bar"):
+            self.cmd_bar.log(msg)
+            self.cmd_bar.set_prompt("Type an exact angle or slope (e.g. 4:12)")
+        self.statusBar().showMessage(msg)
+        self.plotter.render()
+
+    def _fold_rot_cancel(self, revert: bool = True) -> None:
+        """Cancel an in-progress custom 3D fold rotation (reverts geometry if already previewed)."""
+        st = getattr(self, "_fold_rot", None)
+        if st is None:
+            return
+        self._fold_rot = None
+        if revert and st.get("checkpointed") and st.get("base") is not None:
+            turning.fold_items(self.project, st["bids"], st["mids"], 0.0, st["axis"], st["pivot"],
+                               checkpoint=False, base=st["base"])
+            if self.project._undo:
+                self.project._undo.pop()
+            self._after_model_change(select=list(st["bids"]))
+            self._set_selection(set(st["bids"]), set(st["mids"]))
+        if hasattr(self, "_pg_clear"):
+            self._pg_clear(render=True)
+
     def _turn_typed(self, d, text) -> bool:
-        """sketchtools._typed_after_drag: an exact angle after turning one thing."""
-        try:
-            value = cad.parse_angle(text)
-        except CadInputError:
+        """sketchtools._typed_after_drag: an exact angle (or slope like 4:12) after turning one thing."""
+        value = _parse_turn_angle(text)
+        if value is None:
             return False
         try:
             self._turn_apply(d, float(value))

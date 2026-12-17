@@ -85,15 +85,101 @@ def _hex_to_rgb_f(hex_color: str, fallback=(0.93, 0.94, 0.96)) -> tuple[float, f
 
 
 class _OutlinerTree(QtWidgets.QTreeWidget):
-    """The Outliner's list: *shown*() is called when its panel is opened."""
+    """The Outliner's list: *shown*() is called when its panel is opened, with drag-and-drop reparenting."""
 
-    def __init__(self, shown):
+    def __init__(self, shown, *, can_drop=None, on_drop=None):
         super().__init__()
         self._shown = shown
+        self._can_drop = can_drop
+        self._on_drop = on_drop
 
     def showEvent(self, e):
         super().showEvent(e)
         self._shown()
+
+    @staticmethod
+    def _event_pos(event) -> QtCore.QPoint:
+        return event.position().toPoint() if hasattr(event, "position") else event.pos()
+
+    def _dragged_items(self) -> list[tuple[str, int]]:
+        selected = self.selectedItems()
+        sel_ids = {id(it) for it in selected}
+        out: list[tuple[str, int]] = []
+        for it in selected:
+            anc = it.parent()
+            skip = False
+            while anc is not None:
+                if id(anc) in sel_ids:
+                    skip = True
+                    break
+                anc = anc.parent()
+            if skip:
+                continue
+            data = it.data(0, Qt.UserRole)
+            if isinstance(data, tuple) and len(data) == 2:
+                out.append((str(data[0]), int(data[1])))
+        return out
+
+    @staticmethod
+    def _parent_group_id(item: QtWidgets.QTreeWidgetItem | None) -> int | None:
+        if item is None:
+            return None
+        p = item.parent()
+        if p is None:
+            return None
+        pdata = p.data(0, Qt.UserRole)
+        if isinstance(pdata, tuple) and len(pdata) == 2 and pdata[0] in ("group", "component"):
+            return int(pdata[1])
+        return None
+
+    def _resolve_drop_target(self, pos: QtCore.QPoint) -> int | None:
+        target_item = self.itemAt(pos)
+        if target_item is None:
+            return None
+        indicator = self.dropIndicatorPosition()
+        if indicator in (QtWidgets.QAbstractItemView.AboveItem, QtWidgets.QAbstractItemView.BelowItem):
+            return self._parent_group_id(target_item)
+        data = target_item.data(0, Qt.UserRole)
+        if isinstance(data, tuple) and len(data) == 2 and data[0] in ("group", "component"):
+            return int(data[1])
+        return self._parent_group_id(target_item)
+
+    def dragEnterEvent(self, event):
+        if event.source() is not self:
+            event.ignore()
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        if event.source() is not self:
+            event.ignore()
+            return
+        super().dragMoveEvent(event)
+        items = self._dragged_items()
+        if not items:
+            event.ignore()
+            return
+        target_gid = self._resolve_drop_target(self._event_pos(event))
+        if self._can_drop is not None and not self._can_drop(items, target_gid):
+            event.ignore()
+            return
+        event.setDropAction(Qt.MoveAction)
+        event.accept()
+
+    def dropEvent(self, event):
+        if event.source() is not self:
+            event.ignore()
+            return
+        items = self._dragged_items()
+        if not items or self._on_drop is None:
+            event.ignore()
+            return
+        target_gid = self._resolve_drop_target(self._event_pos(event))
+        if self._on_drop(items, target_gid):
+            event.setDropAction(Qt.MoveAction)
+            event.accept()
+        else:
+            event.ignore()
 
 
 class SketchUpProPanels:
@@ -137,6 +223,11 @@ class SketchUpProPanels:
             self.hidden_models = set()
         return self.hidden_models
 
+    def _supro_hidden_r(self) -> set:
+        if not hasattr(self, "hidden_roof_ids"):
+            self.hidden_roof_ids = set()
+        return self.hidden_roof_ids
+
     # ================================================================== 1. Outliner Panel
     def _build_outliner_panel(self, lay: QtWidgets.QVBoxLayout):
         """Build SketchUp's hierarchical Outliner panel inside *lay*."""
@@ -173,7 +264,11 @@ class SketchUpProPanels:
         bar.addWidget(self.outliner_refresh_btn)
         lay.addLayout(bar)
 
-        tree = _OutlinerTree(self._outliner_shown)
+        tree = _OutlinerTree(
+            self._outliner_shown,
+            can_drop=self._supro_outliner_can_drop,
+            on_drop=self.outliner_reparent,
+        )
         tree.setObjectName("OutlinerTree")
         tree.setColumnCount(1)
         tree.setHeaderHidden(True)
@@ -181,6 +276,11 @@ class SketchUpProPanels:
         tree.setMinimumHeight(180)
         tree.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         tree.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
+        tree.setDragEnabled(True)
+        tree.setAcceptDrops(True)
+        tree.setDropIndicatorShown(True)
+        tree.setDragDropMode(QtWidgets.QAbstractItemView.InternalMove)
+        tree.setDefaultDropAction(Qt.MoveAction)
         tree.setContextMenuPolicy(Qt.CustomContextMenu)
         tree.customContextMenuRequested.connect(self._supro_outliner_menu)
         tree.itemSelectionChanged.connect(self._supro_outliner_selection_changed)
@@ -207,6 +307,7 @@ class SketchUpProPanels:
             "group": "folder-open",
             "component": "components",
             "building": "roof",
+            "roof": "roof",
             "model": "cube",
         }
         return th.icon(icon_map.get(kind, "cube"), color, 15)
@@ -253,9 +354,12 @@ class SketchUpProPanels:
 
         hidden_b = self._supro_hidden_b()
         hidden_m = self._supro_hidden_m()
+        hidden_r = self._supro_hidden_r()
         locked_b, locked_m = prj.locked_items() if hasattr(prj, "locked_items") else (set(), set())
         sel_b = set(self._selected_building_ids()) if hasattr(self, "_selected_building_ids") else set()
         sel_m = set(getattr(self, "selected_models", set()))
+        sel_roof = self.selected_roof_building() if hasattr(self, "selected_roof_building") else None
+        sel_roof_id = sel_roof.id if sel_roof is not None else None
         edit_path = set(getattr(self, "edit_path", ()))
 
         buildings = list(getattr(prj, "buildings", ()))
@@ -283,9 +387,31 @@ class SketchUpProPanels:
             label = f"[Building] {name}{_format_flags(is_hid, is_lck)}"
             it = QtWidgets.QTreeWidgetItem([label])
             it.setData(0, Qt.UserRole, ("building", b.id))
+            it.setFlags((it.flags() | Qt.ItemIsDragEnabled) & ~Qt.ItemIsDropEnabled)
             it.setIcon(0, self._supro_outliner_icon("building", muted=is_hid))
             it.setToolTip(0, f"Building #{b.id}: {name}\n"
                              f"Area {b.area:,.1f} m² · Height {b.height:.2f} m · Tag: {b.layer}")
+            if is_hid:
+                f = it.font(0)
+                f.setItalic(True)
+                it.setFont(0, f)
+                it.setForeground(0, muted_brush)
+            return it
+
+        def _make_roof_item(b) -> QtWidgets.QTreeWidgetItem:
+            from .. import roofs
+
+            r = b.roof
+            bname = b.name or f"Building #{b.id}"
+            rlabel = roofs.LABELS.get(r.spec.kind, r.spec.kind)
+            is_hid = b.id in hidden_r
+            is_lck = bool(r.spec.locked)
+            label = f"[Roof] {rlabel} roof ({bname}){_format_flags(is_hid, is_lck)}"
+            it = QtWidgets.QTreeWidgetItem([label])
+            it.setData(0, Qt.UserRole, ("roof", b.id))
+            it.setIcon(0, self._supro_outliner_icon("roof", muted=is_hid))
+            it.setToolTip(0, f"{rlabel} roof of {bname}\n"
+                             f"{'Locked to walls' if is_lck else 'Free of walls'}")
             if is_hid:
                 f = it.font(0)
                 f.setItalic(True)
@@ -300,6 +426,7 @@ class SketchUpProPanels:
             label = f"[Model] {name}{_format_flags(is_hid, is_lck)}"
             it = QtWidgets.QTreeWidgetItem([label])
             it.setData(0, Qt.UserRole, ("model", m.id))
+            it.setFlags((it.flags() | Qt.ItemIsDragEnabled) & ~Qt.ItemIsDropEnabled)
             it.setIcon(0, self._supro_outliner_icon("model", muted=is_hid))
             it.setToolTip(0, f"3D Model #{m.id}: {name}\n"
                              f"Triangles: {m.triangles:,} · Tag: {m.layer}")
@@ -334,6 +461,7 @@ class SketchUpProPanels:
             label = f"[{badge}] {glabel}{_format_flags(is_hid, is_lck)}"
             it = QtWidgets.QTreeWidgetItem([label])
             it.setData(0, Qt.UserRole, (kind, g.id))
+            it.setFlags(it.flags() | Qt.ItemIsDragEnabled | Qt.ItemIsDropEnabled)
             it.setIcon(0, self._supro_outliner_icon(kind, muted=is_hid))
             f = it.font(0)
             f.setBold(True)
@@ -352,7 +480,11 @@ class SketchUpProPanels:
                 if b is not None:
                     bi = _make_building_item(b)
                     it.addChild(bi)
-                    bi.setSelected(bid in sel_b)
+                    bi.setSelected(bid in sel_b and bid != sel_roof_id)
+                    if getattr(b, "roof", None) is not None:
+                        ri = _make_roof_item(b)
+                        it.addChild(ri)
+                        ri.setSelected(bid == sel_roof_id)
             for mid in g.models:
                 m = m_by_id.get(mid)
                 if m is not None:
@@ -360,7 +492,7 @@ class SketchUpProPanels:
                     it.addChild(mi)
                     mi.setSelected(mid in sel_m)
 
-            it.setSelected(bool(gb or gm) and gb <= sel_b and gm <= sel_m)
+            it.setSelected(bool(gb or gm) and gb <= sel_b and gm <= sel_m and sel_roof_id is None)
             return it
 
         self._supro_outliner_busy = True
@@ -384,7 +516,11 @@ class SketchUpProPanels:
                 if b.id not in grouped_b:
                     bi = _make_building_item(b)
                     tree.addTopLevelItem(bi)
-                    bi.setSelected(b.id in sel_b)
+                    bi.setSelected(b.id in sel_b and b.id != sel_roof_id)
+                    if getattr(b, "roof", None) is not None:
+                        ri = _make_roof_item(b)
+                        tree.addTopLevelItem(ri)
+                        ri.setSelected(b.id == sel_roof_id)
             for m in models:
                 if m.id not in grouped_m:
                     mi = _make_model_item(m)
@@ -460,6 +596,57 @@ class SketchUpProPanels:
         for i in range(tree.topLevelItemCount()):
             _visit(tree.topLevelItem(i))
 
+    def _supro_outliner_can_drop(self, items, target_gid: int | None) -> bool:
+        """Check whether *items* can be reparented into *target_gid* (None: top level) without cycles or locks."""
+        prj = getattr(self, "project", None)
+        if prj is None or not hasattr(prj, "can_reparent"):
+            return False
+        any_valid = False
+        for entry in items or ():
+            if not isinstance(entry, (tuple, list)) or len(entry) != 2:
+                continue
+            ok, reason = prj.can_reparent(entry[0], entry[1], target_gid)
+            if ok:
+                any_valid = True
+            elif reason != "noop":
+                return False
+        return any_valid
+
+    def outliner_reparent(self, items, target_gid: int | None = None) -> bool:
+        """Reparent Outliner *items* into *target_gid* (None: un-nest to top level) with undo/redo & UI refresh."""
+        prj = getattr(self, "project", None)
+        if prj is None or not hasattr(prj, "reparent_items"):
+            return False
+        try:
+            moved = prj.reparent_items(items, target_gid, checkpoint=True)
+        except ValueError as e:
+            if hasattr(self, "statusBar"):
+                self.statusBar().showMessage(str(e))
+            if hasattr(self, "_hint"):
+                self._hint(str(e))
+            return False
+        if not moved:
+            return False
+        if hasattr(self, "_trim_context"):
+            self._trim_context()
+        if hasattr(self, "_after_model_change"):
+            self._after_model_change()
+        else:
+            if hasattr(self, "render_model"):
+                self.render_model()
+            if hasattr(self, "render_outlines"):
+                self.render_outlines()
+        if hasattr(self, "_sync_group_actions"):
+            self._sync_group_actions()
+        self.refresh_outliner()
+        if hasattr(self, "_refresh_tray"):
+            self._refresh_tray()
+        if hasattr(self, "statusBar"):
+            dest = f"'{prj.group_label(target_gid)}'" if target_gid is not None else "top level"
+            noun = "item" if moved == 1 else "items"
+            self.statusBar().showMessage(f"Moved {moved} {noun} to {dest} (Ctrl+Z to undo)")
+        return True
+
     def _supro_outliner_selection_changed(self):
         if getattr(self, "_supro_outliner_busy", False):
             return
@@ -472,6 +659,7 @@ class SketchUpProPanels:
 
         prj = self.project
         bids: set[int] = set()
+        rids: list[int] = []
         mids: set[int] = set()
         single_group = None
         for it in items:
@@ -487,11 +675,19 @@ class SketchUpProPanels:
                     single_group = key
             elif kind == "building":
                 bids.add(key)
+            elif kind == "roof":
+                rids.append(key)
             elif kind == "model":
                 mids.add(key)
 
         self._supro_outliner_busy = True
         try:
+            if len(rids) == 1 and not bids and not mids and single_group is None and hasattr(self, "select_roof"):
+                self.select_roof(rids[0])
+                return
+            if hasattr(self, "clear_roof_selection"):
+                self.clear_roof_selection()
+            bids |= set(rids)
             if single_group is not None and hasattr(self, "select_group"):
                 self.select_group(single_group)
             elif hasattr(self, "_set_selection"):
@@ -515,6 +711,9 @@ class SketchUpProPanels:
         elif kind == "building":
             if hasattr(self, "zoom_to_building"):
                 self.zoom_to_building(key)
+        elif kind == "roof":
+            if hasattr(self, "zoom_to_roof"):
+                self.zoom_to_roof(key)
         elif kind == "model":
             if hasattr(self, "zoom_to_items"):
                 self.zoom_to_items(mids=[key])
@@ -533,6 +732,7 @@ class SketchUpProPanels:
         prj = self.project
         hidden_b = self._supro_hidden_b()
         hidden_m = self._supro_hidden_m()
+        hidden_r = self._supro_hidden_r()
         menu = QtWidgets.QMenu(tree)
 
         if kind in ("group", "component"):
@@ -610,6 +810,22 @@ class SketchUpProPanels:
             menu.addAction("Zoom To", lambda bid=key: self.zoom_to_building(bid))
             menu.addAction("Delete", lambda bid=key: (self.delete_items([bid], []), self.refresh_outliner()))
 
+        elif kind == "roof":
+            b = prj.building(key) if hasattr(prj, "building") else None
+            if b is None or b.roof is None:
+                return
+            is_hidden = key in hidden_r
+            if is_hidden:
+                menu.addAction("Show roof", lambda bid=key: (self.set_roof_hidden(bid, False), self.refresh_outliner()))
+            else:
+                menu.addAction("Hide roof", lambda bid=key: (self.set_roof_hidden(bid, True), self.refresh_outliner()))
+            if hasattr(self, "_roof_lock_menu_item"):
+                self._roof_lock_menu_item(menu, b)
+            menu.addSeparator()
+            menu.addAction("Zoom To", lambda bid=key: self.zoom_to_roof(bid))
+            menu.addAction("Delete roof", lambda bid=key: (self.select_roof(bid), self.delete_selected_roof(),
+                                                           self.refresh_outliner()))
+
         elif kind == "model":
             m = prj.model(key) if hasattr(prj, "model") else None
             if m is None:
@@ -637,7 +853,7 @@ class SketchUpProPanels:
             menu.addAction("Zoom To", lambda mid=key: self.zoom_to_items(mids=[mid]))
             menu.addAction("Delete", lambda mid=key: (self.delete_items([], [mid]), self.refresh_outliner()))
 
-        if hidden_b or hidden_m:
+        if hidden_b or hidden_m or hidden_r:
             menu.addSeparator()
             menu.addAction("Unhide All", self.su_unhide_all)
 
@@ -1151,13 +1367,15 @@ class SketchUpProPanels:
         return self._supro_unhide_ids(sorted(cand_b), sorted(cand_m))
 
     def su_unhide_all(self) -> int:
-        """Restore ALL hidden buildings and 3D models and clear the hide stack."""
+        """Restore ALL hidden buildings, roofs and 3D models and clear the hide stack."""
         self._supro_ensure_state()
         hidden_b = self._supro_hidden_b()
         hidden_m = self._supro_hidden_m()
-        count = len(hidden_b) + len(hidden_m)
+        hidden_r = self._supro_hidden_r()
+        count = len(hidden_b) + len(hidden_m) + len(hidden_r)
         hidden_b.clear()
         hidden_m.clear()
+        hidden_r.clear()
         self._su_hidden_stack.clear()
         legacy = getattr(self, "_hide_history", None)
         if isinstance(legacy, list):

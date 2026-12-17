@@ -67,6 +67,9 @@ EXPECTED_BUILTIN_IDS = [
     "cleanup3",
     "selection-toys",
     "material-takeoff",
+    "joint-push-pull",
+    "jhs-powerbar",
+    "kitchen-interior",
 ]
 
 
@@ -745,10 +748,10 @@ def test_mainwindow_extensions_manager_console_and_commands(qapp, tmp_path: Path
     win = MainWindow()
     win.synchronous = True
     try:
-        # 1. All 8 built-in extensions loaded in win.plugin_manager
+        # 1. All 11 built-in extensions loaded in win.plugin_manager
         mgr = win.plugin_manager
         builtin_recs = [r for r in mgr.records() if r.builtin]
-        assert len(builtin_recs) == 8
+        assert len(builtin_recs) == 11
         assert [r.id for r in builtin_recs] == EXPECTED_BUILTIN_IDS
         assert all(r.enabled and r.loaded and not r.error for r in builtin_recs)
 
@@ -769,6 +772,9 @@ def test_mainwindow_extensions_manager_console_and_commands(qapp, tmp_path: Path
             "RoundCorner",
             "Pipe & Path Tools",
             "Curtain Wall & Lattice",
+            "Joint Push Pull",
+            "JHS Powerbar",
+            "Kitchen & Interior",
         ):
             assert expected_sub in submenus, f"Missing active plugin submenu {expected_sub!r}"
 
@@ -778,7 +784,7 @@ def test_mainwindow_extensions_manager_console_and_commands(qapp, tmp_path: Path
         assert isinstance(dlg, ExtensionManagerDialog)
         assert dlg.isVisible()
         assert dlg.objectName() == "ExtensionManagerDialog"
-        assert "8 enabled / 8 installed" in dlg.summary_label.text()
+        assert "11 enabled / 11 installed" in dlg.summary_label.text()
 
         chk = dlg.checkbox_for("bits-1001")
         assert chk is not None and chk.isChecked() is True
@@ -789,7 +795,7 @@ def test_mainwindow_extensions_manager_console_and_commands(qapp, tmp_path: Path
         assert mgr.get("bits-1001").enabled is False
         assert "1001bit Tools" not in _menu_submenus(win.extensions_menu)
         assert "ARRAYGRID" not in mgr.all_commands()
-        assert "7 enabled / 8 installed" in dlg.summary_label.text()
+        assert "10 enabled / 11 installed" in dlg.summary_label.text()
 
         # Toggle ON -> 1001bit Tools reappears immediately in win.extensions_menu & commands
         chk_again = dlg.checkbox_for("bits-1001")
@@ -799,7 +805,7 @@ def test_mainwindow_extensions_manager_console_and_commands(qapp, tmp_path: Path
         assert mgr.get("bits-1001").enabled is True
         assert "1001bit Tools" in _menu_submenus(win.extensions_menu)
         assert "ARRAYGRID" in mgr.all_commands()
-        assert "8 enabled / 8 installed" in dlg.summary_label.text()
+        assert "11 enabled / 11 installed" in dlg.summary_label.text()
 
         # Search and category filter sanity check
         dlg.search_edit.setText("cleanup")

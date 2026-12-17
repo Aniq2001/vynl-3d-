@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Callable
 import numpy as np
 
 from . import scene as _scene
+from . import settings
 from .drawing import Drawing
 from .model import ViewSpec
 from .scene import SceneGeometry
@@ -40,6 +41,7 @@ class ViewContext:
     drawing: Drawing  # view mm
     scale: int
     segments: list = field(default_factory=list)  # (cls, world a (3,), world b (3,)) of every drawn span
+    scale_text: str | None = None  # a build may say "Not to scale"; None: its scale, "": no scale line
 
     def to_view(self, pts) -> np.ndarray:
         """World points (N, 3) or (3,) to view mm (N, 2); world XY points (N, 2) are taken at z = 0."""
@@ -61,6 +63,8 @@ class ViewKind:
     available: Callable = lambda prj: True  # (prj) -> bool: can this project draw the kind at all
     new_options: Callable | None = None  # (prj, items) -> dict: the options of a view of this kind when it is added
     extent: Callable | None = None  # (prj, spec) -> (width_m, height_m) | None: what the view covers, for its scale
+    listed: bool = True  # in the window's plain "Add view" list; the others have an entry (and a dialog) of their own
+    bare: bool = False  # a picture, a table, a note: no title and no scale under it
 
 
 @dataclass
@@ -70,6 +74,8 @@ class ViewResult:
     label: str
     scale: int
     note: str = ""
+    scale_text: str | None = None  # what stands for its scale: None "Scale 1:n", "" nothing, else this text
+    bare: bool = False  # no title and no scale under it
 
 
 # ---- registries -------------------------------------------------------------------------------------------------------
@@ -223,6 +229,11 @@ def view_extent(prj, spec: ViewSpec):
 
 def run_view(prj, spec: ViewSpec) -> tuple[ViewResult, ViewContext | None]:
     """build_view plus the context it was drawn in (None for an unknown kind): for tests and checks."""
+    with settings.use(k=1000.0 / spec.scale if spec.scale else None):
+        return _run_view(prj, spec)
+
+
+def _run_view(prj, spec: ViewSpec) -> tuple[ViewResult, ViewContext | None]:
     kind = VIEW_KINDS.get(spec.kind)
     if kind is None:
         res = ViewResult(Drawing(), spec.title or spec.kind.upper(), spec.kind, spec.scale,
@@ -245,7 +256,8 @@ def run_view(prj, spec: ViewSpec) -> tuple[ViewResult, ViewContext | None]:
             except Exception as e:  # a broken extension must not stop a drawing
                 _scene.note(f"contributor {_name(fn)} left out of the {kind.name} view", e)
     note = "" if ctx.drawing.prims else NOTE_EMPTY
-    return ViewResult(ctx.drawing, spec.title or kind.title(ctx), kind.label, spec.scale, note), ctx
+    text = "" if kind.bare and ctx.scale_text is None else ctx.scale_text
+    return ViewResult(ctx.drawing, spec.title or kind.title(ctx), kind.label, spec.scale, note, text, kind.bare), ctx
 
 
 def build_view(prj, spec: ViewSpec) -> ViewResult:

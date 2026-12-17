@@ -438,6 +438,9 @@ Every function is in a menu and has a typed command (in brackets). HELP lists th
   (MEASURESELECTION), Face Area, Radius, Diameter and Angle Dimension, Cut List with a cutting plan (CUTLIST) and
   3D Print Check (PRINTCHECK).
 - **View › Camera:** Look Straight at a Face (FACEVIEW).
+- **Drawing sheets** (SHEETS): a 3D view or saved view on a sheet (SHEET3D), pictures, your own title block with logo,
+  tables of areas, doors, windows and points (SHEETTABLE), notes with arrows (SHEETNOTE), hatches, any scale and paper
+  size, metres to feet and inches, a whole set in one click (SHEETSET), real dimensions in DXF and printing (SHEETPRINT).
 - **View › Looks:** Soft shading in corners (OCCLUSION 60; not at Low graphics quality), Watermark with a text or your
   logo (WATERMARK), Colour by tag (COLORTAG) and Saved looks: keep the styles you like under a name (SAVEDLOOK).
 - **View › Sun study…** (SUNSTUDY): pictures of the shadows hour by hour on one page, in clock time, as PNG or PDF.

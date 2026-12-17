@@ -52,6 +52,7 @@ class Region:
 class Cut:
     lines: list = field(default_factory=list)  # (N, 2) view mm: every closed loop and open chain
     regions: list = field(default_factory=list)
+    keys: list = field(default_factory=list)  # the key of the item each line belongs to
 
 
 def _crossings(tris, origin, normal):
@@ -403,5 +404,6 @@ def cut(items, origin, normal, proj) -> Cut:
             res.lines.append(np.vstack([l2, l2[:1]]))
         for o in opens:
             res.lines.append(np.asarray(proj.to_view(o), float))
+        res.keys += [it.key] * (len(res.lines) - len(res.keys))
         res.regions.extend(_item_regions(it, at, n, proj, retry))
     return res

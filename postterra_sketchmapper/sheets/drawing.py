@@ -47,11 +47,39 @@ def _pts(p) -> np.ndarray:
 
 
 @dataclass(eq=False)
+class DimInfo:
+    """The dimension some primitives draw together (their ``dim``), so a DXF can have a real DIMENSION in their place:
+    a and b are the arrow tips, p and q the points measured (where the extension lines start), all in mm; text as it
+    is shown, and at where its middle sits. k: mm on paper per metre."""
+    a: np.ndarray
+    b: np.ndarray
+    p: np.ndarray
+    q: np.ndarray
+    text: str = ""
+    at: np.ndarray | None = None
+    angle: float = 0.0  # of the text, degrees
+    k: float = 10.0
+    own_text: bool = False  # words of the user's own, not just the length
+    rgb: tuple = INK
+
+    def moved(self, d) -> DimInfo:
+        return replace(self, a=self.a + d, b=self.b + d, p=self.p + d, q=self.q + d,
+                       at=None if self.at is None else self.at + d)
+
+    def grown(self, f: float, d) -> DimInfo:
+        """f times as big, then moved by d: for a drawing at another size (k is then its units per metre)."""
+        return replace(self, a=self.a * f + d, b=self.b * f + d, p=self.p * f + d, q=self.q * f + d,
+                       at=None if self.at is None else self.at * f + d, k=self.k * f)
+
+
+@dataclass(eq=False)
 class Line:
     cls: str
     pts: np.ndarray  # (N, 2)
     closed: bool = False
     rgb: tuple = INK
+    dim: DimInfo | None = None  # the dimension it is a part of
+    tag: str | None = None  # the tag (layer) of the thing it draws, for drawings at true size
 
     def __post_init__(self):
         _check_cls(self.cls)
@@ -64,6 +92,8 @@ class Fill:
     cls: str
     rings: list  # [(N, 2)]
     rgb: tuple = INK
+    dim: DimInfo | None = None
+    tag: str | None = None
 
     def __post_init__(self):
         _check_cls(self.cls)
@@ -81,6 +111,8 @@ class Text:
     valign: str = "middle"  # bottom | middle | top
     rgb: tuple = INK
     bold: bool = False
+    dim: DimInfo | None = None
+    tag: str | None = None
 
     def __post_init__(self):
         _check_cls(self.cls)
@@ -110,6 +142,18 @@ class Text:
 class Logo:
     """The PostTerra logo (icons/logo.svg) drawn into rect = (x0, y0, x1, y1)."""
     rect: tuple
+    cls: ClassVar[str] = "sheet"
+
+    def __post_init__(self):
+        self.rect = tuple(float(v) for v in self.rect)
+
+
+@dataclass(eq=False)
+class Picture:
+    """A picture (H, W, 3 or 4) uint8 drawn into rect = (x0, y0, x1, y1), filling it."""
+    rect: tuple
+    image: np.ndarray
+    name: str = "Picture"
     cls: ClassVar[str] = "sheet"
 
     def __post_init__(self):
@@ -165,14 +209,25 @@ class Drawing:
     def moved(self, dx, dy) -> Drawing:
         """A copy with every primitive shifted by (dx, dy); this drawing is left as it was."""
         d = np.array([dx, dy], float)
-        out = []
+        out, dims = [], {}
+
+        def dim(p):  # the parts of one dimension stay parts of one dimension
+            if p.dim is None:
+                return None
+            if id(p.dim) not in dims:
+                dims[id(p.dim)] = p.dim.moved(d)
+            return dims[id(p.dim)]
+
         for p in self.prims:
             if isinstance(p, Line):
-                out.append(replace(p, pts=p.pts + d))
+                out.append(replace(p, pts=p.pts + d, dim=dim(p)))
             elif isinstance(p, Fill):
-                out.append(replace(p, rings=[r + d for r in p.rings]))
+                out.append(replace(p, rings=[r + d for r in p.rings], dim=dim(p)))
             elif isinstance(p, Text):
-                out.append(replace(p, pos=p.pos + d))
+                out.append(replace(p, pos=p.pos + d, dim=dim(p)))
+            elif isinstance(p, Picture):
+                x0, y0, x1, y1 = p.rect
+                out.append(replace(p, rect=(x0 + dx, y0 + dy, x1 + dx, y1 + dy)))
             elif isinstance(p, Logo):
                 x0, y0, x1, y1 = p.rect
                 out.append(Logo((x0 + dx, y0 + dy, x1 + dx, y1 + dy)))
@@ -190,7 +245,7 @@ class Drawing:
                 parts.extend(p.rings)
             elif isinstance(p, Text):
                 parts.append(p.corners())
-            elif isinstance(p, Logo):
+            elif isinstance(p, (Logo, Picture)):
                 x0, y0, x1, y1 = p.rect
                 parts.append(np.array([[x0, y0], [x1, y1]]))
         parts = [q for q in parts if len(q)]

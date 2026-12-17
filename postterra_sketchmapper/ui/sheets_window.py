@@ -30,6 +30,9 @@ FOLDER_KEY = "sheets/folder"
 PREVIEW_DPI = 60
 PREVIEW_DELAY_MS = 400
 NOT_AVAILABLE = "{kind} (not available in this copy)"
+OTHER_PAPER = "Own size…"
+OTHER_SCALE = "Other…"
+DXF_DIMS_KEY, DXF_MODEL_KEY = "sheets/dxf_dims", "sheets/dxf_model"
 PROJECT_EXTS = (".ptsm", ".vynl")  # gui.PROJECT_EXTS: what the top bar may show as the open project file
 
 
@@ -79,6 +82,8 @@ class SheetsWindow(QtWidgets.QDialog):
         self.setWindowTitle("Drawing sheets")
         self.setModal(False)
         self.resize(1180, 700)
+        self._full = bool(getattr(win, "_more_sheets", False))  # the main window has ui/more_sheets.py in it
+        self._placing = None  # ("place" or "arrow", the view) while a click on the preview is waited for
         self._busy = False
         self._prj = win.project  # the project this window loaded; edits only ever go here
         self._sheets: list = []
@@ -144,6 +149,8 @@ class SheetsWindow(QtWidgets.QDialog):
         self.sheet_form = QtWidgets.QFormLayout()
         self.paper = QtWidgets.QComboBox()
         self.paper.addItems(list(model.PAPERS))
+        if self._full:
+            self.paper.addItem(OTHER_PAPER)
         self.orient = QtWidgets.QComboBox()
         self.orient.addItems(["Landscape", "Portrait"])
         self.title_edit = QtWidgets.QLineEdit()
@@ -179,8 +186,9 @@ class SheetsWindow(QtWidgets.QDialog):
         mid.addLayout(row)
         self.view_form = QtWidgets.QFormLayout()
         self.scale = QtWidgets.QComboBox()
-        for s in model.SCALES:
+        for s in model.ALL_SCALES:
             self.scale.addItem(f"1:{s}", s)
+        self.scale.addItem(OTHER_SCALE, None)
         self.fit_btn = QtWidgets.QPushButton("Fit")
         srow = QtWidgets.QHBoxLayout()
         srow.setContentsMargins(0, 0, 0, 0)
@@ -210,6 +218,19 @@ class SheetsWindow(QtWidgets.QDialog):
         for s in model.SIDES:
             self.side.addItem(s, s)
         self.hidden = QtWidgets.QCheckBox("Show hidden lines dashed")
+        self.options_btn = QtWidgets.QPushButton("Options…")
+        self.place_btn = QtWidgets.QPushButton("Place by a click")
+        self.place_btn.setCheckable(True)
+        self.place_btn.setToolTip("Then click on the sheet, right, where this should be")
+        self.arrow_btn = QtWidgets.QPushButton("Arrow by a click")
+        self.arrow_btn.setCheckable(True)
+        self.arrow_btn.setToolTip("Then click on the sheet, right, where the arrow of this note should point")
+        prow = QtWidgets.QHBoxLayout()
+        prow.setContentsMargins(0, 0, 0, 0)
+        for b in (self.options_btn, self.place_btn, self.arrow_btn):
+            prow.addWidget(b)
+        self.more_row = QtWidgets.QWidget()
+        self.more_row.setLayout(prow)
         self._rows = {
             "scale": (self.scale_row, "Scale"),
             "title": (self.view_title, "Title"),
@@ -220,6 +241,7 @@ class SheetsWindow(QtWidgets.QDialog):
             "plane": (self.plane_btn, ""),
             "side": (self.side, "Side"),
             "hidden": (self.hidden, ""),
+            "more": (self.more_row, ""),
         }
         for w, label in self._rows.values():
             self.view_form.addRow(label, w)
@@ -262,6 +284,23 @@ class SheetsWindow(QtWidgets.QDialog):
         self.close_btn = QtWidgets.QPushButton("Close")
         for b in (self.pdf_btn, self.dxf_btn, self.dwg_btn, self.png_btn):
             bottom.addWidget(b)
+        self.more_btn = QtWidgets.QToolButton()
+        self.more_btn.setText("More")
+        self.more_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.more_menu = QtWidgets.QMenu(self.more_btn)
+        for text, fn in (("Title block… (company, logo, client)", self.edit_title_block),
+                         ("Dimensions and units…", self.edit_units), (None, None),
+                         ("Make a set of sheets…", self.make_set), ("Save these sheets as a set-up…", self.save_setup),
+                         ("Use a saved set-up…", self.use_setup), (None, None),
+                         ("DXF and DWG options…", self.edit_dxf_options),
+                         ("Save this sheet as SVG…", self.save_svg), ("Print…", self.print_sheets)):
+            if text is None:
+                self.more_menu.addSeparator()
+            else:
+                self.more_menu.addAction(text).triggered.connect(lambda *_a, f=fn: f())
+        self.more_btn.setMenu(self.more_menu)
+        bottom.addWidget(self.more_btn)
+        self.more_btn.setVisible(self._full)
         bottom.addStretch(1)
         bottom.addWidget(self.close_btn)
         outer.addLayout(bottom)
@@ -272,13 +311,13 @@ class SheetsWindow(QtWidgets.QDialog):
         self.add_sheet_btn.clicked.connect(lambda *_: self.add_sheet())
         self.remove_sheet_btn.clicked.connect(lambda *_: self.remove_sheet())
         self.remove_view_btn.clicked.connect(lambda *_: self.remove_view())
-        self.paper.activated.connect(lambda *_: self._set_sheet("paper", self.paper.currentText()))
+        self.paper.activated.connect(lambda *_: self._paper_picked(self.paper.currentText()))
         self.orient.activated.connect(lambda *_: self._set_sheet("landscape", self.orient.currentIndex() == 0))
         for attr, ed in (("title", self.title_edit), ("number", self.number_edit),
                          ("revision", self.revision_edit), ("drawn_by", self.drawn_by_edit),
                          ("date", self.date_edit), ("note", self.note_edit)):
             ed.editingFinished.connect(lambda a=attr, e=ed: self._set_sheet(a, e.text().strip()))
-        self.scale.activated.connect(lambda *_: self._set_view("scale", self.scale.currentData()))
+        self.scale.activated.connect(lambda *_: self._scale_picked(self.scale.currentData()))
         self.fit_btn.clicked.connect(lambda *_: self.fit_scale())
         self.view_title.editingFinished.connect(lambda: self._set_view("title", self.view_title.text().strip()))
         self._spin_timer = QtCore.QTimer(self)
@@ -302,6 +341,10 @@ class SheetsWindow(QtWidgets.QDialog):
         self.dwg_btn.clicked.connect(lambda *_: self.export_dwg())
         self.png_btn.clicked.connect(lambda *_: self.save_png())
         self.close_btn.clicked.connect(self.close)
+        self.options_btn.clicked.connect(lambda *_: self.edit_view_options())
+        self.place_btn.clicked.connect(lambda on=False: self._wait_for_click("place" if on else None))
+        self.arrow_btn.clicked.connect(lambda on=False: self._wait_for_click("arrow" if on else None))
+        self.preview.installEventFilter(self)
         self._fill_add_menu()
 
     # ---- state <-> project -----------------------------------------------------------------------------------
@@ -361,6 +404,8 @@ class SheetsWindow(QtWidgets.QDialog):
     def _new_sheet(self, first_view: bool = False) -> model.Sheet:
         sh = model.Sheet(name=model.next_sheet_name(self._sheets), drawn_by=store.last_drawn_by(),
                          number=str(len(self._sheets) + 1))
+        if self._full:
+            self._as_the_others(sh)
         if first_view:
             sh.views.append(self._new_view(self._first_kind(), sh))
         return sh
@@ -430,7 +475,9 @@ class SheetsWindow(QtWidgets.QDialog):
             self.remove_sheet_btn.setEnabled(sh is not None)
             self.add_view_btn.setEnabled(sh is not None)
             if sh is not None:
-                self.paper.setCurrentText(sh.paper)
+                own = model.custom_size(sh.extra.get("paper_mm")) is not None
+                self.paper.setCurrentText(OTHER_PAPER if own else sh.paper)
+                self.paper.setToolTip(model.paper_label(sh) if own else "")
                 self.orient.setCurrentIndex(0 if sh.landscape else 1)
                 self.title_edit.setText(sh.title)
                 self.number_edit.setText(sh.number)
@@ -473,8 +520,10 @@ class SheetsWindow(QtWidgets.QDialog):
             for w, _ in self._rows.values():
                 w.setEnabled(known)
             show = {k: False for k in self._rows}
-            if v is not None:
-                show.update(scale=True, title=True, shows=True, hidden=True)
+            if known and kinds.VIEW_KINDS[v.kind].bare:  # a picture, a table, a note
+                show.update(title=v.kind != "note", more=True, shows=v.kind == "table")
+            elif v is not None:
+                show.update(scale=True, title=True, shows=True, hidden=True, more=self._full and known)
                 if v.kind == "plan":
                     show["cut"] = True
                 elif v.kind == "section":
@@ -485,7 +534,9 @@ class SheetsWindow(QtWidgets.QDialog):
                 self.view_form.setRowVisible(w, show[k])
             if v is not None:
                 o = v.options
-                self.scale.setCurrentIndex(max(0, self.scale.findData(int(v.scale))))
+                self._show_scale(int(v.scale))
+                self.arrow_btn.setVisible(v.kind == "note")
+                self._wait_for_click(None)
                 self.view_title.setText(v.title)
                 n = _items_count(v.items)
                 self.shows.setText("Whole design" if v.items is None
@@ -570,11 +621,23 @@ class SheetsWindow(QtWidgets.QDialog):
                 ok = bool(k.available(self.prj))
             except Exception:
                 ok = False
-            if not ok:
+            if not ok or not k.listed:
                 continue
             act = self.add_view_menu.addAction(k.label)
             act.setData(name)
             act.triggered.connect(lambda *_a, n=name: self.add_view(n))
+        if not self._full:
+            return
+        self.add_view_menu.addSeparator()
+        self.add_view_menu.addAction("3D view").triggered.connect(lambda *_: self.add_3d_view())
+        self.add_view_menu.addAction("Picture…").triggered.connect(lambda *_: self.add_picture())
+        self.add_view_menu.addAction("Note…").triggered.connect(lambda *_: self.add_note())
+        sub = self.add_view_menu.addMenu("Table")
+        for text, options in (("Areas of the buildings", {"what": "areas", "by": "building"}),
+                              ("Areas of the storeys", {"what": "areas", "by": "storey"}),
+                              ("Areas of the rooms", {"what": "areas", "by": "room"}),
+                              ("Doors and windows", {"what": "openings"}), ("Survey points", {"what": "points"})):
+            sub.addAction(text).triggered.connect(lambda *_a, o=options: self.add_special("table", o))
 
     def add_view(self, kind: str):
         sh = self._cur_sheet()
@@ -583,6 +646,133 @@ class SheetsWindow(QtWidgets.QDialog):
         sh.views.append(self._new_view(kind, sh))
         self._commit()
         self._show_sheet(len(sh.views) - 1)
+
+    def add_special(self, kind: str, options: dict, title: str = "", x=None, y=None) -> model.ViewSpec | None:
+        """A 3D view, a picture, a note or a table on the current sheet: one undo step."""
+        sh = self._cur_sheet()
+        if sh is None:
+            self._warn(["Add a sheet first."])
+            return None
+        v = self._new_view(kind, sh)
+        v.options.update(options)
+        v.title, v.x, v.y = title, x, y
+        if kind in ("picture", "note"):
+            v.items = None
+        sh.views.append(v)
+        if kind == "view3d":
+            v.scale = self._fit_for(sh, v) or 100
+        self._commit()
+        self._show_sheet(len(sh.views) - 1)
+        return v
+
+    def add_3d_view(self, camera=None, **options):
+        """The model as the 3D window shows it now (a parallel view, drawn with lines), or another camera."""
+        try:
+            cam = camera or self.win._camera_state()
+        except Exception:  # no 3D window: from the corner, as a new design is shown
+            cam = None
+        return self.add_special("view3d", {**({"camera": cam} if cam else {}), "projection": "parallel", "draw": "lines",
+                                           **options})
+
+    def add_picture(self, path: str = ""):
+        from . import sheet_dialogs
+        from ..sheets import pictures
+
+        try:
+            got = (pictures.encode(path), Path(path).name) if path else sheet_dialogs.ask_picture(self)
+        except ValueError as e:
+            self._warn([str(e)])
+            return None
+        if not got:
+            return None
+        return self.add_special("picture", {"data": got[0], "name": got[1], "width_mm": pictures.WIDTH_MM})
+
+    def add_note(self, text: str = ""):
+        sh = self._cur_sheet()
+        if sh is None:
+            self._warn(["Add a sheet first."])
+            return None
+        if not text:
+            text, ok = QtWidgets.QInputDialog.getMultiLineText(self, "Note", "Write the note. Then click on the sheet "
+                                                               "where it goes.")
+            if not ok or not text.strip():
+                return None
+        w, h = model.sheet_size(sh)
+        v = self.add_special("note", {"text": text.strip()}, x=round(w / 2, 1), y=round(h * 0.6, 1))
+        self._wait_for_click("place")
+        return v
+
+    # ---- the place of a view ---------------------------------------------------------------------------------
+    def _wait_for_click(self, what):
+        v = self._cur_view()
+        self._placing = (what, v) if what and v is not None else None
+        self.place_btn.setChecked(self._placing is not None and what == "place")
+        self.arrow_btn.setChecked(self._placing is not None and what == "arrow")
+        self.preview.setCursor(Qt.CrossCursor if self._placing else Qt.ArrowCursor)
+
+    def eventFilter(self, obj, e):
+        if obj is self.preview and self._placing is not None and e.type() == QtCore.QEvent.MouseButtonPress \
+                and e.button() == Qt.LeftButton:
+            at = self.paper_point(e.position())
+            if at is not None:
+                (what, v), self._placing = self._placing, None
+                if v is self._cur_view():
+                    self.place_view(*at) if what == "place" else self.point_note_at(*at)
+                self._wait_for_click(None)
+            return True
+        return super().eventFilter(obj, e)
+
+    def paper_point(self, pos):
+        """Where on the sheet (mm from the bottom left corner) a point of the preview is; None beside the sheet."""
+        sh, pm = self._cur_sheet(), self.preview.pixmap()
+        if sh is None or pm is None or pm.isNull():
+            return None
+        area = self.preview.contentsRect()
+        pw, ph = pm.width() / pm.devicePixelRatio(), pm.height() / pm.devicePixelRatio()
+        u = (pos.x() - area.x() - (area.width() - pw) / 2) / pw
+        t = (pos.y() - area.y() - (area.height() - ph) / 2) / ph
+        if not (0 <= u <= 1 and 0 <= t <= 1):
+            return None
+        w, h = model.sheet_size(sh)
+        return round(u * w, 2), round((1 - t) * h, 2)
+
+    def place_view(self, x: float, y: float):
+        """The middle of the current view (the top left corner of a note or a table) at x, y mm on the paper."""
+        from ..sheets import layout
+
+        sh, v = self._cur_sheet(), self._cur_view()
+        if v is None:
+            return
+        v.x, v.y = float(x), float(y)
+        if v.kind != "note":
+            try:
+                with _waiting():
+                    box = layout.compose(self.prj, sh).boxes[self.view_list.currentRow()]
+            except Exception:
+                box = None
+            if box is not None:
+                at = (box[0], box[3]) if v.kind == "table" else ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+                v.x, v.y = round(2 * x - at[0], 2), round(2 * y - at[1], 2)
+        self._commit()
+
+    def point_note_at(self, x: float, y: float):
+        v = self._cur_view()
+        if v is not None and v.kind == "note":
+            self._set_option("to", [float(x), float(y)])
+
+    def edit_view_options(self):
+        from . import sheet_dialogs
+
+        v = self._cur_view()
+        if v is None:
+            return False
+        d = sheet_dialogs.ViewOptions(self.win, v, self)
+        if d.exec() != QtWidgets.QDialog.Accepted or v is not self._cur_view():
+            return False
+        d.apply(v)
+        self._commit()
+        self._show_view()
+        return True
 
     def remove_view(self):
         sh, i = self._cur_sheet(), self.view_list.currentRow()
@@ -616,7 +806,58 @@ class SheetsWindow(QtWidgets.QDialog):
         self._commit()
         self._show_view()
 
-    # ---- scale -----------------------------------------------------------------------------------------------
+    # ---- paper and scale -------------------------------------------------------------------------------------
+    def _paper_picked(self, text: str):
+        sh = self._cur_sheet()
+        if self._busy or sh is None:
+            return
+        if text == OTHER_PAPER:
+            from . import sheet_dialogs
+
+            d = sheet_dialogs.PaperDialog(model.sheet_size(sh), self)
+            if d.exec() == QtWidgets.QDialog.Accepted:
+                self.set_paper_size(*d.size_mm())
+            self._show_sheet(self.view_list.currentRow())
+            return
+        had = sh.extra.pop("paper_mm", None)
+        sh.paper = text
+        if had is not None or store.sheets_of(self.prj)[self.sheet_list.currentRow()].paper != text:
+            self._commit()
+
+    def set_paper_size(self, w: float, h: float) -> bool:
+        sh = self._cur_sheet()
+        if sh is None:
+            return False
+        if not model.set_custom_size(sh, w, h):
+            self._warn([f"That paper is too small or too big. Use {min(model.MIN_PAPER):g} to {model.MAX_PAPER:g} mm, "
+                        f"one side at least {max(model.MIN_PAPER):g} mm."])
+            return False
+        self._commit()
+        return True
+
+    def _show_scale(self, n: int):
+        i = self.scale.findData(n)
+        if i < 0:
+            at = next((k for k in range(self.scale.count()) if (self.scale.itemData(k) or math.inf) > n), 0)
+            self.scale.insertItem(at, f"1:{n}", n)
+            i = at
+        self.scale.setCurrentIndex(i)
+
+    def _scale_picked(self, n):
+        if n is None:  # Other…
+            v = self._cur_view()
+            if v is None:
+                return
+            text, ok = QtWidgets.QInputDialog.getText(self, "Scale", "The scale, like 1:30", text=f"1:{v.scale}")
+            n = model.whole_scale(text) if ok else None
+            if ok and n is None:
+                self._warn([f"“{text}” is not a scale. Type it like 1:30, with a whole number."])
+            if n is None:
+                self._show_view()
+                return
+        self._set_view("scale", int(n))
+        self._show_view()
+
     def _view_area(self, sheet: model.Sheet):
         """(width, height) in paper mm of the area a view may use."""
         from ..sheets import layout
@@ -628,28 +869,19 @@ class SheetsWindow(QtWidgets.QDialog):
         """The suggested scale of *v* on *sheet*'s paper, or None when there is nothing to measure: what the view's
         kind says it covers (its extent hook; a site plan: the design, the ground and its contributors), else the
         gathered design's size."""
-        from ..sheets import kinds, scene
+        from ..sheets import sets
 
-        size = kinds.view_extent(self.prj, v)
-        if size is not None:
-            w, h = size
-        else:
-            try:
-                b = scene.gather(self.prj, v.items).bounds()
-            except Exception:
-                return None
-            if b is None:
-                return None
-            lo, hi = b
-            dx, dy, dz = (float(hi[0] - lo[0]), float(hi[1] - lo[1]), float(hi[2] - lo[2]))
-            w, h = (dx, dy) if v.kind in ("plan", "site") else (max(dx, dy), dz)
+        size = sets.view_size(self.prj, v)
+        if size is None:
+            return None
+        w, h = size
         try:
             aw, ah = self._view_area(sheet)
         except Exception:
-            pw, ph = model.paper_size(sheet.paper, sheet.landscape)
+            pw, ph = model.sheet_size(sheet)
             aw, ah = pw - 40.0, ph - 82.0
         margin = 50.0 if v.kind in ("plan", "site") else 45.0  # room for dimension chains / level marks
-        return model.suggest_scale(w, h, aw, ah, margin)
+        return (model.suggest_any_scale if self._full else model.suggest_scale)(w, h, aw, ah, margin)
 
     def fit_scale(self):
         sh, v = self._cur_sheet(), self._cur_view()
@@ -798,7 +1030,9 @@ class SheetsWindow(QtWidgets.QDialog):
         def run(path, warnings):
             from ..sheets import dxfout
 
-            dxfout.export_dxf(self.prj, self._sheets, path, self._project_name(), warnings=warnings)
+            dims, unit = self.dxf_options()
+            dxfout.export_dxf(self.prj, self._sheets, path, self._project_name(), warnings=warnings, real_dims=dims,
+                              model_unit=unit)
 
         return self._export("Export DXF", ".dxf", "DXF (*.dxf)", "DXF", run)
 
@@ -828,6 +1062,8 @@ class SheetsWindow(QtWidgets.QDialog):
                 self._project_name(),
                 warnings=warnings,
                 converter=conv,
+                real_dims=self.dxf_options()[0],
+                model_unit=self.dxf_options()[1],
             )
 
         return self._export("Export DWG", ".dwg", "AutoCAD DWG (*.dwg)", "DWG", run)
@@ -845,6 +1081,240 @@ class SheetsWindow(QtWidgets.QDialog):
             self._warn(["There is no sheet to save."])
             return None
         return self._export("Save picture", ".png", "PNG (*.png)", "picture", run)
+
+
+    # ---- More ------------------------------------------------------------------------------------------------
+    def _as_the_others(self, sh: model.Sheet):
+        """A new sheet's title block and units: those of the project's other sheets, else the user's own."""
+        from ..sheets import block
+
+        block.put(sh, block.for_project(self._sheets) or ({} if self._sheets else block.user_defaults()))
+        dims = next((s.extra["dims"] for s in self._sheets if isinstance(s.extra.get("dims"), dict)), None)
+        if dims is not None:
+            sh.extra["dims"] = dict(dims)
+
+    def edit_title_block(self):
+        from ..sheets import block
+        from . import sheet_dialogs
+
+        d = sheet_dialogs.TitleBlockDialog(block.for_project(self._sheets) or block.user_defaults(), self)
+        if d.exec() != QtWidgets.QDialog.Accepted:
+            return False
+        return self.set_title_block(d.values(), d.keep.isChecked())
+
+    def set_title_block(self, values: dict, keep: bool = False) -> bool:
+        from ..sheets import block
+
+        for s in self._sheets:
+            block.put(s, values)
+        changed = self._commit()
+        if keep:
+            try:
+                block.set_user_defaults(values)
+            except OSError as e:
+                self._warn([f"It is in this project, but could not be kept for new ones: {e}"])
+        return changed
+
+    def edit_units(self):
+        from ..sheets import settings
+        from . import sheet_dialogs
+
+        sh = self._cur_sheet()
+        d = sheet_dialogs.UnitsDialog(settings.DimStyle.from_dict(sh.extra.get("dims") if sh else None), self)
+        return d.exec() == QtWidgets.QDialog.Accepted and self.set_units(d.style_chosen())
+
+    def set_units(self, style) -> bool:
+        for s in self._sheets:
+            if style.is_default:
+                s.extra.pop("dims", None)
+            else:
+                s.extra["dims"] = style.to_dict()
+        return self._commit()
+
+    def _take_sheets(self, new: list, replace: bool):
+        first = 0 if replace else len(self._sheets)
+        self._sheets = list(new) if replace else [*self._sheets, *new]
+        self._commit()
+        self._fill_sheets(first)
+        self.schedule_preview()
+
+    def make_set(self):
+        from . import sheet_dialogs
+
+        d = sheet_dialogs.ReadySetDialog(self.prj, bool(self._sheets), self)
+        if d.exec() != QtWidgets.QDialog.Accepted:
+            return None
+        return self.add_ready_set(d.parts(), d.paper.currentData(), d.together.isChecked(), d.replace.isChecked())
+
+    def add_ready_set(self, parts=None, paper: str = "A3", together=False, replace=False) -> list | None:
+        """A whole set of sheets in one undo step; the new sheets."""
+        from ..sheets import sets
+
+        self.flush_spin()
+        if self._project_switched():
+            return None
+        like = self._new_sheet()
+        like.paper = paper if paper in model.PAPERS else "A3"
+        try:
+            with _waiting():
+                new = sets.ready_set(self.prj, parts or sets.USUAL, like, start=1 if replace else len(self._sheets) + 1,
+                                     together=together)
+        except Exception as e:
+            self._warn([f"The sheets could not be made: {type(e).__name__}: {e}"])
+            return None
+        self._take_sheets(new, replace)
+        return new
+
+    def save_setup(self, name: str = "") -> bool:
+        from ..sheets import sets
+
+        if not name:
+            name, ok = QtWidgets.QInputDialog.getText(
+                self, "Save these sheets as a set-up", "Its name (use it later in any project):")
+            if not ok:
+                return False
+            if name.strip().lower() in (n.lower() for n in sets.setup_names()) and QtWidgets.QMessageBox.question(
+                    self, "Save the set-up", f"There is a set-up “{name.strip()}” already. Replace it?") \
+                    != QtWidgets.QMessageBox.Yes:
+                return False
+        self.flush_spin()
+        try:
+            sets.save_setup(name, self._sheets)
+        except (sets.SetupError, OSError) as e:
+            self._warn([str(e)])
+            return False
+        self._warn([f"Saved the set-up “{name.strip()}”. Use it in another project with More › Use a saved set-up."])
+        return True
+
+    def use_setup(self, name: str = "", fit: bool = True, replace: bool = False):
+        from ..sheets import sets
+        from . import sheet_dialogs
+
+        if not name:
+            if not sets.setup_names():
+                self._warn(["There is no saved set-up yet. Make the sheets once, then choose More › Save these sheets "
+                            "as a set-up."])
+                return None
+            d = sheet_dialogs.UseSetupDialog(bool(self._sheets), self)
+            if d.exec() != QtWidgets.QDialog.Accepted or not d.name():
+                return None
+            name, fit, replace = d.name(), d.fit.isChecked(), d.replace.isChecked()
+        if self._project_switched():
+            return None
+        try:
+            with _waiting():
+                new = sets.use_setup(self.prj, name, () if replace else self._sheets, fit)
+        except (sets.SetupError, OSError) as e:
+            self._warn([str(e)])
+            return None
+        self._take_sheets(new, replace)
+        return new
+
+    def dxf_options(self) -> tuple:
+        """(real dimensions, model space unit "m", "mm" or None) as chosen; plain lines without ui/more_sheets.py."""
+        from . import store as ui_store
+
+        if not self._full:
+            return False, None
+        s = ui_store.settings()
+        unit = s.value(DXF_MODEL_KEY, "")
+        return str(s.value(DXF_DIMS_KEY, "1")) != "0", unit if unit in ("m", "mm") else None
+
+    def set_dxf_options(self, real_dims: bool, unit) -> None:
+        from . import store as ui_store
+
+        s = ui_store.settings()
+        s.setValue(DXF_DIMS_KEY, "1" if real_dims else "0")
+        s.setValue(DXF_MODEL_KEY, unit or "")
+        s.sync()
+
+    def edit_dxf_options(self):
+        from . import sheet_dialogs
+
+        d = sheet_dialogs.DxfDialog(*self.dxf_options(), self)
+        if d.exec() == QtWidgets.QDialog.Accepted:
+            self.set_dxf_options(d.dims.isChecked(), d.model.currentData())
+
+    def save_svg(self):
+        sh = self._cur_sheet()
+        if sh is None:
+            self._warn(["There is no sheet to save."])
+            return None
+
+        def run(path, warnings):
+            from ..sheets import layout, printing
+
+            sd = layout.compose(self.prj, sh, self._project_name(),
+                                first_section=layout.sections_before(self._sheets, self.sheet_list.currentRow()))
+            warnings.extend(sd.warnings)
+            printing.write_svg(sd, path, f"{self._project_name()} {sh.name}".strip())
+
+        return self._export("Save as SVG", ".svg", "SVG drawing (*.svg)", "SVG", run)
+
+    def print_sheets(self):
+        """The printer's own window, then every sheet (or the chosen pages) at true scale."""
+        from PySide6 import QtPrintSupport
+
+        from ..sheets import layout, printing
+
+        self.flush_spin()
+        if not self._sheets:
+            self._warn(["There is no sheet to print."])
+            return None
+        if not QtPrintSupport.QPrinterInfo.availablePrinterNames():
+            self._warn(["No printer was found. Add one in Windows, or use Export PDF and print that file."])
+            return None
+        warnings: list = []
+        try:
+            with _waiting():
+                sds = layout.compose_all(self.prj, self._sheets, self._project_name(), warnings)
+        except Exception as e:
+            self._warn([f"The sheets could not be drawn: {type(e).__name__}: {e}"])
+            return None
+        printer = QtPrintSupport.QPrinter(QtPrintSupport.QPrinter.HighResolution)
+        printer.setDocName(self._project_name() or "Drawing sheets")
+        here = max(0, self.sheet_list.currentRow())
+        printing.set_paper(printer, sds[here])
+        d = QtPrintSupport.QPrintDialog(printer, self)
+        d.setOption(QtPrintSupport.QAbstractPrintDialog.PrintPageRange, True)
+        d.setOption(QtPrintSupport.QAbstractPrintDialog.PrintCurrentPage, True)
+        d.setMinMax(1, len(sds))
+        if d.exec() != QtWidgets.QDialog.Accepted:
+            return None
+        if printer.printRange() == QtPrintSupport.QPrinter.CurrentPage:
+            sds = [sds[here]]
+        elif printer.fromPage() > 0:
+            sds = sds[printer.fromPage() - 1:max(printer.toPage(), printer.fromPage())]
+        return self._print_on(printer, sds, warnings)
+
+    def _print_on(self, printer, sds, warnings=()):
+        from ..sheets import printing
+
+        small, shrink = printing.too_small(printer, sds), False
+        own = not small and printing.has_paper_of(printer, sds[0])  # else another paper was chosen: it stays
+        if small:
+            box = QtWidgets.QMessageBox(self)
+            box.setWindowTitle("Print")
+            w, h = printing.paper_of(printer)
+            box.setText(f"The paper in the printer ({w:.0f} x {h:.0f} mm) is smaller than the sheet.")
+            box.setInformativeText("Print it smaller, so all of it is on the paper but no longer to scale, or at true "
+                                   "scale with the rest cut off?")
+            smaller = box.addButton("Smaller", QtWidgets.QMessageBox.AcceptRole)
+            true = box.addButton("True scale", QtWidgets.QMessageBox.AcceptRole)
+            box.addButton(QtWidgets.QMessageBox.Cancel)
+            box.exec()
+            if box.clickedButton() not in (smaller, true):
+                return None
+            shrink = box.clickedButton() is smaller
+        try:
+            with _waiting():
+                n = printing.print_sheets(printer, sds, keep_paper=not own, shrink=shrink)
+        except Exception as e:
+            self._warn([str(e)])
+            return None
+        self._warn([f"Printed {n} sheet{'' if n == 1 else 's'}"
+                    + (", smaller than true scale." if shrink else " at true scale."), *warnings])
+        return n
 
 
 def _isnum(v) -> bool:

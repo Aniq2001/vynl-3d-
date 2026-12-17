@@ -13,10 +13,13 @@ import datetime
 from dataclasses import dataclass, field
 
 from .. import geo, plan
+from ..units import FOOT_M
+from . import block as _block
 from . import scene as _scene
-from .drawing import CHAR_W, Drawing, Logo, Text
+from . import settings
+from .drawing import CHAR_W, Drawing, Text
 from .kinds import ViewResult, build_view
-from .model import PAPERS, SCALES, Sheet, ViewSpec, paper_size
+from .model import SCALES, Sheet, ViewSpec, paper_label, sheet_size
 
 MARGIN = 10.0
 BAND_H = 42.0
@@ -42,11 +45,12 @@ class SheetDrawing:
     drawing: Drawing  # paper mm
     warnings: list = field(default_factory=list)
     boxes: list = field(default_factory=list)  # (x0, y0, x1, y1) of every view with its title band, in view order
+    dims: settings.DimStyle | None = None  # how its sizes are written
 
 
 def _zone(sheet: Sheet) -> tuple[tuple, bool]:
     """((x0, y0, x1, y1), wide): where the notes and the scale bar go."""
-    w, _h = paper_size(sheet.paper, sheet.landscape)
+    w, _h = sheet_size(sheet)
     right = w - MARGIN - TITLE_W - GAP
     if right - MARGIN >= _WIDE_ZONE_MIN:
         return (MARGIN, MARGIN, right, MARGIN + BAND_H), True
@@ -55,7 +59,7 @@ def _zone(sheet: Sheet) -> tuple[tuple, bool]:
 
 def view_area(sheet: Sheet) -> tuple:
     """(x0, y0, x1, y1) inside the frame, above the bottom band."""
-    w, h = paper_size(sheet.paper, sheet.landscape)
+    w, h = sheet_size(sheet)
     (_zx0, _zy0, _zx1, zy1), wide = _zone(sheet)
     return (MARGIN, MARGIN + BAND_H if wide else zy1, w - MARGIN, h - MARGIN)
 
@@ -100,12 +104,25 @@ def _build(prj, spec: ViewSpec, warnings: list) -> ViewResult:
     return res
 
 
-def _view_title(drawing: Drawing, cx: float, y_top: float, title: str, scale: int, width: float):
+def _scale_text(res: ViewResult) -> str:
+    return f"Scale 1:{res.scale}" if res.scale_text is None else res.scale_text
+
+
+def _band(res: ViewResult) -> float:
+    """The height of the title under a view (0 for a picture, a table or a note)."""
+    return 0.0 if res.bare else VIEW_TITLE_BAND
+
+
+def _view_title(drawing: Drawing, cx: float, y_top: float, res: ViewResult, width: float):
+    if res.bare:
+        return
+    title, scale = res.title, _scale_text(res)
     title = _fit(title, 5.0, width)
     tw = len(title) * CHAR_W * 5.0
     drawing.text("text", (cx, y_top - 2.0), title, 5.0, align="center", valign="top", bold=True)
     drawing.line("detail", [(cx - tw / 2, y_top - 8.5), (cx + tw / 2, y_top - 8.5)])
-    drawing.text("text", (cx, y_top - 10.0), f"Scale 1:{scale}", 3.0, align="center", valign="top")
+    if scale:
+        drawing.text("text", (cx, y_top - 10.0), scale, 3.0, align="center", valign="top")
 
 
 def _place(drawing: Drawing, sheet: Sheet, specs, results, warnings) -> list:
@@ -120,10 +137,10 @@ def _place(drawing: Drawing, sheet: Sheet, specs, results, warnings) -> list:
     info = []
     for spec, res in zip(specs, results):
         bb = res.drawing.bbox() or (0.0, 0.0, 0.0, 0.0)
-        title = _fit(res.title, 5.0, aw)
-        sc = f"Scale 1:{res.scale}"
+        title = "" if res.bare else _fit(res.title, 5.0, aw)
+        sc = "" if res.bare else _scale_text(res)
         w = max(bb[2] - bb[0], len(title) * CHAR_W * 5.0, len(sc) * CHAR_W * 3.0)
-        h = (bb[3] - bb[1]) + VIEW_TITLE_BAND
+        h = (bb[3] - bb[1]) + _band(res)
         info.append((bb, w, h))
     boxes = [None] * len(specs)
     auto = []
@@ -134,8 +151,8 @@ def _place(drawing: Drawing, sheet: Sheet, specs, results, warnings) -> list:
             cx = (bb[0] + bb[2]) / 2 + dx
             by0, by1 = bb[1] + dy, bb[3] + dy
             drawing.extend(results[i].drawing.moved(dx, dy))
-            _view_title(drawing, cx, by0, results[i].title, results[i].scale, aw)
-            boxes[i] = (cx - w / 2, by0 - VIEW_TITLE_BAND, cx + w / 2, by1)
+            _view_title(drawing, cx, by0, results[i], aw)
+            boxes[i] = (cx - w / 2, by0 - _band(results[i]), cx + w / 2, by1)
             if w > vx1 - vx0 or h > vy1 - vy0:
                 _warn_fit(warnings, results[i], sheet)
         else:
@@ -152,7 +169,7 @@ def _place(drawing: Drawing, sheet: Sheet, specs, results, warnings) -> list:
         dy = ytop - bb[3]
         drawing.extend(results[i].drawing.moved(dx, dy))
         cx = x + w / 2
-        _view_title(drawing, cx, ytop - (bb[3] - bb[1]), results[i].title, results[i].scale, aw)
+        _view_title(drawing, cx, ytop - (bb[3] - bb[1]), results[i], aw)
         boxes[i] = (x, ytop - h, x + w, ytop)
         b = boxes[i]
         if b[2] - b[0] > vx1 - vx0 or b[3] - b[1] > vy1 - vy0 or b[1] < vy0 - 1e-6 or b[2] > vx1 + 1e-6:
@@ -163,9 +180,13 @@ def _place(drawing: Drawing, sheet: Sheet, specs, results, warnings) -> list:
 
 
 def _warn_fit(warnings: list, res: ViewResult, sheet: Sheet):
+    if res.scale_text is not None:  # it has no scale to change
+        warnings.append(f"{res.title or res.label} does not fit on {paper_label(sheet)}: make it smaller or use a bigger "
+                        "paper.")
+        return
     bigger = _bigger(res.scale)
     tip = f"try 1:{bigger} or a bigger paper." if bigger else "try a bigger paper."
-    warnings.append(f"{res.title} does not fit on {sheet.paper} at 1:{res.scale}: {tip}")
+    warnings.append(f"{res.title} does not fit on {paper_label(sheet)} at 1:{res.scale}: {tip}")
 
 
 # ---- furniture ----------------------------------------------------------------------------------------------------
@@ -174,30 +195,42 @@ def _frame(drawing: Drawing, w: float, h: float):
     drawing.line("sheet", _rect(MARGIN, MARGIN, w - MARGIN, h - MARGIN), closed=True)
 
 
-def _cell(drawing: Drawing, x0, y0, x1, y1, label, value):
+def _cell(drawing: Drawing, x0, y0, x1, y1, label, value, sizes=(3.5,)):
+    """One field: its label and its value, in the first of *sizes* it fits in (the last one, shortened, if none)."""
     drawing.line("sheet", _rect(x0, y0, x1, y1), closed=True)
     drawing.text("text", (x0 + 1.5, y1 - 1.2), label, 2.0, align="left", valign="top")
-    value = _fit(value, 3.5, x1 - x0 - 3.0)
+    size = next((s for s in sizes if _fit(value, s, x1 - x0 - 3.0) == value), sizes[-1])
+    value = _fit(value, size, x1 - x0 - 3.0)
     if value:
-        drawing.text("text", (x0 + 1.5, y0 + 2.0), value, 3.5, align="left", valign="bottom")
+        drawing.text("text", (x0 + 1.5, y0 + 2.0), value, size, align="left", valign="bottom")
 
 
 def _title_block(drawing: Drawing, w: float, prj, sheet: Sheet, results, project_name, today):
     tx, ty = w - MARGIN - TITLE_W, MARGIN
     drawing.line("sheet", _rect(tx, ty, tx + TITLE_W, ty + BAND_H), closed=True)
     drawing.line("sheet", _rect(tx, ty, tx + LOGO_CELL_W, ty + BAND_H), closed=True)
-    drawing.add(Logo((tx + 12, ty + 17, tx + 28, ty + 33)))
-    drawing.text("text", (tx + LOGO_CELL_W / 2, ty + 8), "PostTerra", 4.0, bold=True)
+    block = _block.of(sheet)
+    if block:
+        _block.draw_company(drawing, (tx, ty, tx + LOGO_CELL_W, ty + BAND_H), block)
+    else:
+        _block.draw_product(drawing, tx, ty, LOGO_CELL_W)
     rx = tx + LOGO_CELL_W
     rw = TITLE_W - LOGO_CELL_W
     project = project_name or (getattr(prj, "title", "") or "").strip() or "Untitled design"
-    name = sheet.title or (results[0].title if results else "")
-    scales = {r.scale for r in results}
-    scale = "" if not scales else (f"1:{next(iter(scales))}" if len(scales) == 1 else "As shown")
+    named = next((r.title for r in (*(r for r in results if not r.bare), *results) if r.title), "")
+    name = sheet.title or named
+    scales = {r.scale for r in results if r.scale_text is None}
+    texts = {"NTS" if r.scale_text == "Not to scale" else r.scale_text for r in results if r.scale_text}
+    scale = next(iter(texts), "") if not scales else \
+        (f"1:{next(iter(scales))}" if len(scales) == 1 and not texts else "As shown")
     date = sheet.date or _date_text(today or datetime.date.today())
-    row = BAND_H / 3
-    _cell(drawing, rx, ty + 2 * row, rx + rw, ty + BAND_H, "Project", project)
-    _cell(drawing, rx, ty + row, rx + rw, ty + 2 * row, "Drawing", name)
+    people = [(lb, block[k]) for lb, k in (("Client", "client"), ("Checked by", "checked_by")) if block.get(k)]
+    row = BAND_H / (4 if people else 3)
+    _cell(drawing, rx, ty + BAND_H - row, rx + rw, ty + BAND_H, "Project", project)
+    _cell(drawing, rx, ty + BAND_H - 2 * row, rx + rw, ty + BAND_H - row, "Drawing", name)
+    for i, (lb, val) in enumerate(people):
+        half = rw / len(people)
+        _cell(drawing, rx + i * half, ty + row, rx + (i + 1) * half, ty + 2 * row, lb, val, (3.5, 2.8, 2.3))
     widths = (26.0, 36.0, 38.0, 20.0, 20.0)
     labels = ("Scale", "Date", "Drawn by", "Sheet", "Revision")
     values = (scale, date, sheet.drawn_by, sheet.number, sheet.revision)
@@ -232,15 +265,28 @@ def _letter_sections(specs, results, first: int) -> None:
         n += 1
 
 
+_SMALL_STEPS = (0.005, 0.01, 0.02, 0.05, 0.1, 0.2)  # m, for details at 1:1 to 1:10
+_BIG_STEPS = (2000, 5000, 10000, 20000, 50000)
+
+
+def _bar_text(m: float, length: float) -> str:
+    if settings.dims().unit in ("ft", "ft_in"):
+        ft = m / FOOT_M
+        return f"{ft:.3g} ft" if ft < 100 else f"{ft:.0f} ft"
+    if length < 0.5:
+        return f"{m * 1000:g} mm"
+    return f"{m / 1000:g} km" if length >= 2000 else f"{m:g} m"
+
+
 def _scale_bar(drawing: Drawing, zone, scale: int):
     zx0, zy0, zx1, _zy1 = zone
     cap = min(SCALE_BAR_MAX, zx1 - zx0 - 15.0)
     length = None
-    for s in plan.SCALE_STEPS:
+    for s in (*_SMALL_STEPS, *plan.SCALE_STEPS, *_BIG_STEPS):
         if s * 1000.0 / scale <= cap + 1e-9:
             length = s
     if length is None:
-        length = plan.SCALE_STEPS[0]
+        length = _SMALL_STEPS[0]
     mm = length * 1000.0 / scale
     x0, y0, y1 = zx0 + 6.0, zy0 + 4.0, zy0 + 6.0
     for a, b, filled in plan.scale_bar_blocks(mm, 4):
@@ -248,7 +294,7 @@ def _scale_bar(drawing: Drawing, zone, scale: int):
         if filled:
             drawing.fill("sheet", [ring])
         drawing.line("sheet", ring, closed=True)
-    for at, text in ((0.0, "0"), (mm / 2, f"{length / 2:g} m"), (mm, f"{length:g} m")):
+    for at, text in ((0.0, "0"), (mm / 2, _bar_text(length / 2, length)), (mm, _bar_text(length, length))):
         drawing.text("text", (x0 + at, y1 + 1.0), text, NOTE_H, align="center", valign="bottom")
     # its scale beside it: on a sheet of mixed scales the bar is true to one of them only
     drawing.text("text", (x0 + mm + 3.0, (y0 + y1) / 2), f"1:{scale}", NOTE_H, align="left", valign="middle")
@@ -270,7 +316,12 @@ def _north_arrow(drawing: Drawing, area, north: float):
 
 
 def _note_lines(prj, specs, sheet: Sheet) -> tuple:
-    lines = ["Dimensions in metres."]
+    style = settings.dims()
+    lines = [style.note]
+
+    def metres(v, sign=False):
+        return f"{style.text(v, sign)}{' m' if style.unit == 'm' and not style.suffix else ''}"
+
     names = []
     try:
         if any(s.items is None for s in specs) or not specs:
@@ -283,13 +334,13 @@ def _note_lines(prj, specs, sheet: Sheet) -> tuple:
                         got = union.setdefault(k, [])
                         got += [i for i in ids if i not in got]
             sc = _scene.gather(prj, union)
-        base = sc.lowest_base if abs(sc.lowest_base) >= 0.005 else 0.0  # never "-0.00" (a base of -3e-15 m)
-        lines.append(f"Ground floor level ±0.00 = {base:+.2f} m.")
+        base = sc.lowest_base if abs(sc.lowest_base) * style.per_m >= 0.5 else 0.0  # never "-0.00" (a base of -3e-15 m)
+        lines.append(f"Ground floor level ±{style.text(0.0)} = {metres(base, True)}.")
         by_id = {b.id: b for b in getattr(prj, "buildings", [])}
         for it in sc.items:
             b = by_id.get(it.key[1]) if it.key[0] == "b" else None
             if b is not None:
-                names.append(f"{it.name}: {b.height:.2f} m to the eaves")
+                names.append(f"{it.name}: {metres(b.height)} to the eaves")
     except Exception:
         pass
     return lines, names[:4], [ln for ln in sheet.note.splitlines() if ln.strip()]
@@ -313,7 +364,12 @@ def _notes(drawing: Drawing, zone, parts: tuple):
 
 def compose(prj, sheet: Sheet, project_name: str = "", today: datetime.date | None = None,
             first_section: int = 0) -> SheetDrawing:
-    w, h = paper_size(sheet.paper if sheet.paper in PAPERS else "A3", sheet.landscape)
+    with settings.use(dims=settings.DimStyle.from_dict(sheet.extra.get("dims"))):
+        return _compose(prj, sheet, project_name, today, first_section)
+
+
+def _compose(prj, sheet: Sheet, project_name: str, today, first_section: int) -> SheetDrawing:
+    w, h = sheet_size(sheet)
     warnings: list = []
     specs = list(sheet.views)
     results = [_build(prj, s, warnings) for s in specs]
@@ -323,12 +379,14 @@ def compose(prj, sheet: Sheet, project_name: str = "", today: datetime.date | No
     _frame(d, w, h)
     _title_block(d, w, prj, sheet, results, project_name, today)
     zone, _wide = _zone(sheet)
-    _scale_bar(d, zone, results[0].scale if results else 100)
+    scaled = [r.scale for r in results if r.scale_text is None]
+    if scaled or not results:  # a sheet of tables and pictures only has no scale
+        _scale_bar(d, zone, scaled[0] if scaled else 100)
     _notes(d, zone, _note_lines(prj, specs, sheet))
     if any(s.kind in _NORTH_KINDS for s in specs):
         north = float(getattr(getattr(prj, "location", None), "north", 0.0) or 0.0)
         _north_arrow(d, view_area(sheet), north)
-    return SheetDrawing(w, h, d, warnings, boxes)
+    return SheetDrawing(w, h, d, warnings, boxes, settings.dims())
 
 
 def compose_all(prj, sheets, project_name: str = "", warnings: list | None = None,

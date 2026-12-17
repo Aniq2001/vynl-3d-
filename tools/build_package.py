@@ -47,7 +47,7 @@ LEAVE_OUT = {"pyside6-webengine", "pyside6-pdf", "pip", "setuptools", "wheel"}
 QT_MODULES = {"QtCore", "QtGui", "QtWidgets", "QtNetwork", "QtOpenGL", "QtOpenGLWidgets", "QtSvg", "QtSvgWidgets",
               "QtTest", "QtMultimedia", "QtMultimediaWidgets", "QtPrintSupport", "QtConcurrent", "QtXml", "QtDBus"}
 QT_PLUGIN_DIRS = {"platforms", "imageformats", "iconengines", "styles", "tls", "networkinformation", "multimedia",
-                  "platforminputcontexts"}
+                  "platforminputcontexts", "printsupport"}
 QT_PLUGIN_SKIP = {"qpdf.dll"}  # needs Qt Pdf
 QT_DLL_ALWAYS = {"d3dcompiler_47.dll"}  # loaded by name at run time, not in any import table
 VC_RUNTIME = ["msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",

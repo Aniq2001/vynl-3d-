@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtSvg
 
-from .drawing import DASH, LINE_PITCH, WEIGHTS, Fill, Line, Logo, Text
+from .drawing import DASH, LINE_PITCH, WEIGHTS, Fill, Line, Logo, Picture, Text
 
 LOGO_SVG = Path(__file__).resolve().parent.parent / "icons" / "logo.svg"
 PDF_DPI = 1200
@@ -103,6 +103,30 @@ def _paint_text(p: QtGui.QPainter, t: Text, H, s):
     p.restore()
 
 
+def _qimage(a) -> QtGui.QImage:
+    import numpy as np
+
+    a = np.ascontiguousarray(np.asarray(a, np.uint8))
+    if a.ndim == 2:
+        a = np.ascontiguousarray(np.repeat(a[:, :, None], 3, axis=2))
+    h, w, n = a.shape
+    fmt = QtGui.QImage.Format.Format_RGBA8888 if n == 4 else QtGui.QImage.Format.Format_RGB888
+    return QtGui.QImage(a.data, w, h, w * n, fmt).copy()
+
+
+def _paint_picture(p: QtGui.QPainter, prim: Picture, H, s):
+    img = _qimage(prim.image)
+    if img.isNull():
+        return
+    x0, y0, x1, y1 = prim.rect
+    box = QtCore.QRectF(min(x0, x1) * s, (H - max(y0, y1)) * s, abs(x1 - x0) * s, abs(y1 - y0) * s)
+    if box.width() < img.width() / 2:  # much smaller than the picture (the preview): smooth, not speckled
+        size = QtCore.QSize(max(1, round(box.width())), max(1, round(box.height())))
+        img = img.scaled(size, QtCore.Qt.IgnoreAspectRatio, QtCore.Qt.SmoothTransformation)
+    p.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform, True)
+    p.drawImage(box, img)
+
+
 def paint(painter: QtGui.QPainter, sd, px_per_mm: float) -> None:
     """Draw every primitive of sd.drawing in list order; paper mm y up becomes device y down."""
     s = float(px_per_mm)
@@ -124,6 +148,8 @@ def paint(painter: QtGui.QPainter, sd, px_per_mm: float) -> None:
             painter.drawPath(path)
         elif isinstance(prim, Text):
             _paint_text(painter, prim, H, s)
+        elif isinstance(prim, Picture):
+            _paint_picture(painter, prim, H, s)
         elif isinstance(prim, Logo):
             if renderer is None:
                 renderer = QtSvg.QSvgRenderer(str(LOGO_SVG))

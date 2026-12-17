@@ -41,6 +41,25 @@ def test_the_set_fits_small_and_big_designs(size):
     assert size * 1000 / plan.scale > 30  # and is not a speck
 
 
+@pytest.mark.parametrize("size", [(12, 8), (60, 9), (9, 60)])
+def test_the_drawings_of_a_set_stand_in_the_middle(size):
+    prj = Project()
+    prj.add_building(box(0, 0, *size), 4.0)
+    for s in sets.ready_set(prj):
+        s = model.sheet_from_dict(model.sheet_to_dict(s))  # it is saved with the sheet
+        x0, y0, x1, y1 = layout.view_area(s)
+        bx0, by0, bx1, by1 = layout.compose(prj, s).boxes[0]
+        if s.views[0].kind == "table":
+            assert bx0 - x0 < 5 and y1 - by1 < 5
+            continue
+        assert bx0 >= x0 and by0 >= y0 and bx1 <= x1 and by1 <= y1
+        assert abs((by0 - y0) - (y1 - by1)) < 0.5
+        beside_arrow = by1 > y1 - layout.ARROW_ZONE and bx1 > x1 - layout.ARROW_ZONE - 1
+        assert beside_arrow or abs((bx0 - x0) - (x1 - bx1)) < 0.5
+        if s.views[0].kind in layout._NORTH_KINDS:
+            assert bx1 <= x1 - layout.ARROW_ZONE + 1e-6 or by1 <= y1 - layout.ARROW_ZONE + 1e-6
+
+
 def test_a_set_of_an_empty_project_does_not_raise():
     assert len(sets.ready_set(Project(), tuple(sets.PARTS))) == 11
 

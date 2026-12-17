@@ -159,24 +159,41 @@ def _place(drawing: Drawing, sheet: Sheet, specs, results, warnings) -> list:
             auto.append(i)
     auto.sort(key=lambda i: -(info[i][1] * info[i][2]))  # largest first (stable)
     x, ytop, row_h = ax0, ay1, 0.0
+    put = {}  # view -> its box
     for i in auto:
         bb, w, h = info[i]
         if x > ax0 and x + w > limit(ytop):
             x, ytop, row_h = ax0, ytop - row_h - GAP, 0.0
         if x == ax0 and x + w > limit(ytop):
             ytop = min(ytop, abot)  # too wide to sit beside the north arrow: start below it
-        dx = x + w / 2 - (bb[0] + bb[2]) / 2
-        dy = ytop - bb[3]
-        drawing.extend(results[i].drawing.moved(dx, dy))
-        cx = x + w / 2
-        _view_title(drawing, cx, ytop - (bb[3] - bb[1]), results[i], aw)
-        boxes[i] = (x, ytop - h, x + w, ytop)
-        b = boxes[i]
-        if b[2] - b[0] > vx1 - vx0 or b[3] - b[1] > vy1 - vy0 or b[1] < vy0 - 1e-6 or b[2] > vx1 + 1e-6:
-            _warn_fit(warnings, results[i], sheet)
+        put[i] = (x, ytop - h, x + w, ytop)
         x += w + GAP
         row_h = max(row_h, h)
+    ox, oy = _middle(list(put.values()), (ax0, ay0, ax1, ay1), vx1 - ARROW_ZONE if arrow else None, abot) \
+        if sheet.extra.get("centre") else (0.0, 0.0)
+    for i, (x0, y0, x1, y1) in put.items():
+        bb = info[i][0]
+        b = boxes[i] = (x0 + ox, y0 + oy, x1 + ox, y1 + oy)
+        cx = (b[0] + b[2]) / 2
+        drawing.extend(results[i].drawing.moved(cx - (bb[0] + bb[2]) / 2, b[3] - bb[3]))
+        _view_title(drawing, cx, b[3] - (bb[3] - bb[1]), results[i], aw)
+        if b[2] - b[0] > vx1 - vx0 or b[3] - b[1] > vy1 - vy0 or b[1] < vy0 - 1e-6 or b[2] > vx1 + 1e-6:
+            _warn_fit(warnings, results[i], sheet)
     return boxes
+
+
+def _middle(boxes, area, arrow_x, arrow_y) -> tuple:
+    """How far the views placed from the top left move to stand in the middle of the sheet, clear of the north arrow
+    (right of arrow_x and above arrow_y); no move when they do not fit."""
+    if not boxes:
+        return 0.0, 0.0
+    x0, y0, x1, y1 = (f(b[k] for b in boxes) for k, f in enumerate((min, min, max, max)))
+    if x1 > area[2] or y0 < area[1]:
+        return 0.0, 0.0
+    ox, oy = (area[2] - x1) / 2, (area[1] - y0) / 2
+    if arrow_x is not None and y1 + oy > arrow_y:
+        ox = max(0.0, min(ox, arrow_x - x1))
+    return ox, oy
 
 
 def _warn_fit(warnings: list, res: ViewResult, sheet: Sheet):

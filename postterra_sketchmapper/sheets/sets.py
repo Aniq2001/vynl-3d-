@@ -153,6 +153,9 @@ def ready_set(prj, parts=USUAL, like: Sheet | None = None, items=None, start: in
     for i, (name, views, share) in enumerate(pages):
         sh = sheet_from_dict(base)
         sh.name, sh.number, sh.views = f"{start + i} {name}", str(start + i), views
+        sh.extra.pop("centre", None)
+        if views[0].kind != "table":  # drawings stand in the middle, tables start at the top left
+            sh.extra["centre"] = True
         settle(prj, sh, share)
         out.append(sh)
         for v in views:

@@ -136,7 +136,11 @@ class RoofObject:
             return drag
         if b.roof.spec.locked:
             if not self.project._flush(b.roof, rf):
-                drag["roof_solid"] = True
+                copy = bool(drag.get("pushcopy") or getattr(self, "_pushpull_copy", lambda: False)())
+                if roofs.is_gable_edge(b.roof.solid, rf) and not roof_face_is_solid_push(b.roof, rf, copy=copy):
+                    drag["roofpush"] = True  # the edge alone; the roof stays locked and made from its settings
+                else:
+                    drag["roof_solid"] = True
                 drag["run"] = 1
             return drag
         copy = bool(drag.get("pushcopy") or getattr(self, "_pushpull_copy", lambda: False)())
@@ -168,6 +172,10 @@ class RoofObject:
             return f"Roof {'raised' if t >= 0 else 'lowered'} {exactly}{abs(t):.2f} m at its ridge"
         if n[2] < -roof_alone.UP:
             return f"Roof's underside {'pulled out' if t >= 0 else 'pushed in'} {exactly}{abs(t):.2f} m"
+        if b is not None and b.roof is not None:
+            f = self.project._roof_face(b, np.asarray(d["pos"], float), n)
+            if f is not None and roofs.is_gable_edge(b.roof.solid, f):
+                return f"Roof's edge {'pulled out' if t >= 0 else 'pushed in'} {exactly}{abs(t):.2f} m"
         return f"Roof's side {'pulled out' if t >= 0 else 'pushed in'} {exactly}{abs(t):.2f} m"
 
     def _roof_push_preserves_cuts(self, d, nb) -> bool:

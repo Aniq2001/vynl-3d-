@@ -3359,7 +3359,10 @@ class Project(GroupOps):
             and (b0.roof.spec.locked or self._merged_partner_for(b0, f"roof_solid:{int(f)}") is not None)
         )
         if not is_flush_merged:
-            if not b0.roof.spec.locked:  # free roof (slope/overhang/barge, detached, or roof_alone): roof only
+            from . import roofs
+
+            edge = not copy and b0.roof.parametric and roofs.is_gable_edge(b0.roof.solid, f)  # a gable end's edge alone
+            if edge or not b0.roof.spec.locked:  # free roof (slope/overhang/barge, detached, or roof_alone): roof only
                 src_ft = base.get("face_textures", {}).get(b0.id) if base else None
                 return self._put_roof(b0, self.roof_pushed(bid, point, normal, distance, base), checkpoint,
                                       source_textures=src_ft)

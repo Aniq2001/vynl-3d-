@@ -571,7 +571,7 @@ class FaceTools:
                 fd["from_edge"] = kind == "edge"
                 self._line_hint(fd)
             else:
-                self._hint("Move the mouse inwards and click, or type the distance · double-click repeats the last "
+                self._hint("Move the mouse inwards or outwards and click, or type the distance · double-click repeats the last "
                            "Offset · Esc cancels")
                 fd["click"] = self._click_stamp(x, y)
             self._face_draw = fd
@@ -838,7 +838,7 @@ class FaceTools:
                     xy = np.asarray(g.exterior.coords)
                     rings.append(o + lift + xy[:, :1] * u + xy[:, 1:2] * v)
             if rings:
-                self._show_preview(rings, [rings[0][0]], [f"Offset {d:.2f} m"])
+                self._show_preview(rings, [rings[0][0]], [f"Offset {abs(d):.2f} m" + (" outwards" if d < 0 else "")])
 
     def _face_edit(self, fn, msg):
         try:
@@ -942,8 +942,8 @@ class FaceTools:
         return base + " · type a distance to make it exact"
 
     def _begin_edge_drag(self, x, y, hit):
-        """Move near an edge of a shaped building: raise or lower that edge."""
-        e = self._edge_under(x, y, hit["bid"])
+        """Move near an edge of a building: it goes up, down or sideways (ui/edge_drags.py)."""
+        e = self._edge_under(x, y, hit["bid"]) or self._edge_press(x, y, hit)
         if e is None:
             return None
         a, b, at = e
@@ -983,7 +983,7 @@ class FaceTools:
             return True
         del d["edge_choice"]
         if self._sideways(c, x, y):
-            self._drag = self._roof_edge_drag(d, c)
+            self._drag = self._held_on(d, self._roof_edge_drag(d, c))
             self._hint("Roof edge: drag it out over the gap (it stops at the next block) or back in, then type a "
                        "distance to make it exact")
         return False
@@ -1118,9 +1118,7 @@ class FaceTools:
                 d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way the face was dragged
             self._live_show(bid, *solid_mesh(s), solid=s)
             return self._face_push_status(d, t)
-        prj.move_edge(d["ids"][0], d["a"], d["b"], (0.0, 0.0, t), checkpoint=False, base=d["base"])
-        what = "Point" if d.get("point") else "Edge"
-        return f"{what} {'raised' if t >= 0 else 'lowered'} {abs(t):.2f} m · type a height to make it exact"
+        return self._edge_drag_to(d, o, ray, snap)
 
     def _apply_face_push(self, d, value: float, exactly: str = "") -> str:
         """Commit a face Push/Pull for *d* by *value* (routes edited/vertical/angled roof pushes to roof_face_edit)."""
@@ -1193,8 +1191,7 @@ class FaceTools:
             if d.get("roofpush") and not d.get("pushcopy") and d.get("push_dir") is None:
                 return self._commit_roof_push(d, value, "exactly ")
             return self._apply_face_push(d, value, "exactly ")
-        self.project.move_edge(d["ids"][0], d["a"], d["b"], (0.0, 0.0, value), checkpoint=False, base=d["base"])
-        return f"{'Point' if d.get('point') else 'Edge'} {'raised' if value >= 0 else 'lowered'} exactly {abs(value):.2f} m"
+        return self._edge_drag_typed(d, value)
 
     def _face_push_typed_text(self, text: str) -> bool:
         """Handle angled / vertical / copy VCB input right after a face Push/Pull drag (e.g. ``3 @0``, ``3 @25``,

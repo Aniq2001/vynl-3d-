@@ -37,7 +37,7 @@ class SkylineTools:
         prj = self.project
         path = str(path)
         name = Path(path).name
-        height = float(self.new_h.value())
+        height = float(self.new_h.value()) or 6.0
 
         def place(content):
             try:

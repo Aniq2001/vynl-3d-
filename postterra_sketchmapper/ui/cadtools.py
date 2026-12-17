@@ -28,6 +28,7 @@ TOGGLES = (("SNAP", "F9", "Snap to the grid step and to corners"), ("GRID", "F7"
            ("ORTHO", "F8", "Keep lines straight along X or Y"),
            ("OSNAP", "F3", "Snap to ends, middles, centres and crossings of edges"))
 SNAP_COLOUR = "#22c55e"
+NEAR_GROUND = 1.0  # m: a dot on an edge this near the ground is where a shape drawn on the ground goes
 TYPE_KEYS = set("0123456789@-.,<+/*")  # / and * start SketchUp's /5 and *5 arrays
 
 
@@ -1073,8 +1074,33 @@ class CadTools:
                 self._infer_result = None
         elif snap is None and infer_res is None and getattr(self, "guides", None):  # On Guide: near a Tape Measure guide
             out = np.asarray(self._on_guide(out, self._pick_tolerance(screen)), float)
+        if snap is None and lock is None and getattr(self, "_infer_result", None) is None and not (
+                self.ortho_on and base is not None):
+            dot = self._shown_dot(screen)
+            if dot is not None:
+                out, self._axis_hit = dot, None
         self._snap_hit = snap
         return out, snap
+
+    def _shown_dot(self, screen):
+        """Where the dot on an edge, corner or middle near the ground is (ui/pinpoint_tools.py), or None. A click goes
+        exactly there: worked out on the ground alone, the foot of a building standing a little above the ground was
+        missed by as much, and the new shape stood a gap away from its wall."""
+        if screen is None or not hasattr(self, "pinpoint_pick_3d") or self._in_plan(*screen):
+            return None
+        hit = self.pinpoint_pick_3d(*screen, allow_face=False, show=False)
+        if hit is None or hit.kind not in ("endpoint", "midpoint", "intersection", "center", "on_edge"):
+            return None
+        p = np.asarray(hit.point, float)
+        if abs(p[2] - self._ground_surface_z()) > NEAR_GROUND:
+            return None
+        wall = self._model_hit(*screen)
+        if wall is not None:  # an edge on the far side of what the mouse is on: not shown, not meant
+            o, d = (np.asarray(a, float) for a in self._display_ray(*screen))
+            d = d / np.linalg.norm(d)
+            if float((p - o) @ d) > float((np.asarray(wall["pos"], float) - o) @ d) + 0.5:
+                return None
+        return p[:2].copy()
 
     def _ortho_xy(self, base, xy):
         """Ortho: *xy* on the X or Y line through *base*, whichever is nearer (turned drawing axes: ui/rectaxes.py)."""
@@ -2029,7 +2055,7 @@ class CadTools:
     def _dxf_read(self, drawing, path):
         from .dxf_dialog import DxfImportDialog
 
-        dlg = DxfImportDialog(drawing, height=self.new_h.value(), parent=self)
+        dlg = DxfImportDialog(drawing, height=self.new_h.value() or 6.0, parent=self)
         if dlg.exec() != QtWidgets.QDialog.Accepted:
             return
         c = dlg.choices()
@@ -2074,7 +2100,7 @@ class CadTools:
     def _run_geo_import(self, path, layers, height):
         prj = self.project
         name = self._geo_display_path(path).name
-        h = float(height) if height is not None else float(self.new_h.value())
+        h = float(height) if height is not None else float(self.new_h.value()) or 6.0
 
         def place(content):
             try:

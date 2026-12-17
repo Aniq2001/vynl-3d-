@@ -465,7 +465,11 @@ def test_the_eraser_on_a_door_in_a_room_wall_takes_the_door_not_the_room(win, mo
                                                          "pos": np.array([2.0, -0.055, 1.0]),
                                                          "normal": np.array([0.0, -1.0, 0.0])})
     assert win.room_under(20, 0) is None
-    win.click_at(20, 0)
+    monkeypatch.setattr(win, "_er_on_edge", lambda x, y, hit, outline=True: None)
+    win.click_at(20, 0)  # the middle of the door: nothing goes
+    assert len(prj.rooms) == 1 and prj.room_openings(rid) == [gid]
+    monkeypatch.setattr(win, "_er_on_edge", lambda x, y, hit, outline=True: ("model", hit["mid"]))
+    win.click_at(20, 0)  # an edge of it
     assert len(prj.rooms) == 1 and prj.room_openings(rid) == []
 
 

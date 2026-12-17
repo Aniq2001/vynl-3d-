@@ -110,6 +110,7 @@ from .ui.more_drawing import MoreDrawing  # before MoreTools: clicks, typed poin
 from .ui.more_editing import MoreEditing  # first: it hands on with super() (clicks, typed sizes, Repeat)
 from .ui.more_looks import MoreLooks  # looks, colour by tag, sun study, own shortcut keys, command scripts
 from .ui.more_tools import MoreTools
+from .ui.sketch_controls import SketchControls  # before MoreTools: clicks, arrow keys and typed values
 from .ui.safe_save import SafeSave  # Ctrl+S, Save as, the backup and the automatic copies
 from .ui.stickertools import StickerTools  # placed stickers: select again, move, grips, Stickers in scene
 from .ui.sizeboxes import SizeBox, SizeBoxes
@@ -218,8 +219,8 @@ TOOLS = [
     ("line", "Line", "L", "Click an edge of a face, then another edge: the line splits the face (clicks between "
                           "bend it) · on a wall, R runs a level line round every wall · then Push/Pull (P) a part "
                           "in or out · click on open ground to draw a new building's outline"),
-    ("offset", "Offset", "F", "Click a face, move inwards and click (or type the distance): a copy of its outline "
-                              "inside it"),
+    ("offset", "Offset", "F", "Click a face, move inwards or outwards and click (or type the distance): a copy of its "
+                              "outline · click a 3D line: parallel lines"),
     ("cut", "Cut", "U", "Draw a square, circle, curve or free shape on a wall, then push it in, pull it out or right "
                         "through · Tab: next shape"),
     ("roof", "Roof", "Shift+R", "Pick a roof type in the chips, then click a building · drag the ridge up or down, or "
@@ -227,15 +228,16 @@ TOOLS = [
                                 "exact value"),
     ("pushpull", "Push/Pull", "P", "Drag a roof up or down, a wall in or out, or any face of a shaped building · "
                                    "near a flat roof's side, drag sideways to pull that side out or in · then type "
-                                   "an exact value"),
-    ("movebld", "Move", "M", "Drag a building or model to move it, or an edge or point of a shaped building to raise "
-                             "it (roofs by hand), or a shape drawn on a face to move just it there · then type the "
-                             "exact distance"),
+                                   "an exact value · or click, move the mouse and click again"),
+    ("movebld", "Move", "M", "Drag a building or model to move it, or an edge or point of a building to move "
+                             "just that (roofs by hand), or a shape drawn on a face to move just it there · then type the "
+                             "exact distance · or click, move the mouse and click again"),
     ("rotatebld", "Rotate", "Q", "Drag around a building or model to turn it (15° steps while snapping is on) · "
-                                 "on a shape drawn on a face: turn just it there"),
+                                 "on a shape drawn on a face: turn just it there · click a corner or a place beside "
+                                 "it: the centre to turn round"),
     ("scalebld", "Scale", "S", "Drag a grip to resize · type 2 or -1 to mirror"),
-    ("eraser", "Eraser", "E", "Click to erase · Shift+click: hide edge or object · Ctrl+click: soften edge · "
-                              "Ctrl+Shift+click (or Alt): unsoften"),
+    ("eraser", "Eraser", "E", "Click an edge, a line or a label to erase it, or drag over them · Shift: hide · "
+                              "Ctrl: soften · Ctrl+Shift (or Alt): unsoften"),
     ("tape", "Measure", "T", "Measure: click two points · tap Ctrl for Wall & Ground Ruler Guides (click any wall edge and drag along the wall)"),
     ("text", "Text", "X", "Click a wall, roof or the ground, then type the label"),
     ("section", "Section", "Y", "Click a wall or roof to cut the model open there · drag to move the cut"),
@@ -495,7 +497,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, FaceEditing, MoreTools, ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, LevelSnapTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, FaceEditing, SketchControls, MoreTools, ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, LevelSnapTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SafeSave, SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
@@ -703,6 +705,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         self._init_room_tool()  # Room tool (Shift+M) after Roof, behind features "rooms" (ui/roomtool.py)
         self._init_scale_grips()  # Scale's stretch grips, as SketchUp's (ui/scalegrips.py)
         self._init_photo_grips()  # Ground photo direct resize/rotate grips & 2-click placement (ui/photo_grips.py)
+        self._init_flip_planes()  # Flip with Planes, in Tools › Flip Along (ui/flip_planes.py)
+        self._init_arc2()  # 2 Point Arc, in Tools after 3 Point Arc (ui/arc_two.py)
         self._init_large_tool_set()  # SketchUp's Large Tool Set, ☰ View › Toolbars (ui/large_toolset.py)
         self._init_default_tray()  # SketchUp's Default Tray, ☰ Window › Default Tray (ui/default_tray.py)
         self._init_toolbar_customizer()  # Custom icon size (px) & icon arrangement (ui/toolbar_customize.py)
@@ -2358,7 +2362,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             self.snap.addItem(label, step)
         self.snap.setCurrentIndex(self.snap.findData(0.05))
         self.snap.setToolTip("Round drawn corners and drag distances; also snaps to existing corners and 15° turns")
-        self.new_h = spin(0.5, 500, 6.0, 0.5, 1, " m", "Height of buildings drawn with Rectangle / Polygon")
+        self.new_h = spin(0.0, 500, 6.0, 0.5, 1, " m", "Height of buildings drawn with Rectangle, Circle or "
+                          "Polygon · 0: a flat face, for Push/Pull to raise")
         f.addRow("Snap", self.snap)
         f.addRow("New height", self.new_h)
         self._sketch_drawing_rows(f)
@@ -3163,6 +3168,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
                 self._infer_lock = None
                 self._infer_result = None
                 self._infer_clear(render=False)
+            if self._er_drag_dropped(drag) or self._dragged_back(drag):  # put back (ui/erase_edges.py, click_drags.py)
+                return
             if had_gpu or drag_kind in ("move", "rotate", "scale", "wall", "roof", "curve"):
                 self._after_model_change()
         elif hasattr(self, "_hover_pacer"):
@@ -3471,7 +3478,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         step = 5.0
         cx, cy = round(cx / step) * step, round(cy / step) * step
         size = np.ceil(size / (2 * step)) * 2 * step
-        z = prj.base_ground_z() - 0.02
+        z = prj.base_ground_z() - GROUND_UNDER  # right under the buildings' feet: no gap to see from low down
         vs = self.view_style
         mapped = self.map_on_ground()  # the map's photo lies on the ground: the grid's lines would show through it
         axes = getattr(prj, "axes", None)  # turned drawing axes turn the grid (ui/rectaxes.py)
@@ -3493,19 +3500,21 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         self._ground_key = key
         self._render_draw_axes(z)  # red and green lines out of turned axes' origin (ui/rectaxes.py)
         plane = pv.Plane(center=(cx, cy, z), direction=(0, 0, 1), i_size=size, j_size=size)
-        self.plotter.add_mesh(plane, color=vs.ground, ambient=0.35, diffuse=0.7, pickable=False, name="ground",
-                              reset_camera=False)
+        ground = self.plotter.add_mesh(plane, color=vs.ground, ambient=0.35, diffuse=0.7, pickable=False,
+                                       name="ground", reset_camera=False)
+        # drawn behind what lies on it (floors, photos, flat faces, the grid), so nothing flickers through it
+        ground.mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(2.0, 12.0)
         if mapped:  # the map gives the scale
             if render:
                 self.plotter.render()
             return
         if axes:  # square to the turned drawing axes, through their origin (ui/rectaxes.py)
             _mid, flat = self._grid_lines(cx, cy, size, step)
-            lines = [np.column_stack([ln, np.full(2, z + 0.01)]) for ln in flat]
+            lines = [np.column_stack([ln, np.full(2, z)]) for ln in flat]
         else:
             ticks = np.arange(-size / 2, size / 2 + step / 2, step)
-            lines = [np.array([[cx + t, cy - size / 2, z + 0.01], [cx + t, cy + size / 2, z + 0.01]]) for t in ticks]
-            lines += [np.array([[cx - size / 2, cy + t, z + 0.01], [cx + size / 2, cy + t, z + 0.01]]) for t in ticks]
+            lines = [np.array([[cx + t, cy - size / 2, z], [cx + t, cy + size / 2, z]]) for t in ticks]
+            lines += [np.array([[cx - size / 2, cy + t, z], [cx + size / 2, cy + t, z]]) for t in ticks]
         grid = self.plotter.add_mesh(lines_mesh(lines), color=vs.grid, line_width=1, pickable=False, name="grid",
                                      reset_camera=False, lighting=False, opacity=0.6)
         # drawn with the solid things, just after the ground it lies on, still blended at 60 %: a see-through actor
@@ -5433,6 +5442,9 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             self._drag_pacer.cancel()
         x, y = obj.GetEventPosition()
         self._press_pos = (x, y)
+        if self._held_press(x, y):  # the second click puts down what follows the mouse (ui/click_drags.py)
+            self._abort("press")
+            return
         if self.is_texture_positioning() and self._texpos_press(x, y):
             self._abort("press")
         elif self._photo_place_press(x, y):
@@ -5534,6 +5546,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
 
     def _on_mouse_move(self, obj, _event):
         x, y = obj.GetEventPosition()
+        if self._drag is not None and self._held_move(x, y):  # a shaky click, or the view turned on the way
+            return
         if self._drag is not None:
             self._drag_pacer.push(x, y)
             if self.synchronous:  # a scripted run or a test reads the result right after the move
@@ -5601,7 +5615,9 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         if self._drag is not None:
             if hasattr(self, "_drag_pacer"):
                 self._drag_pacer.flush()
-            if self._drag is not None:
+            if self._drag is not None and self._held_release(*obj.GetEventPosition()):
+                pass  # a click: it follows the mouse until the next one (ui/click_drags.py)
+            elif self._drag is not None:
                 self._end_drag()
             else:
                 self._drag_proxy_cleanup()
@@ -6030,6 +6046,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         return self._create_building(poly)
 
     def _create_building(self, poly):
+        if not self.new_h.value():
+            return self._flat_face(poly)  # (ui/plane_draw.py)
         try:
             b = self.project.add_building(poly, self.new_h.value())
         except ValueError as e:
@@ -6908,6 +6926,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         self._undo_redo(self.project.redo, "Redone", "Nothing to redo")
 
     def _undo_redo(self, fn, done, nothing):
+        if self._held_undone():  # something followed the mouse: that is put back (ui/click_drags.py)
+            return
         if self._drag is not None:
             return
         if getattr(self, "_photo_place", None) is not None:
@@ -7326,6 +7346,9 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
 
 
 # =========================================================================== entry points
+GROUND_UNDER = 0.001  # m: how far under the lowest building's foot the ground is drawn
+
+
 def _world_to_display(plotter, point, renderer=None):
     ren = renderer or plotter.renderer
     ren.SetWorldPoint(*point, 1.0)
@@ -7778,7 +7801,9 @@ def selftest(screenshot: str) -> int:
     assert win.click_at(*_world_to_display(win.plotter, (600.0, -12.0, 0.0))) and not prj.annotations
     win.zoom_to_building(circle.id)
     win.plotter.render()
-    assert win.click_at(*_world_to_display(win.plotter, (609.9, 0.0, 5.0))), "the eraser missed the building"
+    assert not win.click_at(*_world_to_display(win.plotter, (609.9, 0.0, 5.0))), "a click on a wall erases nothing"
+    assert prj.building(circle.id) is not None
+    assert win.click_at(*_world_to_display(win.plotter, (610.0, 0.0, 14.0))), "the eraser missed the building's edge"
     assert prj.building(circle.id) is None
     win.undo()
     assert prj.building(circle.id) is not None

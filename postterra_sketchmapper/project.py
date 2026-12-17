@@ -2325,6 +2325,8 @@ class Project(GroupOps):
         c = polygon.representative_point()
         active = self.active_storey()
         base = self.ground_z((c.x, c.y)) if base_z is None else float(base_z)
+        if base_z is None and active is None:
+            base = self._foot_z(polygon, base)
         sid = storey_id if storey_id is not None else (active.id if base_z is None and active is not None else None)
         b = Building(polygon=shapely.geometry.polygon.orient(polygon, 1.0), base_z=base, roof_z=base + float(height),
                      id=max((x.id for x in self.buildings), default=0) + 1, layer=self.current_layer,
@@ -2332,6 +2334,16 @@ class Project(GroupOps):
         self.buildings.append(b)
         self._rebuild()
         return b
+
+    def _foot_z(self, polygon, base: float) -> float:
+        """The level a new building goes down to so that nothing shows under it: the lowest ground under its corners (on
+        a scan) and the foot of a building it touches, when that is at most a storey lower."""
+        low = [base]
+        if self.is_point_cloud:
+            low += [self.base_ground_z(p) for p in np.asarray(polygon.exterior.coords, float)[:-1, :2]]
+        near = polygon.buffer(0.02)
+        low += [b.base_z for b in self.buildings if b.base_z < base and near.intersects(b.polygon)]
+        return float(min(z for z in low if base - z <= 3.0))
 
     def building_pose(self, ids) -> dict:
         """Copy of buildings and their stickers; pass it as *base* to drag tools so steps don't add up."""
@@ -3496,7 +3508,10 @@ class Project(GroupOps):
 
     def move_edge(self, bid: int, a, b, delta, checkpoint: bool = True, base=None):
         """Move the edge from *a* to *b* by *delta* (x, y, z): pull a ridge line up for a gable roof. An edge of a
-        roof piece only (a ridge, a hip) is a hand edit of the roof; one the walls have too moves the walls."""
+        roof piece only (a ridge, a hip) is a hand edit of the roof; one the walls have too moves the walls.
+        A move that would push the building's faces through each other is refused (edge_moves.py)."""
+        from . import edge_moves
+
         def ids_of(s, need=True):
             ids = []
             for p in (a, b):
@@ -3512,8 +3527,8 @@ class Project(GroupOps):
         b0 = self._roof_target(bid, base)
         if (b0.roof is not None and ids_of(b0.roof.solid, False) is not None
                 and ids_of(_solid_of(b0), False) is None):
-            return self.roof_face_edit(bid, lambda s: s.move_vertices(ids_of(s), delta), checkpoint, base)
-        return self._face_edit(bid, lambda s: s.move_vertices(ids_of(s), delta), checkpoint, base)
+            return self.roof_face_edit(bid, lambda s: edge_moves.moved(s, ids_of(s), delta), checkpoint, base)
+        return self._face_edit(bid, lambda s: edge_moves.moved(s, ids_of(s), delta), checkpoint, base)
 
     def make_block(self, bid: int):
         """Back to a plain block (footprint and height), dropping shaped roofs and face edits."""
@@ -4331,27 +4346,32 @@ class Project(GroupOps):
                 "labels": _labels_of(self, bids, mids),
                 "groups": {gid: np.array(self.group(gid).matrix, float) for gid in self.groups_within(bids, mids)}}
 
-    def _pose_bounds(self, base) -> tuple | None:
-        """(min xyz, max xyz) of the items in a pose that may move (not locked)."""
+    def _pose_bounds(self, base, turn: float = 0.0) -> tuple | None:
+        """(min xyz, max xyz) of the items in a pose that may move (not locked), on axes turned *turn* degrees."""
+        if turn:
+            from .stretch import turned
+
+            back = turned(-turn)
         lb, lm = self.locked_items()
         lo, hi = [], []
         for bid, b in base.get("buildings", {}).items():
             if bid in lb:
                 continue
-            x0, y0, x1, y1 = b.polygon.bounds
+            x0, y0, x1, y1 = (affinity.rotate(b.polygon, -turn, origin=(0, 0)) if turn else b.polygon).bounds
             lo.append([x0, y0, b.base_z])
             hi.append([x1, y1, max(b.roof_z, b.top_z if b.top_z is not None else b.roof_z)])
         for mid, matrix in base.get("models", {}).items():
             m = self.model(mid)
             if m is None or mid in lm:
                 continue
-            a, b = m._bounds_for(matrix)
+            a, b = m._bounds_for(back @ matrix if turn else matrix)
             lo.append(a)
             hi.append(b)
         for bid, b in base.get("roofs", {}).items():  # a roof alone (roof_pose)
             if bid not in lb and b.roof is not None:
-                lo.append(b.roof.solid.vertices.min(axis=0))
-                hi.append(b.roof.solid.vertices.max(axis=0))
+                V = b.roof.solid.vertices @ back[:3, :3].T if turn else b.roof.solid.vertices
+                lo.append(V.min(axis=0))
+                hi.append(V.max(axis=0))
         if not lo:
             return None
         return np.min(lo, axis=0), np.max(hi, axis=0)

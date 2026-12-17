@@ -613,7 +613,7 @@ SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
             ("Q", "Rotate", "Rotate selection (15° snap); Ctrl copies; supports angles & slopes like 3:12"),
             ("S", "Scale", "Resize about center or grip; type factor (1.5) or exact unit length (10m)"),
             ("U", "Cut / Slice", "Draw square, circle, curve, or free shape on a wall to punch through (Tab cycles)"),
-            ("E", "Eraser", "Delete objects; Ctrl+Click softens edges, Alt+Click hardens, Shift+Click hides"),
+            ("E", "Eraser", "Click or drag over edges, lines and labels; Ctrl softens edges, Alt hardens, Shift hides"),
             ("B", "Paint Bucket", "Apply active material or projected map texture; Alt+Click samples any map/face"),
             ("T", "Tape Measure & Guides", "Measure two points; tap Ctrl to create parallel guidelines & guide points"),
             ("X", "Text Label", "Place a 3D annotation label on any wall, roof, or ground point"),

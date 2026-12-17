@@ -449,7 +449,7 @@ def add_clipboard_menu_actions(menu: QtWidgets.QMenu, win, before=None) -> tuple
         copy_act.triggered.connect(lambda *_: win.copy_selection())
     if paste_act is None:
         paste_act = QtGui.QAction("Paste", win, shortcut=QtGui.QKeySequence.Paste)
-        paste_act.triggered.connect(lambda *_: win.paste_selection())
+        paste_act.triggered.connect(lambda *_: getattr(win, "paste_by_mouse", win.paste_selection)())
     if dup_act is None:
         dup_act = QtGui.QAction("Duplicate", win, shortcut=QtGui.QKeySequence("Ctrl+D"))
         dup_act.triggered.connect(lambda *_: win.duplicate_selection())
@@ -502,7 +502,7 @@ class ClipboardTools:
             toolTip="Duplicate selected buildings, models, or groups in one step (Ctrl+D)",
         )
         self.copy_act.triggered.connect(lambda *_: self.copy_selection())
-        self.paste_act.triggered.connect(lambda *_: self.paste_selection())
+        self.paste_act.triggered.connect(lambda *_: getattr(self, "paste_by_mouse", self.paste_selection)())
         self.duplicate_act.triggered.connect(lambda *_: self.duplicate_selection())
 
         # Avoid Qt ambiguous-shortcut clash with paste_sticker_act on Ctrl+V; paste_selection() delegates to

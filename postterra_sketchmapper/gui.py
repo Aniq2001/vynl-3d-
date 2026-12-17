@@ -3609,6 +3609,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
                 self.outline_actor = self.plotter.add_mesh(mesh, scalars="rgb", rgb=True, line_width=2,
                                                            pickable=False, name="outlines", reset_camera=False,
                                                            lighting=False)
+                self._keep_line_on_its_face(self.outline_actor)
         self._draw_tag_dashes(dashed if show else None)
         sel = set(self._selected_building_ids())
         hb = [b for b in blds if b.id in sel]
@@ -3623,6 +3624,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
                 self.highlight_actor = self.plotter.add_mesh(lines_mesh(lines), color=vs.highlight,
                                                              line_width=5, pickable=False, name="highlight",
                                                              reset_camera=False, lighting=False)
+                self._keep_line_on_its_face(self.highlight_actor)
         if getattr(self, "_in_fast_drag", False):
             if "dims" in self.plotter.actors:
                 self.plotter.remove_actor("dims", render=False)
@@ -5795,6 +5797,12 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             if np.isfinite(top) and top > z and (top - z) <= 5.0:
                 z = top
         return z + float(lift)
+
+    @staticmethod
+    def _keep_line_on_its_face(actor) -> None:
+        """Building lines are drawn only a little nearer to the eye than their faces: VTK's usual 4 units are 40 cm at
+        30 m from the eye, and the edges under a roof showed through its tiles."""
+        actor.GetMapper().SetRelativeCoincidentTopologyLineOffsetParameters(0.0, 3.5)
 
     @staticmethod
     def _pull_line_in_front(actor) -> None:

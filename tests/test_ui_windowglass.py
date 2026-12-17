@@ -142,3 +142,28 @@ def test_sheet_pictures_follow_the_theme(glassy):
         assert a.pixelColor(*mid) != b.pixelColor(*mid)
     finally:
         theme.set_active(ap.preset("light"))
+
+
+def test_a_tooltips_corners_show_the_window_under_it(qapp, glassy):
+    """Not black where Windows keeps the tooltip's window from being see-through."""
+    w = QtWidgets.QLabel()  # (a picture: a style sheet's colour would go to the tooltip too)
+    red = QtGui.QPixmap(600, 300)
+    red.fill(QtGui.QColor(200, 30, 30))
+    w.setPixmap(red)
+    w.resize(600, 300)
+    w.show()
+    w.activateWindow()  # a tooltip has no parent on Windows: it opens over the active window
+    QtWidgets.QApplication.processEvents()
+    QtWidgets.QToolTip.showText(w.mapToGlobal(QtCore.QPoint(100, 80)), "The hint of an entry", w)
+    tip = next(t for t in qapp.topLevelWidgets() if wg.popup_kind(t) == "tip")
+    tip.move(w.mapToGlobal(QtCore.QPoint(100, 80)))
+    tip.show()  # (off screen no mouse keeps it open)
+    img = QtGui.QImage(tip.size(), QtGui.QImage.Format_RGB32)
+    img.fill(Qt.black)
+    tip.render(img)
+    for x in (0, tip.width() - 1):
+        for y in (0, tip.height() - 1):
+            c = img.pixelColor(x, y)
+            assert c.red() > 150 and c.green() < 80, (x, y, c.name())
+    QtWidgets.QToolTip.hideText()
+    w.close()

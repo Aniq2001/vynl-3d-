@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import time
 import urllib.parse
 from pathlib import Path
@@ -47,7 +48,12 @@ SETUP_SAID = "This update needs a new setup: click Download at the bottom of the
 CANT_CHECK = "Couldn't check for updates right now. Try again later."
 CANT_DOWNLOAD = "The update couldn't be downloaded. Try again later."
 NEED_PER_USER = "Updates need the per-user install: install the newest setup again."
-DEV_COPY = "The development copy doesn't update itself"
+DEV_COPY = "This copy always uses the files of its project folder: there is nothing to download"
+DEV_CHECK = "See if the project folder's files have changed since you opened the app"
+DEV_NEWEST = "This copy already uses the newest files of its project folder"
+DEV_CHANGED = "SketchMapper's files have changed since you opened it."
+DEV_ASK = "Restart now to use the new version? You're asked to save your work first."
+DEV_LATER = "Close SketchMapper and open it again to use the new version"
 UPDATES_OFF = "Updates are turned off for this copy of the app"
 NO_KEY = "Updates aren't switched on in this copy yet."
 READY_TEXT = "Update ready · Restart"
@@ -55,6 +61,7 @@ SETUP_TEXT = "New setup needed · Download"
 
 _E = QtNetwork.QNetworkReply.NetworkError
 _POOL: QtCore.QThreadPool | None = None
+_STARTED = time.time()  # when this run of the app began
 
 
 # ---------------------------------------------------------------------------------------------- small helpers
@@ -101,11 +108,11 @@ def log(install: Path, text: str) -> None:
         pass
 
 
-def start_detached(exe: Path) -> bool:
+def start_detached(exe: Path, *args, cwd: Path | None = None) -> bool:
     """Start *exe* on its own (it outlives this app); False when it couldn't be started."""
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     try:
-        subprocess.Popen([str(exe)], cwd=str(Path(exe).parent), creationflags=flags, close_fds=True,
+        subprocess.Popen([str(exe), *args], cwd=str(cwd or Path(exe).parent), creationflags=flags, close_fds=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
     except OSError:
@@ -559,6 +566,39 @@ def install(win) -> Updater | None:
     return updater
 
 
+def source_changed() -> bool:
+    """The development copy: its Python files are newer than this run of the app."""
+    for f in Path(lu.__file__).resolve().parent.rglob("*.py"):
+        try:
+            if f.stat().st_mtime > _STARTED:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _ask_restart(win) -> bool:
+    Box = QtWidgets.QMessageBox
+    box = Box(Box.Question, "Check for updates", DEV_CHANGED, parent=win)
+    box.setInformativeText(DEV_ASK)
+    now = box.addButton("Restart now", Box.AcceptRole)
+    box.addButton("Later", Box.RejectRole)
+    box.setDefaultButton(now)
+    box.exec()
+    return box.clickedButton() is now
+
+
+def check_source_copy(win) -> None:
+    """Help › Check for updates in the development copy: new files in the project folder need a restart."""
+    if not source_changed():
+        _say(win, DEV_NEWEST)
+    elif not _ask_restart(win):
+        _say(win, DEV_LATER)
+    elif win.close():
+        start_detached(Path(sys.executable), "-m", "postterra_sketchmapper",
+                       cwd=Path(lu.__file__).resolve().parent.parent)
+
+
 def check_for_updates(win) -> None:
     """Help › Check for updates."""
     if updates_off():
@@ -566,7 +606,10 @@ def check_for_updates(win) -> None:
         return
     updater = getattr(win, "updater", None)
     if updater is None:
-        _say(win, DEV_COPY if lu.install_dir() is None else CANT_CHECK)
+        if lu.install_dir() is None:
+            check_source_copy(win)
+        else:
+            _say(win, CANT_CHECK)
         return
     updater.check_now(manual=True)
 
@@ -588,7 +631,7 @@ def add_help_items(win, menu: QtWidgets.QMenu) -> None:
     auto = QtGui.QAction("Get updates automatically", win, checkable=True, checked=auto_on())
     if off or dev:
         why = UPDATES_OFF if off else DEV_COPY
-        check.setToolTip(why)
+        check.setToolTip(UPDATES_OFF if off else DEV_CHECK)
         auto.setToolTip(why)
         auto.setEnabled(False)
     else:

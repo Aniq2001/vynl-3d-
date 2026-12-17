@@ -1,4 +1,5 @@
 """The later groups of functions (ui/more_tools.py): every command is there once, runs, and is found by its name."""
+import numpy as np
 import pytest
 from PySide6 import QtGui
 from shapely.geometry import box
@@ -127,3 +128,28 @@ def test_every_workflow_entry_opens_something(win, monkeypatch):
     assert win.right_panel.active_page() == "stickers"
     win.step_actions[1].trigger()
     assert win.right_panel.active_page() == "scene"
+
+
+def test_free_lines_leave_the_exports_the_board_list_and_the_print_check_alone(tmp_path):
+    from postterra_sketchmapper import cut_list, fbx_export, ifc_export, lines3d, model_report, print_check
+    from postterra_sketchmapper import web_export
+    from postterra_sketchmapper.project import Project
+
+    def sizes(prj, tag):
+        for name, fn in (("a.ifc", ifc_export.export_ifc), ("a.fbx", fbx_export.export_fbx),
+                         ("a.html", web_export.export_html)):
+            fn(prj, tmp_path / (tag + name))
+        prj.export_3d(tmp_path / f"{tag}a.glb")
+        return (len(list(prj.model_objects())), (tmp_path / f"{tag}a.ifc").read_text().count("\n"),
+                (tmp_path / f"{tag}a.fbx").stat().st_size, (tmp_path / f"{tag}a.glb").stat().st_size)
+
+    prj = Project()
+    b = prj.add_building(box(0, 0, 6, 4), 3.0)
+    before = sizes(prj, "1")
+    m = lines3d.add_lines(prj, [(np.array([[0, 0, 3.0], [6, 0, 5.0], [6, 4, 7.0]]), False)])
+    m = m[0] if isinstance(m, (list, tuple)) else m
+    mid = getattr(m, "id", m)
+    assert sizes(prj, "2") == before
+    for fn in (cut_list.parts_of, print_check.bodies_of):
+        assert len(fn(prj, {b.id}, {mid})) == len(fn(prj, {b.id}, set()))
+    assert len(model_report.measure_items(prj, {b.id}, {mid})) == 1

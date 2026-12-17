@@ -133,7 +133,6 @@ def test_the_gable_wall_is_dragged_without_the_roof(win, z):  # noqa: F811
     b, at = seen_from_the_east(win)
     p = win.project
     win.set_mode("pushpull")
-    win.osnap_on = False  # 2 m in, the mouse is over the roof's verge middle: the level snap would take it there
     q = np.array([24.0, 9.5, z])
     assert win._begin_drag(*at(q))
     win._drag_update(*at(q - (2.0, 0, 0)))

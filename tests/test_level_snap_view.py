@@ -122,27 +122,40 @@ def test_a_roof_held_over_a_taller_roof_stays_level_with_it(rwin, qapp):
     assert got == [2.0] * 6
 
 
-def test_a_gable_wall_pushed_with_the_mouse_over_the_verges_middle_goes_level_with_it(qapp, tmp_path, monkeypatch):
-    """OSNAP on (as it starts): the mouse 2 m in from the gable wall lies over the roof verge's middle (it overhangs
-    to x = 24.4), so the wall goes level with that point, as SketchUp's Push/Pull does (test_push_only_the_wall
-    makes the same gesture with OSNAP off)."""
-    from test_gable_edge_push import seen_from_the_east
 
-    monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path))
-    from postterra_sketchmapper import gui
+@pytest.mark.parametrize("target", [(0, 12, 9), (10, 12, 9), (5, 12, 9), (0, 18, 9)])
+def test_a_roof_pulled_up_snaps_to_a_taller_building_seen_above_it(rwin, qapp, target):
+    """The tester's case: a box's roof pulled up level with a taller building behind it. On the screen its corners
+    are above the dragged roof; the mouse on them points at them (the roof is not in the way)."""
+    prj = rwin.project
+    b1 = prj.add_building(box(0, 0, 10, 6), 4.0, base_z=0.0).id
+    prj.add_building(box(0, 12, 10, 18), 9.0, base_z=0.0)
+    rwin._after_model_change()
+    _look(rwin, qapp, (5, -30, 12), (5, 3, 4))
+    d = _push(rwin, b1, (5.0, 3.0, 4.0), (0.0, 0.0, 1.0))
+    rwin._drag_update(*rwin._label_display(np.array([5.0, 3.0, 4.4])))
+    rwin._drag_update(*rwin._label_display(np.array(target, float)))
+    msg = rwin.statusBar().currentMessage()
+    rwin._end_drag()
+    assert d["t"] == pytest.approx(5.0, abs=1e-6), msg
 
-    w = gui.MainWindow()
-    w.synchronous = True
-    try:
-        b, at = seen_from_the_east(w)
-        w.set_mode("pushpull")
-        q = np.array([24.0, 9.5, 8.0])
-        assert w._begin_drag(*at(q))
-        w._drag_update(*at(q - (2.0, 0, 0)))
-        msg = w.statusBar().currentMessage()
-        w._end_drag()
-        assert w.project.building(b.id).polygon.bounds[2] == pytest.approx(24.4, abs=1e-3)
-        assert "level with Midpoint" in msg
-    finally:
-        w._may_close = lambda *a: True
-        w.close()
+
+@pytest.mark.parametrize("target", [(0, 12, 9), (10, 12, 9), (5, 12, 9), (0, 18, 9)])
+def test_a_building_moved_up_snaps_to_a_taller_building_seen_above_it(rwin, qapp, target):
+    prj = rwin.project
+    b1 = prj.add_building(box(0, 0, 10, 6), 4.0, base_z=0.0).id
+    prj.add_building(box(0, 12, 10, 18), 9.0, base_z=0.0)
+    rwin._after_model_change()
+    rwin.set_mode("movebld")
+    _look(rwin, qapp, (5, -40, 25), (5, 6, 4))
+    rwin._pp_scene_snap()
+    prj.checkpoint()
+    pos = np.array([5.0, 0.0, 4.0])  # grabbed at its roof's front edge middle
+    d = {"kind": "move", "ids": [b1], "mids": [], "pos": pos, "origin": pos[:2].copy(), "copy": None, "a0": 0.0,
+         "axis": "z", "r0": 1.0, "lock": "z", "base": prj.item_pose([b1], [])}
+    rwin._drag = d
+    rwin._drag_update(*rwin._label_display(pos + (0.0, 0.0, 0.3)))
+    rwin._drag_update(*rwin._label_display(np.array(target, float)))
+    msg = rwin.statusBar().currentMessage()
+    rwin._end_drag()
+    assert prj.building(b1).base_z == pytest.approx(5.0, abs=1e-6), msg

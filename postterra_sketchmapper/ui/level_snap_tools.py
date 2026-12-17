@@ -499,16 +499,15 @@ class LevelSnapTools:
             projector = self._pp_make_projector(ren) if hasattr(self, "_pp_make_projector") else None
         except Exception:
             ren, projector = None, None
-        dpr = 1.0
-        try:
-            w_log = int(self.plotter.interactor.width())
-            w_phys = int(ren.GetRenderWindow().GetSize()[0])
-            dpr = max(1.0, w_phys / w_log) if w_log > 0 and w_phys > 0 else 1.0
+        try:  # the screen's device pixels a logical one (Hi-DPI), as ui/edge_drags.py takes it
+            dpr = max(1.0, float(self.plotter.interactor.devicePixelRatioF() or 1.0))
         except Exception:
-            pass
+            dpr = 1.0
         px_tol = 11.0 * dpr
         res = find_pinpoint_3d(o, ray, sess["scene"], world_to_screen=projector, cursor_xy=(float(x), float(y)),
                                hit_point=None if picked is None else picked[2], px_tol=px_tol, allow_face=False)
+        if res is not None and self._level_behind_own_face(res, o, ray, d, sess, direction, t_raw):
+            res = None  # a part of the dragged building behind its face where the mouse takes it
         if res is not None and self._level_behind_moving(res.point, o, ray, d, sess, direction, t_raw):
             res = None  # hidden behind the dragged face (or the moving items) where they are now
         if res is not None and res.kind != "on_face" and self._level_near_cursor(res.point, x, y, px_tol + 1.0, ren):
@@ -535,48 +534,54 @@ class LevelSnapTools:
         return None
 
     def _level_behind_moving(self, p, o, ray, d, sess, direction, t_raw: float = 0.0) -> bool:
-        """Is *p* hidden by what is dragged? They are not in the pick, so a pick or a point finds what is behind them.
-        Two tests: on the line of sight from the eye (*o*) to *p*, the dragged building as it is drawn now, or the
-        moving items where they are drawn now (the line to *p*, not the cursor's ray: a point on the dragged
-        building's own outline is in sight with the mouse a few pixels to one side of it); and on the cursor's *ray*,
-        the dragged face (or the moving items) where the mouse is taking them, *t_raw* along the drag (the mouse on
-        the dragged face drags it: it does not point past it)."""
+        """Is *p* hidden by what is dragged, on the line of sight from the eye (*o*) to it: the dragged building as it
+        is drawn now, or the moving items where they are drawn now? They are not in the pick, so a pick or a point
+        finds what is behind them. (The line to *p*, not the cursor's ray: a point on the dragged building's own
+        outline is in sight with the mouse a few pixels to one side of it.)"""
         o = np.asarray(o, float)
         v = np.asarray(p, float) - o
         depth = float(np.linalg.norm(v))
         if depth < 1e-9:
             return False
-        lines = {"sight": (v / depth, depth)}
-        r = _unit(ray) if ray is not None else None
-        if r is not None:
-            lines["cursor"] = (r, float(np.dot(v, r)))
-        for kind, rings in self._level_blockers(d, sess, direction, t_raw):
-            if kind not in lines:
-                continue
-            r_, dep = lines[kind]
-            for ring in _rings_on_the_line(rings, o, r_, dep - 1e-3):
-                s_ = ray_hits_polygon(o, r_, ring)
-                if s_ is not None and s_ < dep - 1e-3:
-                    return True
+        r = v / depth
+        for ring in _rings_on_the_line(self._level_blockers(d), o, r, depth - 1e-3):
+            s_ = ray_hits_polygon(o, r, ring)
+            if s_ is not None and s_ < depth - 1e-3:
+                return True
         return False
 
-    def _level_blockers(self, d, sess, direction, t_raw: float):
-        """("sight" | "cursor", placed outlines) that hide what is behind them during this drag
-        (_level_behind_moving)."""
-        u = np.asarray(direction, float)
+    def _level_blockers(self, d) -> list:
+        """The placed outlines that hide what is behind them during this drag (_level_behind_moving)."""
         if d.get("kind") == "move":
             last = np.zeros(3)
             last[: len(d.get("last") or ())] = d.get("last") or ()
             if "_lvl_block" not in d:  # every face of the moved items, not only those across the drag
                 d["_lvl_block"] = [np.asarray(f.outline, float) for f in self._level_moving_faces(d)]
-            rings = d["_lvl_block"]
-            yield "sight", [ring + last for ring in rings]
-            yield "cursor", [ring + u * float(t_raw) for ring in rings]
-            return
-        yield "cursor", [np.asarray(f.outline, float) + u * float(t_raw) for f in sess.get("moving") or []]
+            return [ring + last for ring in d["_lvl_block"]]
         ids = d.get("ids") or ()
-        if ids:  # the dragged building as it is drawn now (the live preview while a face is pushed)
-            yield "sight", [np.asarray(f.outline, float) for f in self._level_drawn_faces(int(ids[0]))]
+        if not ids:
+            return []
+        return [np.asarray(f.outline, float) for f in self._level_drawn_faces(int(ids[0]))]  # as drawn now
+
+    def _level_behind_own_face(self, res, o, ray, d, sess, direction, t_raw: float) -> bool:
+        """Is *res* a point of the dragged building itself behind the dragged face where the mouse takes it (*t_raw*
+        along the drag), on the cursor's ray? (Pushing a barge or a gable out, the mouse is near the building's own
+        wall edges behind it: they are not what it points at. Another building's point past the face is: a roof
+        pulled up to a taller building behind it.)"""
+        ids = d.get("ids") or ()
+        if d.get("kind") == "move" or not ids or ray is None or not sess.get("moving"):
+            return False
+        key = tuple(getattr(res, "owner_key", None) or ())[:2]
+        if key not in {("b", int(ids[0])), ("building", int(ids[0]))}:
+            return False
+        o, r = np.asarray(o, float), _unit(ray)
+        depth = float(np.dot(np.asarray(res.point, float) - o, r))
+        u = np.asarray(direction, float) * float(t_raw)
+        for f in sess["moving"]:
+            s_ = ray_hits_polygon(o, r, np.asarray(f.outline, float) + u)
+            if s_ is not None and s_ < depth - 1e-3:
+                return True
+        return False
 
     def _level_drawn_faces(self, bid: int) -> list:
         prj = self.project

@@ -427,14 +427,16 @@ def test_a_target_behind_the_dragged_face_is_ignored(win, monkeypatch):
     from postterra_sketchmapper.pinpoint3d import PinpointHit
 
     _b1, _b2, _o, d = _east_push(win)
-    on_face = np.array([11.3, 3.0, 3.0])  # where the cursor is: on the face pulled 1.3 m out
+    monkeypatch.setattr(win, "_pick", lambda *a, **k: None)
+    monkeypatch.setattr("postterra_sketchmapper.pinpoint3d.find_pinpoint_3d", lambda *a, **k: None)
+    _drag(win, d, 1.3)  # the face is drawn 1.3 m out (this mouse move puts it there)
+    on_face = np.array([11.31, 3.0, 3.0])  # where the cursor is next: on that face
     behind = on_face + 5.0 * D  # straight behind it along the view
     hit = PinpointHit(behind, "on_edge", "On Edge", "#ef4444", 0.0, ("b", 2))
     monkeypatch.setattr("postterra_sketchmapper.pinpoint3d.find_pinpoint_3d", lambda *a, **k: hit)
-    monkeypatch.setattr(win, "_pick", lambda *a, **k: None)
-    d["t"] = 1.3  # the face is drawn 1.3 m out already (the last mouse move put it there)
-    _drag(win, d, 1.3)
-    assert d["t"] == pytest.approx(1.3, abs=1e-9)
+    monkeypatch.setattr(win, "_level_near_cursor", lambda *a, **k: True)  # the stand-in view: no real screen
+    _drag(win, d, 1.31)
+    assert d["t"] == pytest.approx(1.31, abs=1e-9)
 
 
 

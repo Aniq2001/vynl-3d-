@@ -152,11 +152,11 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                     "<code>plugin.py</code>) or standalone <code>.py</code> scripts. SketchUp <code>.rbz</code> Ruby "
                     "archives are detected safely with guidance on built-in Python equivalents.",
                     "<b>Built-in SketchUp-Equivalent Extension Pack</b>: Ships ready out of the box with "
-                    "<b>Solid Inspector</b> (Check Solid / Fix Solid), <b>RoundCorner &amp; Bevel</b>, "
+                    "<b>Check and Fix Solids</b> (Check Solid / Fix Solid), <b>Round Corners</b>, "
                     "<b>Pipe &amp; Copy Along Path</b>, <b>Curtain Wall &amp; Lattice</b>, "
-                    "<b>1001bit Architectural Tools</b> (<code>ARRAYGRID</code>, <code>DIVIDEEDGE</code>, "
-                    "<code>LOUVRES</code>, <code>DROPGC</code>), <b>CleanUp³</b> (<code>CLEANUP3</code>), "
-                    "<b>Selection Toys</b> (<code>INVERTSEL</code>), and <b>Material Takeoff</b> "
+                    "<b>Building Parts</b> (<code>ARRAYGRID</code>, <code>DIVIDEEDGE</code>, "
+                    "<code>LOUVRES</code>, <code>DROPGC</code>), <b>Tidy the Model</b> (<code>CLEANUP3</code>), "
+                    "<b>Selection Helpers</b> (<code>INVERTSEL</code>), and <b>Material Takeoff</b> "
                     "(<code>TAKEOFF</code> — exact m² / m³ areas &amp; volumes with CSV export).",
                     "<b>Developer Tools &amp; Python Console</b> (<b>☰ Extensions › Developer › Python Console…</b>): "
                     "Run Python scripts live against pre-bound <code>win</code>, <code>project</code>, "
@@ -758,12 +758,12 @@ CAD_COMMANDS_GUIDE: list[tuple[str, str, str]] = [
     ("MAPROOFS", "Textures", "Paint every building roof in the scene from the underlying map / aerial photo"),
     ("TIFFSTUDIO", "PHOTOSHOP", "Open the Location-Locked TIFF / GeoTIFF Photo Studio (Crop, Polygon Cutout, Enhance, Upscale)"),
     ("ESCANIM", "ESCALATORANIM", "Toggle or configure live 30 fps 3D Escalator & Travelator Animation"),
-    ("ARRAYGRID", "1001bit", "Copy selected buildings/models in a rectangular rows × cols grid: ARRAYGRID [rows cols dx dy]"),
-    ("DIVIDEEDGE", "1001bit", "Place equal-spaced division guide points along selected building edges: DIVIDEEDGE [segments]"),
-    ("LOUVRES", "1001bit", "Build 3D vertical or horizontal shading louvre fins on a building wall: LOUVRES [wall count depth thick orient]"),
-    ("DROPGC", "1001bit", "Drop selected buildings and 3D models straight down onto terrain/ground elevation"),
-    ("CLEANUP3", "CleanUp³", "Purge unused tags/components, simplify collinear building vertices, and remove tiny degenerate footprints"),
-    ("INVERTSEL", "Selection Toys", "Invert the current building and 3D model selection across all visible scene items"),
+    ("ARRAYGRID", "Building Parts", "Copy selected buildings/models in a rectangular rows × cols grid: ARRAYGRID [rows cols dx dy]"),
+    ("DIVIDEEDGE", "Building Parts", "Place equal-spaced division guide points along selected building edges: DIVIDEEDGE [segments]"),
+    ("LOUVRES", "Building Parts", "Build 3D vertical or horizontal shading louvre fins on a building wall: LOUVRES [wall count depth thick orient]"),
+    ("DROPGC", "Building Parts", "Drop selected buildings and 3D models straight down onto terrain/ground elevation"),
+    ("CLEANUP3", "Tidy the Model", "Purge unused tags/components, simplify collinear building vertices, and remove tiny degenerate footprints"),
+    ("INVERTSEL", "Selection Helpers", "Invert the current building and 3D model selection across all visible scene items"),
     ("TAKEOFF", "Material Takeoff", "Compute Material Area & Volume Calculator (m² walls/roof/floor, m³ volume) with CSV export"),
     ("LOCATE", "Map", "Search and jump to a real-world address or latitude/longitude on the map"),
     ("AROUND", "Modeling", "Draw a level band line around all walls of the selected building for Push/Pull sculpting"),
@@ -791,7 +791,7 @@ _SECTION_ALIASES: dict[str, str] = {
     "plugin": "quickstart",
     "console": "quickstart",
     "python": "quickstart",
-    "1001bit": "quickstart",
+    "building parts": "quickstart",
     "cleanup3": "quickstart",
     "takeoff": "quickstart",
     "modeling": "modeling",

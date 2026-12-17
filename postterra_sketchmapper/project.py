@@ -20,16 +20,26 @@ from shapely import affinity, wkt
 from shapely.geometry.polygon import orient
 
 from . import compact as compacting
+from . import animation as anim_engine
 from . import dimensions as dims
+from . import round_dims  # noqa: F401 - teaches dimensions.py the radius, diameter and angle kinds
 from . import dims_follow
 from . import export as exp
 from . import features
+from . import lighting as scene_lighting
+from . import lines3d
 from . import mapphoto
+from . import pbr_materials as pbr_mat
+from . import scans
+from . import realism as realism_mod
+from . import storeys as st_mod
+from . import units as units_mod
 from .geo import GeoFrame, Location
 from .groups import ComponentDef, Group, GroupOps, content_signature
-from .loaders import MODEL_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
+from .loaders import MODEL_EXTS, OWN_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
 from .modeling import bend_edge, edge_geometry, push_pull_polygon, rotate_xy
 from .solid import ROOF_EDGE_THICKNESS, FaceError, Solid, _polygons
+from .storeys import Storey
 from .outlines import (FLOOR, ROOF, WALL, Building, BuildingMesh, GroundModel, OutlineParams, extrude_buildings,
                        outlines_from_mesh, outlines_from_points)
 from .wrap import wrap_decal
@@ -52,10 +62,14 @@ KNOWN_KEYS = frozenset({
     "version", "source", "title", "description", "up_axis", "bin_layout", "offset", "location", "earth_dz",
     "map_size", "map_terrain", "axes", "outline_params", "buildings", "built_3d", "colors", "textures",
     "building_textures", "building_face_textures", "geotiff_follow_surfaces", "auto_geotiff_follow",
-    "stickers", "layers", "current_layer", "tag_folders", "fog", "annotations", "text_labels", "scenes", "models",
+    "stickers", "layers", "current_layer", "tag_folders", "fog", "annotations", "text_labels", "scenes",
+    "animation_settings", "models",
     "groups", "definitions", "dimensions", "guides", "guide_points", "scan_turn", "attached", "compact", "sheets",
     "survey_points", "contours", "profiles", "rooms",
+    "display_unit", "storeys", "active_storey_id",
+    "pbr_overrides", "scene_lights", "lighting_preset",
     "section_planes", "section_plane", "section_fill_enabled", "section_fill_color",
+    "ifc_types", "ifc_seed", "report_prices", "more_scans", "soft_models", "materials", "realism",
 })
 DEFAULT_SECTION_FILL_COLOR = "#262b33"
 DEFAULT_LAYER = "0"
@@ -241,6 +255,16 @@ def _kinds_of(kind: str) -> list:
     return kinds
 
 
+def _scene_from_doc(s: dict) -> dict:
+    """Normalize a scene entry loaded from project.json (backward-compatible include_in_animation default)."""
+    inc = s.get("include_in_animation", True)
+    return {
+        "name": str(s["name"]),
+        "camera": _plain(s.get("camera", {})),
+        "include_in_animation": True if inc is None else bool(inc),
+    }
+
+
 def _plain(value):
     """Camera settings as plain JSON-friendly values (lists and floats)."""
     if isinstance(value, dict):
@@ -386,6 +410,7 @@ def normalize_scene(raw: dict, default_id: str = "") -> dict:
     scene = {
         "name": str(raw.get("name", "Scene") or "Scene"),
         "camera": _plain(raw.get("camera", {})),
+        "include_in_animation": bool(raw.get("include_in_animation", True)),
     }
     sid = str(raw.get("id") or default_id or "").strip()
     if sid:
@@ -412,16 +437,20 @@ def _building_row(b: Building) -> dict:
            "name": b.name, "layer": b.layer, "solid": None if b.solid is None else b.solid.to_dict()}
     if b.roof is not None:  # only then: files with no roof pieces stay as they were
         row["roof"] = b.roof.to_dict()
+    if getattr(b, "storey_id", None) is not None:
+        row["storey_id"] = int(b.storey_id)
     return row
 
 
 def _building_from_row(b: dict) -> Building:
     from .roofs import RoofPiece
 
+    sid = b.get("storey_id")
     return Building(polygon=wkt.loads(b["wkt"]), base_z=b["base_z"], roof_z=b["roof_z"], id=b["id"],
                     top_z=b.get("top_z"), name=b.get("name", ""), layer=str(b.get("layer", DEFAULT_LAYER)),
                     solid=Solid.from_dict(b["solid"]) if b.get("solid") else None,
-                    roof=RoofPiece.from_dict(b["roof"]) if b.get("roof") else None)  # as saved, never rebuilt
+                    roof=RoofPiece.from_dict(b["roof"]) if b.get("roof") else None,  # as saved, never rebuilt
+                    storey_id=int(sid) if sid is not None else None)
 
 
 def _similarity(m) -> bool:
@@ -934,6 +963,18 @@ class Project(GroupOps):
         self.textures: dict[str, SurfaceTexture] = {}  # surface name -> texture, all buildings
         self.building_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> overrides
         self.building_face_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> {face_key: tex}
+        self.materials: list[SurfaceTexture] = []  # kept in the design, used or not (materials.py)
+        self.ifc_types: dict[tuple, str] = {}  # ("building" | "model", id) -> IFC element type (ifc_export.py)
+        self.soft_models: dict[int, float] = {}  # model id -> folds up to this many degrees look round (smooth_mesh.py)
+        self.report_prices: dict = {}  # prices typed in Generate Report (ui/measure_make_dialogs.py)
+        self.more_scans: list[dict] = []  # scans beside the main one (scans.py); their points are in scan_clouds
+        self.scan_main: dict = dict(scans.MAIN)  # how the main scan shows
+        self.scan_clouds: dict[int, PointCloud] = {}
+        self.ifc_seed = ""  # the design's own number: the same thing keeps its GUID in every IFC file
+        self.realism: dict = {}  # sky picture, edge look, shadows, matched photos (realism.py); never changed in place
+        self.pbr_overrides: dict[str, dict] = {}  # surface/building/face/model key -> PBRProperties dict
+        self.scene_lights: list[scene_lighting.SceneLight] = []  # architectural 3D light fixtures
+        self.lighting_preset: str = scene_lighting.DEFAULT_LIGHTING_PRESET  # Daylight / Golden Hour / Evening Dusk / Night Interior
         self.geotiff_follow_surfaces: dict[int, set[str]] = {}  # building id -> surfaces auto-following GeoTIFF/map
         self.auto_geotiff_follow: bool = True  # live-update tracked roofs when buildings or GeoTIFFs change
         self._geotiff_tex_cache: dict[tuple[int, str], tuple] = {}
@@ -948,12 +989,16 @@ class Project(GroupOps):
         self.guides: list[dict] = []  # Tape Measure guide lines {"p": xy, "u": xy, "z"}: undone, never saved
         self.guide_points: list = []  # ... and guide points (xyz arrays)
         self.attached: dict[int, int] = {}  # model id -> the building it was made on (curtain walls, pipes ...)
-        self.scenes: list[dict] = []  # saved views: {"name", "camera": {position, focal_point, up, ...}}
+        self.scenes: list[dict] = []  # saved views: {"name", "camera": {position, focal_point, up, ...}, "include_in_animation"}
+        self.animation_settings: dict = anim_engine.default_animation_settings()  # walkthrough animation settings
         self.sheets: list[dict] = []  # drawing sheets (plain JSON-ready dicts), saved under "sheets"
         self.survey_points: list[dict] = []  # survey point lists (survey/model.py dicts), saved under "survey_points"
         self.contours: list[dict] = []  # contour items (survey/model.py dicts), saved under "contours"
         self.profiles: list[dict] = []  # long profiles (survey/model.py dicts), saved under "profiles"
         self.rooms: list = []  # rooms.Room (frozen), saved under "rooms" (room_ops.py)
+        self.display_unit: str = units_mod.DEFAULT_UNIT  # display unit mode (units.py): m, cm, mm, ft_in, ft
+        self.storeys: list[Storey] = []  # multi-storey levels (storeys.py), empty by default
+        self.active_storey_id: int | None = None  # active working storey id, or None
         self.extra_doc: dict = {}  # top-level keys of an opened file this copy does not know, written back as they were
         self.colors = dict(DEFAULT_COLORS)
         self.outline_params = OutlineParams()
@@ -972,10 +1017,13 @@ class Project(GroupOps):
 
     # ------------------------------------------------------------------ undo / redo
     def _side_state(self) -> str:
-        """What the file keeps but undo steps don't count as a change: scenes, fog, guides."""
+        """What the file keeps but undo steps don't count as a change: scenes, animation settings, fog, guides, display unit."""
         fog = self.fog if self.fog and self.fog.get("enabled") else {}
-        return json.dumps([self.scenes, fog, [_guide_to_doc(g) for g in self.guides],
-                           [np.asarray(q, float).tolist() for q in self.guide_points]], sort_keys=True, default=str)
+        anim = anim_engine.normalize_animation_settings(getattr(self, "animation_settings", None))
+        return json.dumps([self.scenes, anim, fog, [_guide_to_doc(g) for g in self.guides],
+                           [np.asarray(q, float).tolist() for q in self.guide_points],
+                           self.display_unit, self.active_storey_id, _prices_to_doc(self.report_prices),
+                           scans.to_doc(self)], sort_keys=True, default=str)
 
     def mark_changed(self):
         """Count the project as changed, without an undo step."""
@@ -988,6 +1036,7 @@ class Project(GroupOps):
             if key not in ("rev", "scan_turn"):
                 setattr(out, key, value)
         out.scenes, out._undo, out._redo, out._building_blocks = copy.deepcopy(self.scenes), [], [], {}
+        out.animation_settings = anim_engine.normalize_animation_settings(self.animation_settings)
         out._geotiff_tex_cache, out._geotiff_sample_cache = {}, {}
         return out
 
@@ -1002,10 +1051,17 @@ class Project(GroupOps):
             "textures": dict(self.textures),
             "building_textures": {bid: dict(d) for bid, d in self.building_textures.items()},
             "building_face_textures": {bid: dict(d) for bid, d in self.building_face_textures.items()},
+            "pbr_overrides": copy.deepcopy(self.pbr_overrides) if self.pbr_overrides else {},
+            "scene_lights": [lt.copy() for lt in self.scene_lights],
+            "lighting_preset": self.lighting_preset,
             "geotiff_follow_surfaces": {bid: set(s) for bid, s in self.geotiff_follow_surfaces.items()},
             "auto_geotiff_follow": bool(self.auto_geotiff_follow),
             "stickers": [_copy_sticker(st) for st in self.stickers],
             "colors": dict(self.colors),
+            "ifc_types": dict(self.ifc_types),
+            "soft_models": dict(self.soft_models),
+            "materials": list(self.materials),
+            "realism": self.realism,
             "models": [_copy_model(m) for m in self.models],
             "layers": [replace(lay) for lay in self.layers],
             "current_layer": self.current_layer,
@@ -1028,16 +1084,28 @@ class Project(GroupOps):
             "contours": copy.deepcopy(self.contours) if self.contours else [],
             "profiles": copy.deepcopy(self.profiles) if self.profiles else [],
             "rooms": list(self.rooms),
+            "display_unit": self.display_unit,
+            "storeys": [replace(st) for st in self.storeys],
+            "active_storey_id": self.active_storey_id,
             "scan_turn": getattr(self.data, "turned", None),  # Turn the scan (turning.py): the matrix, not the points
             "rev": self._rev,
         }
 
     def _restore(self, s: dict):
+        self.ifc_types = dict(s.get("ifc_types", {}))
+        self.soft_models = dict(s.get("soft_models", {}))
+        self.materials = list(s.get("materials", []))
+        self.realism = s.get("realism") or {}
         self.buildings = [replace(b) for b in s["buildings"]]
         self.building_mesh = s["building_mesh"]
         self.textures = dict(s["textures"])
         self.building_textures = {bid: dict(d) for bid, d in s["building_textures"].items()}
         self.building_face_textures = {bid: dict(d) for bid, d in s.get("building_face_textures", {}).items()}
+        self.pbr_overrides = copy.deepcopy(s["pbr_overrides"]) if s.get("pbr_overrides") else {}
+        self.scene_lights = [lt.copy() for lt in s.get("scene_lights", [])]
+        self.lighting_preset = scene_lighting.normalize_lighting_preset(
+            s.get("lighting_preset", scene_lighting.DEFAULT_LIGHTING_PRESET)
+        )
         self.geotiff_follow_surfaces = {int(bid): set(v) for bid, v in s.get("geotiff_follow_surfaces", {}).items() if v}
         self.auto_geotiff_follow = bool(s.get("auto_geotiff_follow", True))
         self._geotiff_tex_cache = {}
@@ -1068,6 +1136,9 @@ class Project(GroupOps):
         self.contours = copy.deepcopy(s["contours"]) if s.get("contours") else []
         self.profiles = copy.deepcopy(s["profiles"]) if s.get("profiles") else []
         self.rooms = list(s.get("rooms", []))
+        self.display_unit = units_mod.normalize_unit(s.get("display_unit", self.display_unit))
+        self.storeys = [replace(st) for st in s.get("storeys", [])]
+        self.active_storey_id = s.get("active_storey_id")
         self._put_scan_turn(s.get("scan_turn"))
         self._rev = s.get("rev", self._rev)
         self._dims_seen = None  # these dimensions fit these buildings
@@ -1173,6 +1244,9 @@ class Project(GroupOps):
         self.textures = {}
         self.building_textures = {}
         self.building_face_textures = {}
+        self.pbr_overrides = {}
+        self.scene_lights = []
+        self.lighting_preset = scene_lighting.DEFAULT_LIGHTING_PRESET
         self.geotiff_follow_surfaces = {}
         self._geotiff_tex_cache = {}
         self._geotiff_sample_cache = {}
@@ -1209,6 +1283,9 @@ class Project(GroupOps):
         self.textures = {}
         self.building_textures = {}
         self.building_face_textures = {}
+        self.pbr_overrides = {}
+        self.scene_lights = []
+        self.lighting_preset = scene_lighting.DEFAULT_LIGHTING_PRESET
         self.geotiff_follow_surfaces = {}
         self._geotiff_tex_cache = {}
         self._geotiff_sample_cache = {}
@@ -1217,6 +1294,11 @@ class Project(GroupOps):
         self._redo.clear()
 
     def _reset_models_and_layers(self):
+        self.ifc_types, self.ifc_seed, self.report_prices = {}, "", {}
+        self.more_scans, self.scan_main, self.scan_clouds = [], dict(scans.MAIN), {}
+        self.soft_models = {}
+        self.materials = []
+        self.realism = {}
         self.compact = None
         self.models = []
         self.groups = []
@@ -1234,11 +1316,18 @@ class Project(GroupOps):
         self.guides, self.guide_points = [], []  # and its guides (a new or opened design has none)
         self.attached = {}
         self.scenes = []
+        self.animation_settings = anim_engine.default_animation_settings()
         self.sheets = []
         self.survey_points = []
         self.contours = []
         self.profiles = []
         self.rooms = []
+        self.display_unit = units_mod.DEFAULT_UNIT
+        self.storeys = []
+        self.active_storey_id = None
+        self.pbr_overrides = {}
+        self.scene_lights = []
+        self.lighting_preset = scene_lighting.DEFAULT_LIGHTING_PRESET
         self.extra_doc = {}
         self._dims_seen = None
         self.file_path = None  # a new design: Save asks for its name
@@ -1724,6 +1813,7 @@ class Project(GroupOps):
         self,
         camera: dict,
         name: str = "",
+        include_in_animation: bool = True,
         *,
         hidden: dict | None = _SCENE_UNSET,
         tags: dict | None = _SCENE_UNSET,
@@ -1751,6 +1841,7 @@ class Project(GroupOps):
             "id": self._next_scene_id(),
             "name": str(name).strip() or f"Scene {n}",
             "camera": _plain(camera),
+            "include_in_animation": bool(include_in_animation),
             "include_camera": bool(include_camera),
             "include_hidden": bool(include_hidden),
             "include_tags": bool(include_tags),
@@ -1837,8 +1928,8 @@ class Project(GroupOps):
             scene["axes"] = _normalize_scene_axes(axes)
         return scene
 
-    def ground_z(self, xy=None) -> float:
-        """Ground height for new buildings: the scanned terrain if there is a point cloud."""
+    def base_ground_z(self, xy=None) -> float:
+        """True base ground height (terrain / lowest building / mesh), ignoring any active working storey."""
         if self.is_point_cloud:
             if self._ground is None:
                 p, pts, cls = self.outline_params, self.data.points, self.data.classification
@@ -1851,6 +1942,255 @@ class Project(GroupOps):
         if self.is_mesh:
             return float(self.data.combined()[0][:, 2].min())
         return 0.0
+
+    def ground_z(self, xy=None) -> float:
+        """Working drawing height for new buildings: active storey elevation when set, else base ground."""
+        active = self.active_storey()
+        if active is not None:
+            return float(active.elevation)
+        return self.base_ground_z(xy)
+
+    # ------------------------------------------------------------------ display units & multi-storey levels
+    def set_display_unit(self, unit: str) -> str:
+        """Set the model display unit mode ('m', 'cm', 'mm', 'ft_in', 'ft')."""
+        norm = units_mod.normalize_unit(unit)
+        self.display_unit = norm
+        self.mark_changed()
+        return norm
+
+    def storey(self, sid: int | None) -> Storey | None:
+        if sid is None:
+            return None
+        target = int(sid)
+        return next((st for st in self.storeys if st.id == target), None)
+
+    def _need_storey(self, sid: int) -> Storey:
+        st = self.storey(sid)
+        if st is None:
+            raise ValueError(f"Unknown storey id {sid!r}")
+        return st
+
+    def active_storey(self) -> Storey | None:
+        return self.storey(self.active_storey_id)
+
+    def init_default_storeys(self, height: float = st_mod.DEFAULT_STOREY_HEIGHT, *,
+                             checkpoint: bool = True) -> list[Storey]:
+        """Ensure at least Ground Floor (0.0 m, h=3.0 m) exists and is active."""
+        if self.storeys:
+            if self.active_storey() is None:
+                self.active_storey_id = self.storeys[0].id
+            return list(self.storeys)
+        h = float(height)
+        if not math.isfinite(h) or h <= 0:
+            raise ValueError("Storey height must be greater than 0.")
+        if checkpoint:
+            self.checkpoint()
+        gf = Storey(id=1, name="Ground Floor", elevation=0.0, height=h, visible=True, locked=False)
+        self.storeys = [gf]
+        self.active_storey_id = gf.id
+        return list(self.storeys)
+
+    def add_storey(self, name: str | None = None, height: float = st_mod.DEFAULT_STOREY_HEIGHT,
+                   elevation: float | None = None, *, checkpoint: bool = True) -> Storey:
+        """Add a storey level (elevation defaults to top of highest existing storey, or 0.0 m)."""
+        h = float(height)
+        if not math.isfinite(h) or h <= 0:
+            raise ValueError("Storey height must be greater than 0.")
+        elev = st_mod.next_storey_elevation(self.storeys) if elevation is None else float(elevation)
+        if not math.isfinite(elev):
+            raise ValueError("Storey elevation must be a finite number.")
+        label = str(name or "").strip() or st_mod.next_storey_name(self.storeys)
+        if checkpoint:
+            self.checkpoint()
+        st = Storey(id=st_mod.next_storey_id(self.storeys), name=label, elevation=elev, height=h,
+                    visible=True, locked=False)
+        self.storeys = st_mod.sorted_storeys([*self.storeys, st])
+        if self.active_storey_id is None:
+            self.active_storey_id = st.id
+        return st
+
+    def remove_storey(self, sid: int, *, checkpoint: bool = True) -> Storey:
+        """Remove a storey level (buildings stay, detached from the removed storey_id)."""
+        target = self._need_storey(sid)
+        if checkpoint:
+            self.checkpoint()
+        self.storeys = [st for st in self.storeys if st.id != target.id]
+        self.buildings = [replace(b, storey_id=None) if getattr(b, "storey_id", None) == target.id else b
+                          for b in self.buildings]
+        if self.active_storey_id == target.id:
+            self.active_storey_id = self.storeys[0].id if self.storeys else None
+        return target
+
+    def set_active_storey(self, sid: int | None) -> Storey | None:
+        """Set the active working storey (or None to return to base ground elevation)."""
+        if sid is None:
+            self.active_storey_id = None
+            self.mark_changed()
+            return None
+        st = self._need_storey(sid)
+        self.active_storey_id = st.id
+        self.mark_changed()
+        return st
+
+    def set_storey_visible(self, sid: int, visible: bool, *, checkpoint: bool = True) -> Storey:
+        """Show or hide a storey level."""
+        st = self._need_storey(sid)
+        want = bool(visible)
+        if st.visible != want:
+            if checkpoint:
+                self.checkpoint()
+            updated = replace(st, visible=want)
+            self.storeys = [updated if s.id == st.id else s for s in self.storeys]
+            return updated
+        return st
+
+    def set_storey_locked(self, sid: int, locked: bool, *, checkpoint: bool = True) -> Storey:
+        """Lock or unlock a storey level."""
+        st = self._need_storey(sid)
+        want = bool(locked)
+        if st.locked != want:
+            if checkpoint:
+                self.checkpoint()
+            updated = replace(st, locked=want)
+            self.storeys = [updated if s.id == st.id else s for s in self.storeys]
+            return updated
+        return st
+
+    def solo_storey(self, sid: int, *, checkpoint: bool = True) -> Storey:
+        """Show only storey *sid* and hide all other storeys (one undo step)."""
+        target = self._need_storey(sid)
+        if checkpoint:
+            self.checkpoint()
+        self.storeys = [replace(s, visible=(s.id == target.id)) for s in self.storeys]
+        return self._need_storey(target.id)
+
+    def show_all_storeys(self, *, checkpoint: bool = True) -> None:
+        """Make every storey visible (one undo step)."""
+        if any(not s.visible for s in self.storeys):
+            if checkpoint:
+                self.checkpoint()
+            self.storeys = [replace(s, visible=True) for s in self.storeys]
+
+    def storey_buildings(self, sid: int) -> list[Building]:
+        """Buildings assigned to storey *sid* or whose base_z sits on that level."""
+        st = self._need_storey(sid)
+        return [b for b in self.buildings if st_mod.building_on_storey(b, st)]
+
+    def storey_rooms(self, sid: int) -> list:
+        """Rooms whose base_z sits on storey *sid*."""
+        st = self._need_storey(sid)
+        return [r for r in self.rooms if st_mod.room_on_storey(r, st)]
+
+    def _level_footprint(self, sid: int):
+        """Union of building and room outer footprints on storey *sid*."""
+        from . import rectpoly as rp
+
+        polys = [b.polygon for b in self.storey_buildings(sid)]
+        for r in self.storey_rooms(sid):
+            try:
+                pts = r.to_world(rp.offset(list(r.outline), r.thickness / 2.0))
+                polys.append(shapely.Polygon(pts))
+            except Exception:
+                continue
+        return st_mod.footprint_polygon(polys) if polys else None
+
+    def add_floor_slab(self, sid: int, footprint_or_from_level=None,
+                       thickness: float = st_mod.DEFAULT_SLAB_THICKNESS, *,
+                       name: str | None = None, top_at_elevation: bool = True,
+                       checkpoint: bool = True) -> Building:
+        """Create a structural floor/roof slab at storey *sid*'s Z elevation.
+
+        *footprint_or_from_level* may be a Shapely Polygon/MultiPolygon, a sequence of (x, y) points,
+        another storey id (int) to derive the slab footprint from, or None to derive from *sid*
+        (falling back to the storey immediately below *sid*).
+        """
+        st = self._need_storey(sid)
+        t = float(thickness)
+        if not math.isfinite(t) or t <= 0:
+            raise ValueError("Slab thickness must be greater than 0.")
+        poly = None
+        if footprint_or_from_level is None:
+            poly = self._level_footprint(st.id)
+            if poly is None:
+                below = [s for s in st_mod.sorted_storeys(self.storeys)
+                         if s.id != st.id and s.elevation < st.elevation + 1e-6]
+                for prev in reversed(below):
+                    poly = self._level_footprint(prev.id)
+                    if poly is not None:
+                        break
+        elif isinstance(footprint_or_from_level, (int, np.integer)) and not isinstance(footprint_or_from_level, bool):
+            poly = self._level_footprint(int(footprint_or_from_level))
+        else:
+            poly = st_mod.footprint_polygon(footprint_or_from_level)
+        if poly is None or poly.is_empty or poly.area <= 0:
+            raise ValueError("No valid footprint available for this level's floor slab.")
+        base_z = float(st.elevation - t) if top_at_elevation else float(st.elevation)
+        roof_z = base_z + t
+        if checkpoint:
+            self.checkpoint()
+        slab = Building(
+            polygon=orient(poly, 1.0),
+            base_z=base_z,
+            roof_z=roof_z,
+            id=max((x.id for x in self.buildings), default=0) + 1,
+            name=str(name or "").strip() or f"{st.name} Slab",
+            layer=self.current_layer,
+            storey_id=st.id,
+        )
+        self.buildings.append(slab)
+        self._rebuild()
+        return slab
+
+    def duplicate_storey_up(self, sid: int, name: str | None = None, *,
+                            checkpoint: bool = True) -> Storey:
+        """Copy all buildings and rooms on storey *sid* up by storey.height onto a new upper storey
+        in one undo step. Returns the newly created upper Storey."""
+        from . import rooms as rm
+
+        src = self._need_storey(sid)
+        dz = float(src.height)
+        new_elev = float(src.elevation + dz)
+        src_b = self.storey_buildings(src.id)
+        src_r = self.storey_rooms(src.id)
+        src_bids = {b.id for b in src_b}
+        src_st = [s for s in self.stickers if s.building_id is not None and s.building_id in src_bids]
+        if checkpoint:
+            self.checkpoint()
+        label = str(name or "").strip() or st_mod.next_storey_name(self.storeys)
+        dst = Storey(
+            id=st_mod.next_storey_id(self.storeys),
+            name=label,
+            elevation=new_elev,
+            height=src.height,
+            visible=True,
+            locked=False,
+        )
+        self.storeys = st_mod.sorted_storeys([*self.storeys, dst])
+        self.active_storey_id = dst.id
+        a = _translation(0.0, 0.0, dz)
+        next_b = max((b.id for b in self.buildings), default=0) + 1
+        bmap: dict[int, int] = {}
+        for b in src_b:
+            nb = replace(_transform_building(b, a), id=next_b, storey_id=dst.id)
+            next_b += 1
+            self.buildings.append(nb)
+            bmap[b.id] = nb.id
+            if b.id in self.building_textures:
+                self.building_textures[nb.id] = dict(self.building_textures[b.id])
+            if b.id in self.building_face_textures:
+                self.building_face_textures[nb.id] = dict(self.building_face_textures[b.id])
+        for st_item in src_st:
+            c, n = _transform_sticker_frame(a, st_item.center, st_item.normal)
+            self.stickers.append(replace(st_item, center=c, normal=n,
+                                         building_id=bmap.get(st_item.building_id), decal=None))
+        if src_r:
+            next_r = rm.next_id(self.rooms)
+            for r in src_r:
+                self.rooms.append(replace(r, id=next_r, base_z=float(r.base_z) + dz))
+                next_r += 1
+        if src_b:
+            self._rebuild()
+        return dst
 
     # ------------------------------------------------------------------ outlines
     def extract_outlines(self, params: OutlineParams | None = None, mesh_method: str = "footprint",
@@ -1975,16 +2315,20 @@ class Project(GroupOps):
         st.building_id, st.model_id = self._owner_at(st.center)
 
     # ------------------------------------------------------------------ modelling tools
-    def add_building(self, polygon, height: float, base_z: float | None = None, checkpoint: bool = True):
-        """Draw a new building (footprint + height); it stands on the ground unless *base_z* is given."""
+    def add_building(self, polygon, height: float, base_z: float | None = None, checkpoint: bool = True,
+                     storey_id: int | None = None):
+        """Draw a new building (footprint + height); it stands on the active storey or ground unless *base_z* is given."""
         if polygon.is_empty or polygon.area <= 0:
             raise ValueError("A building needs a footprint with some area.")
         if checkpoint:
             self.checkpoint()
         c = polygon.representative_point()
+        active = self.active_storey()
         base = self.ground_z((c.x, c.y)) if base_z is None else float(base_z)
+        sid = storey_id if storey_id is not None else (active.id if base_z is None and active is not None else None)
         b = Building(polygon=shapely.geometry.polygon.orient(polygon, 1.0), base_z=base, roof_z=base + float(height),
-                     id=max((x.id for x in self.buildings), default=0) + 1, layer=self.current_layer)
+                     id=max((x.id for x in self.buildings), default=0) + 1, layer=self.current_layer,
+                     storey_id=sid)
         self.buildings.append(b)
         self._rebuild()
         return b
@@ -3231,8 +3575,8 @@ class Project(GroupOps):
         if is_gdb_path(path):
             raise ValueError(f"{path.name} is an Esri File Geodatabase: bring it in with ☰ File → Import File "
                              "Geodatabase (GDB)…, or open it, so its buildings go to their place on the map.")
-        if ext not in MODEL_EXTS:
-            kinds = ", ".join(sorted(MODEL_EXTS))
+        if ext not in MODEL_EXTS and ext not in OWN_EXTS:
+            kinds = ", ".join(sorted(MODEL_EXTS | OWN_EXTS))
             raise ValueError(f"{path.name}: {ext or 'this'} files can't be imported. Use one of {kinds}.")
         scale = _num(unit_scale, "unit scale")
         if scale <= 0:
@@ -3674,6 +4018,12 @@ class Project(GroupOps):
         self.attached = {m: b for m, b in self.attached.items() if m not in mids and b not in bids}
         self.buildings = [b for b in self.buildings if b.id not in bids]
         self.models = [m for m in self.models if m.id not in mids]
+        gone = {"building": bids, "model": mids}  # a new thing can get the number of a deleted one
+        self.ifc_types = {k: v for k, v in self.ifc_types.items() if k[1] not in gone.get(k[0], ())}
+        self.soft_models = {k: v for k, v in self.soft_models.items() if k not in mids}
+        if self.pbr_overrides:
+            dead = {f"building:{i}" for i in bids} | {f"model:{i}" for i in mids}
+            self.pbr_overrides = {k: v for k, v in self.pbr_overrides.items() if ":".join(k.split(":")[:2]) not in dead}
         self.stickers = [st for st in self.stickers if st.building_id not in bids and st.model_id not in mids]
         for bid in bids:
             self.building_textures.pop(bid, None)
@@ -3931,12 +4281,21 @@ class Project(GroupOps):
         return ({b.id for b in self.buildings if b.layer in names}, {m.id for m in self.models if m.layer in names})
 
     def hidden_items(self) -> tuple:
-        """(building ids, model ids) on hidden layers."""
-        return self._layer_flag_items(lambda lay: not lay.visible)
+        """(building ids, model ids) on hidden layers or hidden storeys."""
+        hb, hm = self._layer_flag_items(lambda lay: not lay.visible)
+        if self.storeys:
+            for st in self.storeys:
+                if not st.visible:
+                    hb = hb | {b.id for b in self.storey_buildings(st.id)}
+        return hb, hm
 
     def locked_items(self) -> tuple:
-        """(building ids, model ids) on locked layers or inside locked groups."""
+        """(building ids, model ids) on locked layers, locked storeys, or inside locked groups."""
         lb, lm = self._layer_flag_items(lambda lay: lay.locked)
+        if self.storeys:
+            for st in self.storeys:
+                if st.locked:
+                    lb = lb | {b.id for b in self.storey_buildings(st.id)}
         if any(g.locked for g in self.groups):
             gb, gm = self.locked_group_items()
             lb, lm = lb | gb, lm | gm
@@ -4080,7 +4439,14 @@ class Project(GroupOps):
     def move_items(self, bids, mids, dx: float, dy: float, dz: float = 0.0, checkpoint: bool = True, base=None):
         """Move buildings and models (with their stickers); dz lifts buildings' base and roof too."""
         d = (_num(dx, "distance"), _num(dy, "distance"), _num(dz, "distance"))
-        self._transform_items(bids, mids, lambda _b: _translation(*d), checkpoint, base)
+        self._transform_items(bids, mids, lambda b: _translation(*self._on_glue(b, d)), checkpoint, base)
+
+    @staticmethod
+    def _on_glue(base, d) -> tuple:
+        """The window drags what is glued to a wall along that wall only (ui/shape_tools.py puts "glue", the wall's
+        normal, in the pose)."""
+        n = base.get("glue")
+        return d if n is None else tuple(float(c) for c in np.asarray(d, float) - n * float(np.dot(d, n)))
 
     def rotate_items(self, bids, mids, angle_deg: float, origin=None, checkpoint: bool = True, base=None):
         """Turn about the vertical axis through *origin* (x, y); default: the middle of the items' box."""
@@ -4146,6 +4512,8 @@ class Project(GroupOps):
                 self.buildings.append(nb)
                 bmap[b.id] = nb.id
                 new_b.append(nb.id)
+                if ("building", b.id) in self.ifc_types:
+                    self.ifc_types["building", nb.id] = self.ifc_types["building", b.id]
                 if b.id in self.building_textures:
                     self.building_textures[nb.id] = dict(self.building_textures[b.id])
                 if b.id in self.building_face_textures:
@@ -4159,6 +4527,15 @@ class Project(GroupOps):
                 self.models.append(nm)
                 mmap[m.id] = nm.id
                 new_m.append(nm.id)
+                if ("model", m.id) in self.ifc_types:
+                    self.ifc_types["model", nm.id] = self.ifc_types["model", m.id]
+                if m.id in self.soft_models:
+                    self.soft_models[nm.id] = self.soft_models[m.id]
+            for k, v in list(self.pbr_overrides.items()) if self.pbr_overrides else ():  # glass stays glass
+                kind, num, *rest = k.split(":", 2)
+                new = {"building": bmap, "model": mmap}.get(kind, {}).get(int(num)) if num.isdigit() else None
+                if new is not None:
+                    self.pbr_overrides[":".join([kind, str(new), *rest])] = dict(v)
             for st in src_st:
                 c, n = _transform_sticker_frame(a, st.center, st.normal)
                 self.stickers.append(replace(st, center=c, normal=n, width=st.width * scale,
@@ -5228,18 +5605,237 @@ class Project(GroupOps):
             for key, (tex, mask) in groups.items():
                 if not mask.any():
                     continue
-                v, f, _ = _subset(bm.vertices, bm.faces, mask)
-                name = kname if key is None else f"{kname}_{tex.name or 'custom'}"
-                from_above = kname == "roof" and tex is not None and mapphoto.material_source(tex.name) is not None
-                obj = self._surface_object(name, v, f, tex, self.colors[kind], z_ref=face_base[mask],
-                                           wall_limit=0.0 if from_above else 0.5)  # a map photo: seen from above
-                obj.building_ids = bm.building_ids[mask].copy()
-                parts = getattr(bm, "parts", None)  # which triangles are a roof piece's (picking a roof)
-                obj.roof_part = (parts[mask] == 1) if parts is not None else np.zeros(int(mask.sum()), bool)
-                if fks is not None:
-                    obj.face_keys = fks[mask].copy()
-                out.append(obj)
+                sub_groups = self._split_mask_by_pbr(bm, kname, mask, fks, plain)
+                for pbr_props, sub_mask in sub_groups:
+                    if not sub_mask.any():
+                        continue
+                    v, f, _ = _subset(bm.vertices, bm.faces, sub_mask)
+                    name = kname if key is None else f"{kname}_{tex.name or 'custom'}"
+                    from_above = kname == "roof" and tex is not None and mapphoto.material_source(tex.name) is not None
+                    obj = self._surface_object(name, v, f, tex, self.colors[kind], z_ref=face_base[sub_mask],
+                                               wall_limit=0.0 if from_above else 0.5)  # a map photo: seen from above
+                    obj.building_ids = bm.building_ids[sub_mask].copy()
+                    parts = getattr(bm, "parts", None)  # which triangles are a roof piece's (picking a roof)
+                    obj.roof_part = (parts[sub_mask] == 1) if parts is not None else np.zeros(int(sub_mask.sum()), bool)
+                    if fks is not None:
+                        obj.face_keys = fks[sub_mask].copy()
+                    obj.pbr = pbr_props
+                    out.append(obj)
         return out
+
+    def _split_mask_by_pbr(self, bm, kname: str, mask, fks, plain: bool) -> list:
+        """Partition *mask* by effective PBR override so per-building/per-face PBR renders independently."""
+        if plain or not self.pbr_overrides:
+            return [(None, mask)]
+        surf_raw = self.pbr_overrides.get(pbr_mat.pbr_key_surface(kname))
+        surf_pbr = pbr_mat.PBRProperties.from_dict(surf_raw) if surf_raw is not None else None
+        # Fast path: only surface-level overrides exist (no building: overrides)
+        bld_keys = [k for k in self.pbr_overrides if k.startswith("building:")]
+        if not bld_keys:
+            return [(surf_pbr, mask)]
+        # Build ordered buckets keyed by PBRProperties.key_tuple() (or None)
+        buckets: dict[object, list] = {}
+        remaining = mask.copy()
+        # Apply in order of decreasing specificity: face -> building:kind -> building
+        face_entries: list[tuple[int, str, pbr_mat.PBRProperties]] = []
+        kind_entries: list[tuple[int, pbr_mat.PBRProperties]] = []
+        whole_entries: list[tuple[int, pbr_mat.PBRProperties]] = []
+        for k in bld_keys:
+            parts = k.split(":", 3)
+            if len(parts) < 2:
+                continue
+            try:
+                bid = int(parts[1])
+            except ValueError:
+                continue
+            props = pbr_mat.PBRProperties.from_dict(self.pbr_overrides[k])
+            if len(parts) == 4 and parts[2] == "face":
+                face_entries.append((bid, parts[3], props))
+            elif len(parts) == 3 and parts[2] == kname:
+                kind_entries.append((bid, props))
+            elif len(parts) == 2:
+                whole_entries.append((bid, props))
+
+        def _claim(sub, props):
+            nonlocal remaining
+            hit = remaining & sub
+            if not hit.any():
+                return
+            remaining &= ~hit
+            pkey = props.key_tuple()
+            if pkey not in buckets:
+                buckets[pkey] = [props, np.zeros_like(mask)]
+            buckets[pkey][1] |= hit
+
+        if fks is not None:
+            for bid, fk, props in face_entries:
+                _claim((bm.building_ids == bid) & (fks == fk), props)
+        for bid, props in kind_entries:
+            _claim(bm.building_ids == bid, props)
+        for bid, props in whole_entries:
+            _claim(bm.building_ids == bid, props)
+        out = []
+        if remaining.any():
+            out.append((surf_pbr, remaining))
+        for props, sub in buckets.values():
+            if sub.any():
+                out.append((props, sub))
+        return out
+
+    # ------------------------------------------------------------------ PBR materials & architectural 3D lights
+    def get_pbr(self, key: str) -> pbr_mat.PBRProperties:
+        """Return the stored PBRProperties for *key*, or Default Matte if unset."""
+        raw = self.pbr_overrides.get(str(key))
+        return pbr_mat.PBRProperties.from_dict(raw) if raw is not None else pbr_mat.PBRProperties()
+
+    def set_pbr_override(self, key: str, pbr: pbr_mat.PBRProperties | dict) -> pbr_mat.PBRProperties:
+        """Store a PBR material override for *key* (surface, building, face, or model) with undo support."""
+        clean_key = str(key).strip()
+        if not clean_key:
+            raise ValueError("PBR override key must be non-empty.")
+        props = pbr_mat.PBRProperties.from_dict(pbr)
+        self.checkpoint()
+        self.pbr_overrides[clean_key] = props.to_dict()
+        return props
+
+    def clear_pbr_override(self, key: str) -> bool:
+        """Remove a PBR override for *key* (undoable). Returns True if an override was removed."""
+        clean_key = str(key).strip()
+        if clean_key not in self.pbr_overrides:
+            return False
+        self.checkpoint()
+        self.pbr_overrides.pop(clean_key, None)
+        return True
+
+    def resolve_pbr(
+        self,
+        *,
+        building_id: int | None = None,
+        kind: str | None = None,
+        face_key: str | None = None,
+        model_id: int | None = None,
+    ) -> pbr_mat.PBRProperties | None:
+        """Resolve the most specific PBR override for a model or building surface, or None if default."""
+        if not self.pbr_overrides:
+            return None
+        if model_id is not None:
+            raw = self.pbr_overrides.get(pbr_mat.pbr_key_model(model_id))
+            return pbr_mat.PBRProperties.from_dict(raw) if raw is not None else None
+        candidates: list[str] = []
+        if building_id is not None:
+            if face_key:
+                candidates.append(pbr_mat.pbr_key_building(building_id, face_key=face_key))
+            if kind:
+                candidates.append(pbr_mat.pbr_key_building(building_id, kind=kind))
+            candidates.append(pbr_mat.pbr_key_building(building_id))
+        if kind:
+            candidates.append(pbr_mat.pbr_key_surface(kind))
+        for k in candidates:
+            raw = self.pbr_overrides.get(k)
+            if raw is not None:
+                return pbr_mat.PBRProperties.from_dict(raw)
+        return None
+
+    def _next_scene_light_id(self) -> str:
+        used = {lt.id for lt in self.scene_lights}
+        n = 1
+        while f"light_{n}" in used:
+            n += 1
+        return f"light_{n}"
+
+    def scene_light(self, light_id: str) -> scene_lighting.SceneLight | None:
+        for lt in self.scene_lights:
+            if lt.id == light_id:
+                return lt
+        return None
+
+    def add_scene_light(
+        self,
+        kind: str = "point",
+        position=None,
+        target=None,
+        *,
+        name: str | None = None,
+        kelvin: float = 3000.0,
+        intensity: float = 1.5,
+        cone_angle: float = 45.0,
+        range_m: float = 15.0,
+        enabled: bool = True,
+        light_id: str | None = None,
+    ) -> scene_lighting.SceneLight:
+        """Add an architectural 3D light fixture to the project (undoable)."""
+        raw_kind = str(kind or "point").strip().lower()
+        clean_kind = raw_kind if raw_kind in scene_lighting.LIGHT_KINDS else "point"
+        lid = str(light_id).strip() if light_id else self._next_scene_light_id()
+        if any(lt.id == lid for lt in self.scene_lights):
+            lid = self._next_scene_light_id()
+        count_kind = sum(1 for lt in self.scene_lights if lt.kind == clean_kind) + 1
+        label = str(name).strip() if name else f"{scene_lighting.LIGHT_KIND_LABELS[clean_kind]} {count_kind}"
+        pos = [0.0, 0.0, 3.0] if position is None else [float(c) for c in position[:3]]
+        if target is None:
+            if clean_kind == "strip":
+                tgt = [pos[0] + 3.0, pos[1], pos[2]]
+            else:
+                tgt = [pos[0], pos[1], max(0.0, pos[2] - 3.0)]
+        else:
+            tgt = [float(c) for c in target[:3]]
+        light = scene_lighting.SceneLight(
+            id=lid,
+            name=label,
+            kind=clean_kind,
+            position=pos,
+            target=tgt,
+            kelvin=kelvin,
+            intensity=intensity,
+            cone_angle=cone_angle,
+            range_m=range_m,
+            enabled=enabled,
+        )
+        self.checkpoint()
+        self.scene_lights.append(light)
+        return light
+
+    def update_scene_light(self, light_id: str, **kwargs) -> scene_lighting.SceneLight:
+        """Update properties of an existing SceneLight by *light_id* (undoable)."""
+        idx = next((i for i, lt in enumerate(self.scene_lights) if lt.id == light_id), None)
+        if idx is None:
+            raise KeyError(f"Unknown scene light {light_id!r}")
+        cur = self.scene_lights[idx]
+        data = cur.to_dict()
+        for field_name in ("name", "kind", "position", "target", "kelvin", "intensity", "cone_angle", "range_m", "enabled"):
+            if field_name in kwargs and kwargs[field_name] is not None:
+                data[field_name] = kwargs[field_name]
+        updated = scene_lighting.SceneLight.from_dict(data)
+        assert updated is not None
+        self.checkpoint()
+        self.scene_lights[idx] = updated
+        return updated
+
+    def toggle_scene_light(self, light_id: str, enabled: bool | None = None) -> scene_lighting.SceneLight:
+        """Enable or disable a placed SceneLight (toggles when *enabled* is None)."""
+        cur = self.scene_light(light_id)
+        if cur is None:
+            raise KeyError(f"Unknown scene light {light_id!r}")
+        new_state = (not cur.enabled) if enabled is None else bool(enabled)
+        return self.update_scene_light(light_id, enabled=new_state)
+
+    def remove_scene_light(self, light_id: str) -> bool:
+        """Delete a placed SceneLight by *light_id* (undoable). Returns True if removed."""
+        idx = next((i for i, lt in enumerate(self.scene_lights) if lt.id == light_id), None)
+        if idx is None:
+            return False
+        self.checkpoint()
+        self.scene_lights.pop(idx)
+        return True
+
+    def set_lighting_preset(self, preset: str) -> str:
+        """Switch the project's active lighting atmosphere preset (undoable)."""
+        canonical = scene_lighting.normalize_lighting_preset(preset)
+        if canonical == self.lighting_preset:
+            return canonical
+        self.checkpoint()
+        self.lighting_preset = canonical
+        return canonical
 
     def _hidden_sets(self, hidden, hidden_models) -> tuple:
         hb, hm = self.hidden_items()
@@ -5261,16 +5857,17 @@ class Project(GroupOps):
         share = features.enabled("speed")
         uses, marked = {}, []  # key -> models drawing it; the surfaces that may share
         for m in self.models:
-            if m.id in hidden_models:
+            if m.id in hidden_models or lines3d.is_lines(m):  # free lines have no surface: the window draws them
                 continue
             painted = m.color is not None and not plain
-            placed = share and _similarity(m.matrix)  # mirrored or stretched: a mapper of its own
+            placed = share and m.id not in self.soft_models and _similarity(m.matrix)  # mirrored or stretched: a mapper of its own
+            m_pbr = None if plain else self.resolve_pbr(model_id=m.id)
             for p, (name, v, f, uv, image, color) in zip(m.parts, m.world_parts()):
                 if painted:
-                    out.append(exp.SceneObject(f"{m.name}_{name}", v, f, color=tuple(m.color), model_id=m.id))
+                    out.append(exp.SceneObject(f"{m.name}_{name}", v, f, color=tuple(m.color), model_id=m.id, pbr=m_pbr))
                 else:
                     out.append(exp.SceneObject(f"{m.name}_{name}", v, f, uv=uv, image=image,
-                                               color=color or self.colors[WALL], model_id=m.id))
+                                               color=color or self.colors[WALL], model_id=m.id, pbr=m_pbr))
                 if placed and len(f):
                     o = out[-1]
                     key = (id(p.vertices), id(p.faces), id(o.uv), o.image is not None)
@@ -5374,7 +5971,9 @@ class Project(GroupOps):
         return {"buildings": rows, "models": models, "other_stickers": others}
 
     def scene_objects(self) -> list:
-        return self.model_objects() + self.sticker_objects()
+        from . import see_through
+
+        return see_through.with_opacity(self.model_objects() + self.sticker_objects())
 
     # ------------------------------------------------------------------ export
     def export_3d(self, path, georeferenced: bool = False):
@@ -5386,11 +5985,13 @@ class Project(GroupOps):
     def export_outlines(self, path, three_d: bool = False):
         """The buildings' outlines as DXF or GeoJSON, in real-world coordinates: flat footprints, or with *three_d*
         the roof and base rings and the corner edges from roof to bottom."""
-        if not self.buildings:
-            raise ValueError("There are no buildings yet: draw one, or Find outlines in a scan.")
         dxf = Path(path).suffix.lower() == ".dxf"
+        if not self.buildings and not (dxf and three_d and lines3d.line_models(self)):
+            raise ValueError("There are no buildings yet: draw one, or Find outlines in a scan.")
         if three_d:
             (exp.export_dxf_3d if dxf else exp.export_geojson_3d)(self.buildings, path, offset=self.offset)
+            if dxf:
+                lines3d.add_to_dxf(path, self, self.offset)  # the free lines go along
         else:
             (exp.export_dxf if dxf else exp.export_geojson)(self.buildings, path, offset=self.offset)
 
@@ -5474,6 +6075,9 @@ class Project(GroupOps):
             doc["tag_folders"] = list(self.tag_folders)
         if self.fog:
             doc["fog"] = copy.deepcopy(self.fog)
+        anim_norm = anim_engine.normalize_animation_settings(getattr(self, "animation_settings", None))
+        if anim_norm != anim_engine.default_animation_settings():
+            doc["animation_settings"] = anim_norm
         if self.section_planes:
             doc["section_planes"] = [_copy_section_plane(sp) for sp in self.section_planes]
         if self.section_planes or (not self.section_fill_enabled) or self.section_fill_color != DEFAULT_SECTION_FILL_COLOR:
@@ -5503,6 +6107,33 @@ class Project(GroupOps):
             from . import room_ops
 
             doc["rooms"] = room_ops.rooms_to_doc(self.rooms)
+        if self.display_unit != units_mod.DEFAULT_UNIT:
+            doc["display_unit"] = self.display_unit
+        if self.storeys:
+            doc["storeys"] = st_mod.storeys_to_doc(self.storeys)
+        if self.active_storey_id is not None and self.storey(self.active_storey_id) is not None:
+            doc["active_storey_id"] = int(self.active_storey_id)
+        if self.soft_models:
+            doc["soft_models"] = [[int(k), float(v)] for k, v in sorted(self.soft_models.items())]
+        if self.ifc_types:
+            from .ifc_export import types_to_doc
+
+            doc["ifc_types"] = types_to_doc(self.ifc_types)
+        if self.ifc_seed:
+            doc["ifc_seed"] = self.ifc_seed
+        if self.report_prices:
+            doc["report_prices"] = _prices_to_doc(self.report_prices)
+        more = scans.to_doc(self)  # only when there is more than one scan
+        if more:
+            doc["more_scans"] = more
+        if self.realism:
+            doc["realism"] = copy.deepcopy(self.realism)
+        if self.pbr_overrides:
+            doc["pbr_overrides"] = copy.deepcopy(self.pbr_overrides)
+        if self.scene_lights:
+            doc["scene_lights"] = [lt.to_dict() for lt in self.scene_lights]
+        if self.lighting_preset and self.lighting_preset != scene_lighting.DEFAULT_LIGHTING_PRESET:
+            doc["lighting_preset"] = self.lighting_preset
         follow = {
             str(bid): sorted(surfs)
             for bid, surfs in sorted(self.geotiff_follow_surfaces.items())
@@ -5559,6 +6190,7 @@ class Project(GroupOps):
         prj.attached = {int(m): int(b) for m, b in doc.get("attached", [])}
         prj.scenes = [normalize_scene(s, default_id=f"scene-{i + 1}")
                       for i, s in enumerate(doc.get("scenes", [])) if isinstance(s, dict)]
+        prj.animation_settings = anim_engine.normalize_animation_settings(doc.get("animation_settings"))
         sheets = doc.get("sheets")
         prj.sheets = [copy.deepcopy(s) for s in sheets if isinstance(s, dict)] if isinstance(sheets, list) else []
         for key in ("survey_points", "contours", "profiles"):
@@ -5568,9 +6200,26 @@ class Project(GroupOps):
         from . import room_ops
 
         prj.rooms = room_ops.rooms_from_doc(doc.get("rooms"))
+        prj.display_unit = units_mod.normalize_unit(doc.get("display_unit"))
+        raw_storeys = doc.get("storeys")
+        prj.storeys = st_mod.storeys_from_doc(raw_storeys) if isinstance(raw_storeys, list) else []
+        raw_active = doc.get("active_storey_id")
+        prj.active_storey_id = (int(raw_active) if isinstance(raw_active, (int, float))
+                                and not isinstance(raw_active, bool)
+                                and prj.storey(int(raw_active)) is not None else None)
+        prj.ifc_types, prj.ifc_seed = _ifc_from_doc(doc)
+        prj.soft_models = _soft_from_doc(doc.get("soft_models"))
+        prj.report_prices = _prices_from_doc(doc.get("report_prices"))
+        scans.from_doc(prj, doc.get("more_scans"), read=False)
+        prj.realism = realism_mod.clean(doc.get("realism"))
+        prj.pbr_overrides = _pbr_overrides_from_doc(doc.get("pbr_overrides"))
+        prj.scene_lights = _scene_lights_from_doc(doc.get("scene_lights"))
+        prj.lighting_preset = scene_lighting.normalize_lighting_preset(doc.get("lighting_preset"))
         prj.geotiff_follow_surfaces = _geotiff_follow_from_doc(doc.get("geotiff_follow_surfaces"))
         prj.auto_geotiff_follow = bool(doc.get("auto_geotiff_follow", True))
         prj.extra_doc = {k: copy.deepcopy(v) for k, v in doc.items() if k not in KNOWN_KEYS}
+        if "storeys" in doc and not isinstance(raw_storeys, list):
+            prj.extra_doc["storeys"] = copy.deepcopy(raw_storeys)
         prj.groups = [Group.from_dict(g) for g in doc.get("groups", [])]
         prj._tidy_groups()
         if prj.building_mesh is not None and prj.groups:
@@ -5583,6 +6232,8 @@ class Project(GroupOps):
         as models/model_<id>.npz, so the project does not need the original model files. With *backup* (a path beside
         it) the file that was at *path* is kept there."""
         doc = self.to_dict()
+        if doc.get("more_scans") and isinstance(path, (str, os.PathLike)):
+            doc["more_scans"] = scans.with_places(doc["more_scans"], path)
         from .projectzip import ZipWriter
 
         def _write_zip(target):
@@ -5597,6 +6248,8 @@ class Project(GroupOps):
                         str(bid): {fk: w.texture(t) for fk, t in overrides.items()}
                         for bid, overrides in self.building_face_textures.items() if overrides
                     }
+                if self.materials:
+                    doc["materials"] = [w.texture(t) for t in self.materials]
                 doc["stickers"] = [w.sticker(st) for st in self.stickers]
                 doc["models"] = [w.model(m) for m in self.models]
                 doc["definitions"] = [w.definition(d) for d in self.definitions]
@@ -5676,6 +6329,7 @@ class Project(GroupOps):
             for bid, overrides in doc.get("building_face_textures", {}).items():
                 if isinstance(overrides, dict):
                     prj.building_face_textures[int(bid)] = {str(fk): reader.texture(t) for fk, t in overrides.items()}
+            prj.materials = reader.kept_materials(doc.get("materials"))
 
             prj.layers = [Layer.from_dict(lay) for lay in doc.get("layers", []) if isinstance(lay, dict) and "name" in lay]
             prj.tag_folders = _clean_tag_folders(doc.get("tag_folders"))
@@ -5697,6 +6351,7 @@ class Project(GroupOps):
             prj.attached = {int(m): int(b) for m, b in doc.get("attached", [])}
             prj.scenes = [normalize_scene(s, default_id=f"scene-{i + 1}")
                           for i, s in enumerate(doc.get("scenes", [])) if isinstance(s, dict)]
+            prj.animation_settings = anim_engine.normalize_animation_settings(doc.get("animation_settings"))
 
             sheets = doc.get("sheets")  # drawing sheets: anything but a list (e.g. null) is none
             prj.sheets = [copy.deepcopy(s) for s in sheets if isinstance(s, dict)] if isinstance(sheets, list) else []
@@ -5707,9 +6362,26 @@ class Project(GroupOps):
             from . import room_ops
 
             prj.rooms = room_ops.rooms_from_doc(doc.get("rooms"))
+            prj.display_unit = units_mod.normalize_unit(doc.get("display_unit"))
+            raw_storeys = doc.get("storeys")
+            prj.storeys = st_mod.storeys_from_doc(raw_storeys) if isinstance(raw_storeys, list) else []
+            raw_active = doc.get("active_storey_id")
+            prj.active_storey_id = (int(raw_active) if isinstance(raw_active, (int, float))
+                                    and not isinstance(raw_active, bool)
+                                    and prj.storey(int(raw_active)) is not None else None)
+            prj.ifc_types, prj.ifc_seed = _ifc_from_doc(doc)
+            prj.soft_models = _soft_from_doc(doc.get("soft_models"))
+            prj.report_prices = _prices_from_doc(doc.get("report_prices"))
+            scans.from_doc(prj, doc.get("more_scans"), path)
+            prj.realism = realism_mod.clean(doc.get("realism"))
+            prj.pbr_overrides = _pbr_overrides_from_doc(doc.get("pbr_overrides"))
+            prj.scene_lights = _scene_lights_from_doc(doc.get("scene_lights"))
+            prj.lighting_preset = scene_lighting.normalize_lighting_preset(doc.get("lighting_preset"))
             prj.geotiff_follow_surfaces = _geotiff_follow_from_doc(doc.get("geotiff_follow_surfaces"))
             prj.auto_geotiff_follow = bool(doc.get("auto_geotiff_follow", True))
             prj.extra_doc = {k: copy.deepcopy(v) for k, v in doc.items() if k not in KNOWN_KEYS}
+            if "storeys" in doc and not isinstance(raw_storeys, list):
+                prj.extra_doc["storeys"] = copy.deepcopy(raw_storeys)
 
             prj.groups = [Group.from_dict(g) for g in doc.get("groups", [])]
             prj.definitions = [reader.definition(d) for d in doc.get("definitions", [])]
@@ -5882,3 +6554,57 @@ def _axes_from(value):
     rad = math.radians(angle)
     c, s = math.cos(rad), math.sin(rad)
     return _axes_frame_3d(origin, (c, s, 0.0), (-s, c, 0.0), (0.0, 0.0, 1.0))
+
+
+def _prices_to_doc(prices) -> list:
+    """Prices typed in the report: [[key, price], ...], the key a text or a list of texts."""
+    return [[list(k) if isinstance(k, tuple) else k, v] for k, v in sorted((prices or {}).items(), key=str)]
+
+
+def _prices_from_doc(rows) -> dict:
+    out = {}
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, list) and len(row) == 2 and isinstance(row[1], (int, float)) and not isinstance(row[1], bool):
+            out[tuple(map(str, row[0])) if isinstance(row[0], list) else str(row[0])] = float(row[1])
+    return out
+
+
+def _soft_from_doc(rows) -> dict:
+    """{model id: angle} of a project file (Soften the Selected Models); rows that are not that are left out."""
+    return {int(r[0]): min(180.0, max(0.0, float(r[1]))) for r in rows if isinstance(r, list) and len(r) == 2
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in r)
+            } if isinstance(rows, list) else {}
+
+
+def _ifc_from_doc(doc) -> tuple:
+    """(element types, the design's number for GUIDs) of a project file."""
+    if not doc.get("ifc_types") and not doc.get("ifc_seed"):
+        return {}, ""
+    from .ifc_export import types_from_doc
+
+    return types_from_doc(doc.get("ifc_types")), str(doc.get("ifc_seed") or "")
+
+
+def _pbr_overrides_from_doc(raw) -> dict[str, dict]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict] = {}
+    for key, val in raw.items():
+        clean = str(key or "").strip()
+        if not clean or not isinstance(val, dict):
+            continue
+        out[clean] = pbr_mat.PBRProperties.from_dict(val).to_dict()
+    return out
+
+
+def _scene_lights_from_doc(raw) -> list[scene_lighting.SceneLight]:
+    if not isinstance(raw, list):
+        return []
+    out: list[scene_lighting.SceneLight] = []
+    seen: set[str] = set()
+    for row in raw:
+        lt = scene_lighting.SceneLight.from_dict(row)
+        if lt is not None and lt.id not in seen:
+            out.append(lt)
+            seen.add(lt.id)
+    return out

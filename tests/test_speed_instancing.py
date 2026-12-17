@@ -183,8 +183,7 @@ def test_undo_draws_the_copy_back(open_window):
 
 def test_section_cut_reaches_the_shared_mapper(open_window):
     win = open_window()
-    win.section = {"origin": np.array([0.0, 0.0, 0.7]), "normal": np.array([0.0, 0.0, -1.0])}
-    win.section_on = True
+    win.add_section_plane((0.0, 0.0, 0.7), (0.0, 0.0, -1.0))
     win.render_model()
     for a in win.model_actors:
         planes = a.GetMapper().GetClippingPlanes()
@@ -269,8 +268,7 @@ def test_few_copies_and_cut_copies_stay_as_they_are(open_window):
     assert not _glyphs(win) and all(a.GetVisibility() for a in win.model_actors)
     win.batch.stopped()
     win = open_window(30)
-    win.section = {"origin": np.array([0.0, 0.0, 0.7]), "normal": np.array([0.0, 0.0, -1.0])}
-    win.section_on = True
+    win.add_section_plane((0.0, 0.0, 0.7), (0.0, 0.0, -1.0))
     win.render_model()
     win.batch.moving(win.model_actors)
     assert not _glyphs(win) and all(a.GetVisibility() for a in win.model_actors)

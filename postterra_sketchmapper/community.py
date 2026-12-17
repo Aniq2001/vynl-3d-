@@ -1,10 +1,10 @@
-"""The online community of presets: the list of approved presets (index.json in the public GitHub repository),
-their pictures and files, kept in a folder so they work offline, and sending a preset to the relay for review.
+"""The online community of presets: the list of published presets (index.json in the public GitHub repository),
+their pictures and files, kept in a folder so they work offline, and sending a preset to the relay to be published.
 
-Nothing is public until Anthony or Aniq approves it: sharing sends the .ptpreset to a small relay (a Cloudflare
-Worker, community_service/relay) that opens a pull request on the private intake repository; approving = merging
-it, which publishes the preset in the public repository (community_service/intake). No account, no e-mail: the
-author is a name the sharer types.
+Sharing sends the .ptpreset to a small relay (a Cloudflare Worker, community_service/relay) that opens a pull
+request on the private intake repository. A job there checks the file and, when it passes, publishes it in the
+public repository (community_service/intake); nobody approves it first (Anthony's choice, 2026-12-14), so a tile's
+⋯ menu has Report…, and the owners can take one down. No account, no e-mail: the author is a name the sharer types.
 
 This module has no Qt: the *fetcher* is ui.mappicker.NetworkFetcher in the app (get(url, done(data, offline)),
 post(url, body, content_type, done(body, status, offline))) and a fake one in the tests.
@@ -37,7 +37,7 @@ RELAY_KEY = "community/relay_url"  # settings: the relay's address ("" = sharing
 AUTHOR_KEY = "community/author"  # settings: the name the user shares under (remembered)
 INDEX_AGE = 3600.0  # seconds: index.json is fetched again at most once an hour (unless Refresh)
 MAX_THUMB = 300 * 1024
-SENT = "Sent. Anthony or Aniq will look at it; it shows in Community once approved."
+SENT = "Sent. It shows in Community for everyone once the automatic check passes: Refresh in a few minutes."
 NOT_SET_UP = ("Sharing is not set up yet: the community's relay address is missing. Export the preset to a file "
               "and send it by hand meanwhile.")
 OFFLINE = "No internet: the preset was not sent. Try again when you are online."
@@ -167,8 +167,8 @@ def probe_catalog_url(catalog_url: str = "", timeout: float = 6.0) -> dict:
 
 @dataclass
 class Entry:
-    """One preset in Community: an approved one from index.json (local="") or one shared on this PC
-    (local="pending" while waiting for review, or local="local" when online sharing is not set up)."""
+    """One preset in Community: a published one from index.json (local="") or one shared on this PC
+    (local="pending" while being checked, or local="local" when online sharing is not set up)."""
     id: str
     kind: str
     name: str
@@ -336,7 +336,7 @@ class Community:
         return self.folder / "local.json"
 
     def local_entries(self) -> list[Entry]:
-        """Presets shared from this PC (waiting for review, or kept locally when online sharing is not set up)."""
+        """Presets shared from this PC (being checked, or kept locally when online sharing is not set up)."""
         try:
             rows = json.loads(self._local_path().read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -617,13 +617,13 @@ def _multipart(boundary: str, parts) -> bytes:
 # ---------------------------------------------------------------------------------------------- for the jobs
 def export_checks(folder) -> None:
     """Write <folder>/tools/presets.py (a byte copy of presets.py) and <folder>/catalogue/designs.json."""
-    from .preset_use import catalogue
+    from .preset_use import full_catalogue
 
     folder = Path(folder)
     (folder / "tools").mkdir(parents=True, exist_ok=True)
     (folder / "catalogue").mkdir(parents=True, exist_ok=True)
     shutil.copyfile(pr.__file__, folder / "tools" / "presets.py")
-    (folder / "catalogue" / "designs.json").write_text(json.dumps(catalogue(), indent=1), encoding="utf-8")
+    (folder / "catalogue" / "designs.json").write_text(json.dumps(full_catalogue(), indent=1), encoding="utf-8")
 
 
 def _render_starter_thumb(parts, size: int = pr.THUMB) -> bytes:

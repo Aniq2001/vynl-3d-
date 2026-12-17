@@ -238,14 +238,14 @@ def test_the_names_fit_their_tiles():
 
 
 def test_the_panel_shows_the_pieces(qapp):
-    from postterra_sketchmapper.ui.designs_panel import design_pixmap, tile_text
+    from postterra_sketchmapper.ui.designs_panel import ICON, _draw_design, tile_text
 
     shown = [d.key for d in ds.in_category("Longhouse")]
     for key in KEYS:
         assert key in shown
         assert max(len(s) for s in tile_text(ds.design(key).name).split("\n")) <= 16
         t0 = time.perf_counter()
-        img = design_pixmap(key).toImage()
+        img = _draw_design(key, ICON, 2.0)
         took = time.perf_counter() - t0
         assert took < 3.0, f"{key}'s tile took {took:.2f} s"
         alpha = np.array([img.pixelColor(x, y).alpha() for x in range(0, img.width(), 4)

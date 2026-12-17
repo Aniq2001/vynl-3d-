@@ -6,12 +6,15 @@ costs money (GitHub Free and the Cloudflare Workers free plan). About 30 minutes
 How it fits together:
 
 ```
-App "Share"  ->  relay (Cloudflare Worker)  ->  pull request in the PRIVATE intake repository  ->  check job comments
-                 keeps the file 60 days        you merge (approve) or close (reject)
-                                                    |  merge
-                                                    v
+App "Share"  ->  relay (Cloudflare Worker)  ->  pull request in the PRIVATE intake repository  ->  check job
+                 keeps the file 60 days                                                            |  it passes
+                                                                                                   v
 App "Community"  <-  index.json + files in the PUBLIC community repository  <-  publish job
 ```
+
+Nobody has to approve anything: a preset that passes the check is published by itself, and you take down what should
+not be there (see **Every day**). To approve each one by hand instead, add a repository **variable** (not a secret) in
+the intake repository, **Settings > Secrets and variables > Actions > Variables**: `AUTO_PUBLISH` = `off`.
 
 Keep every token and secret out of files, chats and screenshots: paste them only where these steps say.
 
@@ -125,27 +128,31 @@ secret**, three times:
 | `JOBS_SECRET` | the same string you gave the Worker |
 | `PUBLIC_TOKEN` | the **SketchMapper publish** token |
 
-If GitHub offers it for this repository (private repositories need GitHub Pro for this): **Settings > Branches >
-Add rule** for `main`, tick **Require status checks to pass before merging** and pick **check**. Without it,
-simply never merge a pull request whose check is red; the publish job checks the file again anyway and refuses a
-bad one.
+A preset whose check is red is never published: the publish job runs only after a green check, and checks the file
+again itself.
 
 ## 7. Tell the app where the relay is
 
 Give Claude the relay's address from step 5.5 and it puts it in `postterra_sketchmapper/community.py` as
-`RELAY_URL`. Until then, **Share to the community** says that sharing is not set up yet; looking through and
-downloading presets works as soon as step 3 is done.
+`RELAY_URL`. Until then, **Share to the community** says that sharing is not set up yet.
+
+**At the same time `RAW_BASE` must change**, in the same file: today it reads the starter presets from
+`Aniq2001/vynl-3d-` (folder `community_catalog`), not the public repository of step 1, so shared presets would be
+published but never show in the app. It becomes
+`https://raw.githubusercontent.com/Anthony03s/sketchmapper-community/main/` (and `DEFAULT_REPO_URL`
+`https://github.com/Anthony03s/sketchmapper-community`). To keep the starter presets, copy
+`community_catalog\presets` into the public repository in step 3, before `rebuild-index`.
 
 ## Every day
 
-- **A preset was shared**: a pull request `Preset: <name> by <author>` appears in the intake repository, and the
-  check job comments what is in it. Look at the picture (Files changed) and the comment, then **open the file
-  itself**: Actions > the check's run > Artifacts > `preset-<id>` (a zip holding `<id>.ptpreset`); in SketchMapper,
-  **File > Import preset file...** shows every texture and part in it. The check fails if the pull request's
-  picture is not the file's own picture, so what you see is what the Community tab will show.
-  - **Approve**: merge it. The publish job puts it in the public repository; apps see it at their next refresh
-    (within an hour, or at once with Refresh).
-  - **Reject**: close it, with a comment if you like. The file at the relay goes by itself after 60 days.
+- **A preset was shared**: a pull request `Preset: <name> by <author>` appears in the intake repository; the check
+  job comments what is in it, publishes it and merges the pull request, all within a few minutes. Apps see it at
+  their next refresh (within an hour, or at once with Refresh). Nothing for you to do.
+- **A check failed**: the pull request stays open, with the reason in a comment. Close it; the file at the relay
+  goes by itself after 60 days.
+- **Someone reports one** (**Report...** in a tile's menu): it comes in with the feedback reports and names the
+  preset's id. To look at the file itself, open the check's run in **Actions** > **Artifacts** > `preset-<id>` (kept
+  14 days), then **File > Import preset file...** in SketchMapper.
 - **Take one down**: in the intake repository, **Actions > Take down preset > Run workflow**, and type its id
   (from `index.json` in the public repository). Apps drop it, and delete their downloaded copy, at their next
   refresh.

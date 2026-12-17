@@ -104,6 +104,7 @@ class WindowGlass(QtCore.QObject):
         self.app = None  # the application it filters
         self._sheets: OrderedDict = OrderedDict()
         self._popups: dict = {}  # popup's address -> (deep, lens) of what lay under it when it opened
+        self._under_tips: dict = {}  # tooltip's address -> what lay under it, sharp: shows round its corners
 
     # ------------------------------------------------------------------ the theme
     def set_theme(self, name: str) -> None:
@@ -156,6 +157,7 @@ class WindowGlass(QtCore.QObject):
                     _W.update(obj)
             elif popup_kind(obj):
                 self._popups.pop(_key(obj), None)
+                self._under_tips.pop(_key(obj), None)
             elif isinstance(obj, QtWidgets.QDialog) and _W.isWindow(obj):
                 self._festive(obj, False)
         except Exception:  # never let the look stop a window from working
@@ -242,6 +244,8 @@ class WindowGlass(QtCore.QObject):
         small = min(behind.width(), behind.height()) < 120 * behind.devicePixelRatio()
         deep, lens, _lum = liquid_pictures(behind, int((10 if small else 18) * th.blur_scale()), _light(self.theme))
         self._popups[_key(popup)] = (deep, None if small else lens)
+        if popup_kind(popup) == "tip":
+            self._under_tips[_key(popup)] = behind
 
     def _paint_popup(self, popup: QtWidgets.QWidget, kind: str) -> None:
         if _prop(popup, "glass") == "none":
@@ -249,6 +253,9 @@ class WindowGlass(QtCore.QObject):
         deep, lens = self._popups.get(_key(popup), (None, None))
         p = QtGui.QPainter(popup)
         try:
+            under = self._under_tips.get(_key(popup)) if kind == "tip" else None
+            if under is not None:  # Windows may not make a tooltip see-through: its corners would stay black
+                p.drawImage(QtCore.QPoint(0, 0), under)
             rect = QtCore.QRectF(_W.rect(popup)).adjusted(0.5, 0.5, -0.5, -0.5)
             paint_liquid_glass(p, rect, POPUP_RADIUS[kind], deep, lens, self.palette())
         finally:
@@ -327,6 +334,7 @@ def uninstall() -> None:
         pass
     glass._sheets.clear()
     glass._popups.clear()
+    glass._under_tips.clear()
     import shiboken6
 
     if shiboken6.isValid(glass):

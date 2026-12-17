@@ -7,9 +7,9 @@ from vtkmodules.vtkCommonCore import vtkPoints
 from vtkmodules.vtkCommonMath import vtkMatrix4x4
 from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPlane, vtkPolyData
 from vtkmodules.vtkRenderingAnnotation import vtkCornerAnnotation
-from vtkmodules.vtkRenderingCore import (vtkActor, vtkActor2D, vtkCellPicker, vtkCoordinate, vtkMapper,
-                                         vtkPolyDataMapper, vtkPolyDataMapper2D, vtkRenderer, vtkTextActor)
+from vtkmodules.vtkRenderingCore import (vtkActor, vtkActor2D, vtkCellPicker, vtkCoordinate, vtkLight, vtkMapper,
+                                         vtkPolyDataMapper, vtkPolyDataMapper2D, vtkProperty, vtkRenderer, vtkTextActor)
 
 __all__ = ["vtkActor", "vtkActor2D", "vtkCellArray", "vtkCellPicker", "vtkCoordinate", "vtkCornerAnnotation",
-           "vtkMapper", "vtkMatrix4x4", "vtkPlane", "vtkPoints", "vtkPolyData", "vtkPolyDataMapper", "vtkPolyDataMapper2D",
-           "vtkRenderer", "vtkTextActor"]
+           "vtkLight", "vtkMapper", "vtkMatrix4x4", "vtkPlane", "vtkPoints", "vtkPolyData", "vtkPolyDataMapper",
+           "vtkPolyDataMapper2D", "vtkProperty", "vtkRenderer", "vtkTextActor"]

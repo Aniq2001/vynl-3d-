@@ -547,14 +547,14 @@ def test_lichen_lies_on_the_stone(key, stone):
 
 # ------------------------------------------------------------------ the panel
 def test_the_pieces_show_in_the_longhouse_kind_of_the_panel(qapp):
-    from postterra_sketchmapper.ui.designs_panel import design_pixmap, tile_text
+    from postterra_sketchmapper.ui.designs_panel import ICON, _draw_design, tile_text
 
     shown = [d.key for d in ds.in_category("Longhouse")]
     for key in KEYS:
         assert key in shown
         assert max(len(s) for s in tile_text(ds.design(key).name).split("\n")) <= 16, key
         t = time.perf_counter()
-        img = design_pixmap(key).toImage()
+        img = _draw_design(key, ICON, 2.0)
         assert time.perf_counter() - t < 3.0, key
         alpha = np.array([img.pixelColor(x, y).alpha() for x in range(0, img.width(), 4)
                           for y in range(0, img.height(), 4)])

@@ -107,14 +107,14 @@ def test_each_tile_name_fits(key):
 
 
 def test_the_designs_panel_shows_the_pieces(qapp):
-    from postterra_sketchmapper.ui.designs_panel import design_pixmap, tile_text
+    from postterra_sketchmapper.ui.designs_panel import ICON, _draw_design, tile_text
 
     shown = [d.key for d in ds.in_category("Longhouse")]
     for key in KEYS:
         assert key in shown
         assert all(len(line) <= 16 for line in tile_text(ds.design(key).name).split("\n"))
         t = time.perf_counter()
-        img = design_pixmap(key).toImage()
+        img = _draw_design(key, ICON, 2.0)
         assert time.perf_counter() - t < 3.0, f"{key}: its tile is too slow to draw"
         alpha = np.array([img.pixelColor(x, y).alpha() for x in range(0, img.width(), 4)
                           for y in range(0, img.height(), 4)])

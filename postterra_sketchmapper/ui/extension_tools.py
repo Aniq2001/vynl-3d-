@@ -1078,7 +1078,7 @@ class ExtensionTools:
             [item("Move"), item("Rotate"), item("Scale"), self.flip_along_menu.menuAction()],
             [item("Push/Pull"), item("Follow Me"), item("Offset")],
             [self.solid_actions["shell"], self.solid_tools_menu.menuAction()],
-            [item("Measure"), item("Protractor")],
+            [item("Measure"), item("Protractor"), item("Axes")],
             [ta.get("dimension"), item("Text"), item("3D Text…")],
             [item("Section")],
             [item("Rectangle"), item("Rotated Rectangle"), item("Polygon"), ta.get("ngon"), item("Circle"),

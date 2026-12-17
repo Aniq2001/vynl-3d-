@@ -1,4 +1,6 @@
-# Checks every shared preset (a pull request the relay opened on branch submit/<id>) and comments the result.
+# Checks every shared preset (a pull request the relay opened on branch submit/<id>), comments the result and, when
+# it passes, publishes it (publish.yml) and merges the pull request. To approve by hand instead, add the repository
+# variable AUTO_PUBLISH = off (Settings > Secrets and variables > Actions > Variables) and merge what is good.
 # The checks always come from main: the pull request may only add submissions/<id>.json and .png, and only that
 # JSON file is taken from it. Secrets (Settings > Secrets and variables > Actions): RELAY_URL, JOBS_SECRET.
 name: Check preset
@@ -50,13 +52,13 @@ jobs:
 
       - name: Take the submission from the pull request
         env:
-          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}  # the commit this run is about, whatever comes after
           ID: ${{ steps.files.outputs.id }}
         run: |
-          git fetch --quiet --depth=1 origin "+refs/pull/$PR/head:refs/remotes/pr/head"
+          git fetch --quiet --depth=1 origin "$HEAD_SHA"
           mkdir -p submissions
-          git show "pr/head:submissions/$ID.json" > "submissions/$ID.json"
-          git show "pr/head:submissions/$ID.png" > "submissions/$ID.png" || rm -f "submissions/$ID.png"
+          git show "$HEAD_SHA:submissions/$ID.json" > "submissions/$ID.json"
+          git show "$HEAD_SHA:submissions/$ID.png" > "submissions/$ID.png" || rm -f "submissions/$ID.png"
 
       - name: Check the preset and comment
         env:
@@ -65,9 +67,10 @@ jobs:
           JOBS_SECRET: ${{ secrets.JOBS_SECRET }}
           PR: ${{ github.event.pull_request.number }}
           ID: ${{ steps.files.outputs.id }}
+          AUTO: ${{ vars.AUTO_PUBLISH != 'off' && '--auto' || '' }}
         run: |
           set +e
-          python tools/community_jobs.py check "submissions/$ID.json" --out comment.md --save "review/$ID.ptpreset"
+          python tools/community_jobs.py check "submissions/$ID.json" --out comment.md --save "review/$ID.ptpreset" $AUTO
           status=$?
           set -e
           if [ ! -s comment.md ]; then
@@ -77,7 +80,7 @@ jobs:
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file comment.md
           exit $status
 
-      - name: Keep the file for the owner to open before merging
+      - name: Keep the file for the owner to open
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -85,3 +88,12 @@ jobs:
           path: review/
           if-no-files-found: ignore
           retention-days: 14
+
+  publish:
+    needs: check
+    if: vars.AUTO_PUBLISH != 'off'
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/publish.yml
+    secrets: inherit

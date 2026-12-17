@@ -2534,6 +2534,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         self._refresh_scenes_bar(force=True)
         if hasattr(self, "_scenes_changed"):
             self._scenes_changed()
+        if hasattr(self, "_sync_walkthrough_ui"):
+            self._sync_walkthrough_ui()
         self.statusBar().showMessage(f"{scene['name']} saved · click its tab to come back to this view")
         return scene
 
@@ -2643,11 +2645,15 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         if ok and name.strip():
             self.project.scenes[i]["name"] = name.strip()
             self._refresh_scenes_bar(force=True)
+            if hasattr(self, "_sync_walkthrough_ui"):
+                self._sync_walkthrough_ui()
 
     def _delete_scene(self, i):
         del self.project.scenes[i]
         self._current_scene = None
         self._refresh_scenes_bar(force=True)
+        if hasattr(self, "_sync_walkthrough_ui"):
+            self._sync_walkthrough_ui()
 
     # ------------------------------------------------------------------ typed commands
     def _cmd_circle(self):

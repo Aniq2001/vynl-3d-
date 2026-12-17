@@ -95,9 +95,11 @@ hook) is left out of that drawing with one line on stderr ("PostTerra sheets: ..
 ``kinds.visible_segments(prj, spec)`` lists the world segments ``(cls, a, b)`` of every drawn span of a built-in
 view, for checks against a brute-force hidden-line oracle.
 """
-from .drawing import INK, POCHE, RED, Drawing, Fill, Line, Logo, Text  # noqa: F401
+from .drawing import INK, POCHE, RED, Drawing, Fill, Line, Logo, Picture, Text  # noqa: F401
 from .kinds import (VIEW_KINDS, ViewContext, ViewKind, ViewResult, build_view, chain_points,  # noqa: F401
                     register_chain_points, register_contributor, register_view_kind, visible_segments)
 from .model import Sheet, ViewSpec  # noqa: F401
 from .scene import GeomItem, register_geometry_source  # noqa: F401
 from . import views  # noqa: F401,E402  (registers the built-in view kinds)
+from . import notes, pictures, tables, view3d  # noqa: F401,E402  (what else a sheet can hold)
+from . import details, handdims, marks, shapes  # noqa: F401,E402  (details, dimensions, marks, things drawn)

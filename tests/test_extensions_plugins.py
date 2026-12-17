@@ -12,10 +12,10 @@ Covers:
    - ``uninstall_extension()`` for user plugins and refusal for built-in extensions
    - ``create_sample_plugin()`` scaffolding, reload, and execution
 2. Built-in SketchUp-Equivalent Extension Pack (``postterra_sketchmapper/builtin_plugins.py``):
-   - ``1001bit Tools``: ``array_grid_selection`` (+ Undo), ``divide_building_edges``,
+   - ``Building Parts``: ``array_grid_selection`` (+ Undo), ``divide_building_edges``,
      ``build_wall_louvres_mesh`` (vertical & horizontal), ``drop_selection_to_ground``
-   - ``CleanUp³``: ``run_cleanup3`` (tiny building removal, collinear simplification, unused tag/component purge)
-   - ``Selection Toys``: ``invert_selection`` (buildings & models, respecting hidden items)
+   - ``Tidy the Model``: ``run_cleanup3`` (tiny building removal, collinear simplification, unused tag/component purge)
+   - ``Selection Helpers``: ``invert_selection`` (buildings & models, respecting hidden items)
    - ``Material Area & Volume Calculator``: ``compute_material_takeoff`` & ``format_takeoff_csv``
 3. Extension Manager UI, Python Console & ``MainWindow`` integration (offscreen Qt):
    - All 8 built-ins loaded in ``win.plugin_manager`` and populated in ``win.extensions_menu``
@@ -67,6 +67,9 @@ EXPECTED_BUILTIN_IDS = [
     "cleanup3",
     "selection-toys",
     "material-takeoff",
+    "joint-push-pull",
+    "jhs-powerbar",
+    "kitchen-interior",
 ]
 
 
@@ -518,7 +521,7 @@ def test_create_sample_plugin_loads_and_runs_cleanly(tmp_path: Path):
 # =========================================================================== 2. Built-in SketchUp-Equivalent Pack
 
 
-def test_1001bit_array_grid_selection_and_undo():
+def test_parts_array_grid_selection_and_undo():
     prj = Project()
     b0 = prj.add_building(_rect_poly(0, 0, 4, 3), 5.0)
     assert len(prj.buildings) == 1
@@ -547,7 +550,7 @@ def test_1001bit_array_grid_selection_and_undo():
     assert prj.buildings[0].id == b0.id
 
 
-def test_1001bit_divide_building_edges():
+def test_parts_divide_building_edges():
     prj = Project()
     b0 = prj.add_building(_rect_poly(0, 0, 12, 8), 6.0, base_z=2.0)
     assert len(prj.guide_points) == 0
@@ -569,7 +572,7 @@ def test_1001bit_divide_building_edges():
     assert len(prj.guide_points) == 0
 
 
-def test_1001bit_build_wall_louvres_mesh():
+def test_parts_build_wall_louvres_mesh():
     prj = Project()
     b0 = prj.add_building(_rect_poly(0, 0, 10, 8), 5.0, base_z=1.0)
 
@@ -600,7 +603,7 @@ def test_1001bit_build_wall_louvres_mesh():
         assert float(bbox_span[0]) > 0.2 or float(bbox_span[1]) > 0.2
 
 
-def test_1001bit_drop_selection_to_ground():
+def test_parts_drop_selection_to_ground():
     prj = Project()
     # Ground-level reference building at base_z=0.0 so Project.ground_z() is 0.0 (no point cloud loaded)
     _ground_ref = prj.add_building(_rect_poly(-30, -30, 5, 5), 4.0, base_z=0.0)
@@ -745,10 +748,10 @@ def test_mainwindow_extensions_manager_console_and_commands(qapp, tmp_path: Path
     win = MainWindow()
     win.synchronous = True
     try:
-        # 1. All 8 built-in extensions loaded in win.plugin_manager
+        # 1. All 11 built-in extensions loaded in win.plugin_manager
         mgr = win.plugin_manager
         builtin_recs = [r for r in mgr.records() if r.builtin]
-        assert len(builtin_recs) == 8
+        assert len(builtin_recs) == 11
         assert [r.id for r in builtin_recs] == EXPECTED_BUILTIN_IDS
         assert all(r.enabled and r.loaded and not r.error for r in builtin_recs)
 
@@ -761,14 +764,17 @@ def test_mainwindow_extensions_manager_console_and_commands(qapp, tmp_path: Path
         assert "Developer" in submenus
         assert "Python Console…" in _menu_action_texts(submenus["Developer"])
         for expected_sub in (
-            "1001bit Tools",
-            "CleanUp³",
-            "Selection Toys",
+            "Building Parts",
+            "Tidy the Model",
+            "Selection Helpers",
             "Material Takeoff",
-            "Solid Inspector",
-            "RoundCorner",
+            "Check and Fix Solids",
+            "Round Corners",
             "Pipe & Path Tools",
             "Curtain Wall & Lattice",
+            "Push Faces Together",
+            "Quick Changes",
+            "Kitchen & Interior",
         ):
             assert expected_sub in submenus, f"Missing active plugin submenu {expected_sub!r}"
 
@@ -778,28 +784,28 @@ def test_mainwindow_extensions_manager_console_and_commands(qapp, tmp_path: Path
         assert isinstance(dlg, ExtensionManagerDialog)
         assert dlg.isVisible()
         assert dlg.objectName() == "ExtensionManagerDialog"
-        assert "8 enabled / 8 installed" in dlg.summary_label.text()
+        assert "11 enabled / 11 installed" in dlg.summary_label.text()
 
         chk = dlg.checkbox_for("bits-1001")
         assert chk is not None and chk.isChecked() is True
 
-        # Toggle OFF -> 1001bit Tools disappears immediately from win.extensions_menu & commands
+        # Toggle OFF -> Building Parts disappears immediately from win.extensions_menu & commands
         chk.setChecked(False)
         qapp.processEvents()
         assert mgr.get("bits-1001").enabled is False
-        assert "1001bit Tools" not in _menu_submenus(win.extensions_menu)
+        assert "Building Parts" not in _menu_submenus(win.extensions_menu)
         assert "ARRAYGRID" not in mgr.all_commands()
-        assert "7 enabled / 8 installed" in dlg.summary_label.text()
+        assert "10 enabled / 11 installed" in dlg.summary_label.text()
 
-        # Toggle ON -> 1001bit Tools reappears immediately in win.extensions_menu & commands
+        # Toggle ON -> Building Parts reappears immediately in win.extensions_menu & commands
         chk_again = dlg.checkbox_for("bits-1001")
         assert chk_again is not None and chk_again.isChecked() is False
         chk_again.setChecked(True)
         qapp.processEvents()
         assert mgr.get("bits-1001").enabled is True
-        assert "1001bit Tools" in _menu_submenus(win.extensions_menu)
+        assert "Building Parts" in _menu_submenus(win.extensions_menu)
         assert "ARRAYGRID" in mgr.all_commands()
-        assert "8 enabled / 8 installed" in dlg.summary_label.text()
+        assert "11 enabled / 11 installed" in dlg.summary_label.text()
 
         # Search and category filter sanity check
         dlg.search_edit.setText("cleanup")

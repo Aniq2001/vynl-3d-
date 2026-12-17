@@ -5,6 +5,7 @@ twice shares one component, a name clash gets a free name; far-away and too-big 
 app gave is skipped with a note; materials and themes; Shift+click painting skips preset copies."""
 import io
 import zipfile
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -250,6 +251,39 @@ def test_catalogue_knows_every_design_and_theme_field():
         d.hi for d in ds.design("door_panel").params if d.key == "width"]
     assert "Panel door timber" in cat["designs"]["door_panel"]["parts"]
     assert "accent" in cat["theme_fields"] and cat["theme_fields"]["blobs"] == "colours:4"
+
+
+def test_the_catalogue_builds_only_the_design_asked_for(monkeypatch):
+    """Saving one model built all of the ~490 pieces for their part names: the window froze for 15 to 30 s."""
+    built = []
+    real = ds.build
+    monkeypatch.setattr(pu.ds, "build", lambda key, *a, **k: built.append(key) or real(key, *a, **k))
+    pu._catalogue_design.cache_clear()
+    cat = pu.catalogue()
+    assert len(cat["designs"]) == len(ds.DESIGNS) and "door_panel" in cat["designs"] and built == []
+    assert cat["designs"].get("door_from_the_future") is None and built == []
+    assert "Panel door timber" in cat["designs"]["door_panel"]["parts"] and built == ["door_panel"]
+    cat["designs"]["door_panel"]["parts"].clear()  # a caller's change stays the caller's
+    assert pu.catalogue()["designs"]["door_panel"]["parts"] and built == ["door_panel"]
+
+
+def test_a_prepared_preset_is_the_selection_as_it_was_then():
+    """Save to My warehouse packs on a background thread: what is edited meanwhile stays out of the file."""
+    prj = Project()
+    ds.place_model(prj, "bench", (0, 0, 0))
+    part = MeshPart(vertices=np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], float),
+                    faces=np.array([[0, 1, 2]], np.int64), name="roof", color=(10, 20, 30))
+    m = ModelObject(id=prj._next_model_id(), name="House", parts=[part], matrix=np.eye(4))
+    prj.models.append(m)
+    info = {"name": "Both", "category": "Models", "description": "", "tags": [], "author": "Ali"}
+    mids = {x.id for x in prj.models}
+    pack = pu.prepare_preset(prj, set(), mids, info)
+    n = sum(len(p.faces) for x in prj.models for p in x.parts)
+    m.parts[0] = replace(part, color=(200, 0, 0))
+    m.parts.append(part)
+    prj.models.clear()
+    preset = pr.read_preset(pack(_thumb()), pu.catalogue())[0]
+    assert preset.meta["component"]["counts"] == {"buildings": 0, "models": 2, "triangles": n}
 
 
 def test_shared_preset_keeps_no_file_path_or_layer_names():

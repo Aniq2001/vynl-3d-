@@ -308,7 +308,7 @@ def test_glass_off_reads_nothing_and_drops_its_pictures(_glass):
 
 
 # ------------------------------------------------------------------ a quick start
-def test_designs_tiles_are_kept_on_disk_and_the_first_kind_waits_until_shown(qapp):
+def test_designs_tiles_are_kept_on_disk_and_the_first_kind_waits_until_shown(qapp, monkeypatch):
     from postterra_sketchmapper import designs as ds
     from postterra_sketchmapper.ui import designs_panel as dp
 
@@ -317,7 +317,9 @@ def test_designs_tiles_are_kept_on_disk_and_the_first_kind_waits_until_shown(qap
     panel = dp.DesignsPanel()
     assert all(not panel.tiles[d.key]._drawn for d in first)  # nothing drawn while the window is made
     assert [t.key for t in panel._waiting] == [d.key for d in first]
-    pm = dp.design_pixmap(first[0].key)
+    with monkeypatch.context() as m:
+        m.setattr(dp, "ready_picture", lambda key: None)  # a piece whose picture does not ship: drawn, and kept
+        pm = dp.design_pixmap(first[0].key)
     kept = dp._tile_files(first[0].key, dp.ICON, 2.0)[-1]
     assert kept.is_file() and dp.drawing_stamp() in str(kept)
     dp.design_pixmap.cache_clear()

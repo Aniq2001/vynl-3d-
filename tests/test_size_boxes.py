@@ -233,3 +233,21 @@ def test_arrow_keys_in_the_box_do_not_nudge_the_building(live):
         QTest.keyClick(editor, key)
     assert live._size_edit is not None
     assert _corners(live.project.building(live.bid)) == {(0, 0), (10, 0), (10, 7), (0, 7)}
+
+
+def test_a_building_hidden_by_its_labels_can_still_be_moved(win):
+    """Small on the screen: in Move the press goes to the building, in Select the labels can still be typed into."""
+    def zoom(px):
+        win._label_display = lambda p: (float(p[0]) * px, float(p[1]) * px)
+
+    zoom(3)  # 30 x 21 pixels: the labels hide it
+    x, y = win._label_display((5, 3.5))
+    win.click_mode = "select"
+    assert win._size_box_at(x, y) is not None
+    for mode in ("movebld", "rotatebld", "scalebld"):
+        win.click_mode = mode
+        assert win._size_box_at(x, y) is None and not win._size_box_press(x, y), mode
+    win.click_mode = "movebld"
+    assert win._size_box_at(45, 14) is not None  # the part of a label beside the building still takes the press
+    zoom(PX)  # near: the labels take the press as before
+    assert win._size_box_at(5 * PX + 12, 5) is not None

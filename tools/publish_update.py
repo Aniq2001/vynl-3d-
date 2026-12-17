@@ -114,6 +114,7 @@ RETRY_FAILED_S = 60 * 60
 CARGO_TIMEOUT_S = 10 * 60
 ENGINE_CACHE_KEEP = 3  # built Rust engines kept in live-update\rust-cache\<source hash>\
 LOG_MAX_BYTES = 512 * 1024
+STUCK_HOURS = 3  # a test run older than this hangs: it must not hold up the updates of every installed copy
 MIN_FREE_GB = 1.2  # less physical memory free than this: the PC is busy (the check needs about 600 MB)
 # programs that are heavy jobs, by image name (any case); "pt_*.exe" are PostTerra CloudMapper's test programs. The
 # apps the owner keeps open all day (CloudMapper, CloudCompare, SketchMapper, Chrome) don't count.
@@ -519,7 +520,10 @@ def busy() -> str | None:
         return "can't tell (Windows didn't say how much memory is free)"
     if free is not None and free < MIN_FREE_GB:
         return f"low memory ({free:.1f} GB free)"
-    query = "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.Name)`t$($_.CommandLine)\" }"
+    stuck = (f"$_.Name -like 'python*' -and $_.CommandLine -like '*pytest*' -and "
+             f"$_.CreationDate -lt (Get-Date).AddHours(-{STUCK_HOURS})")
+    query = f"Get-CimInstance Win32_Process | Where-Object {{ -not ({stuck}) }} | " \
+            "ForEach-Object { \"$($_.ProcessId)`t$($_.Name)`t$($_.CommandLine)\" }"
     try:
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", query], capture_output=True,
                            text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW, timeout=90)

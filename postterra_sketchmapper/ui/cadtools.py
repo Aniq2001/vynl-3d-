@@ -19,6 +19,8 @@ from PySide6.QtCore import Qt
 
 from .. import cad
 from ..cad import CadInputError
+from ..other_models import EXTS as OWN_EXTS
+from ..other_models import IFC_EXTS, NO_UNIT
 
 UNITS = (("Auto (as the file says, else metres)", None), ("Metres", 1.0), ("Centimetres", 0.01),
          ("Millimetres", 0.001), ("Inches", 0.0254), ("Feet", 0.3048))
@@ -31,7 +33,7 @@ TYPE_KEYS = set("0123456789@-.,<+/*")  # / and * start SketchUp's /5 and *5 arra
 
 def model_exts() -> list:
     from .. import loaders
-    return sorted(getattr(loaders, "MODEL_EXTS", loaders.MESH_EXTS))
+    return sorted(loaders.MODEL_EXTS | loaders.OWN_EXTS)
 
 
 def export_formats() -> dict:
@@ -1388,7 +1390,8 @@ class CadTools:
             raise CadInputError("The height must be more than 0")
         for i, bid in enumerate(bids):
             self.project.set_building_height(bid, h, checkpoint=(i == 0))
-        self._items_after_change(bids, [], f"Height set to {cad.format_length(h)} on {len(bids)} building(s)")
+        unit = getattr(self.project, "display_unit", "m")
+        self._items_after_change(bids, [], f"Height set to {cad.format_length(h, unit=unit)} on {len(bids)} building(s)")
 
     def _cmd_move(self):
         bids, mids = yield from self._select_step()
@@ -1396,8 +1399,9 @@ class CadTools:
         to = yield _Ask("point", "Second point (or type @dx,dy or a distance)", base=base)
         d = np.asarray(to, float) - np.asarray(base, float)
         self.project.move_items(bids, mids, float(d[0]), float(d[1]), float(d[2]))
+        unit = getattr(self.project, "display_unit", "m")
         self._items_after_change(bids, mids, f"Moved {len(bids) + len(mids)} object(s) "
-                                             f"{cad.format_length(float(np.linalg.norm(d)))}")
+                                             f"{cad.format_length(float(np.linalg.norm(d)), unit=unit)}")
 
     def _cmd_copy(self):
         bids, mids = yield from self._select_step()
@@ -1479,7 +1483,8 @@ class CadTools:
             raise CadInputError("OFFSET works on building footprints: select a building")
         dist = yield _Ask("number", "Offset distance (+ grows the walls out, - pulls them in)", default=1.0)
         self.project.offset_buildings(bids, float(dist))
-        self._items_after_change(bids, [], f"Walls of {len(bids)} building(s) offset by {cad.format_length(dist)}")
+        unit = getattr(self.project, "display_unit", "m")
+        self._items_after_change(bids, [], f"Walls of {len(bids)} building(s) offset by {cad.format_length(dist, unit=unit)}")
 
     def _cmd_erase(self):
         bids, mids = yield from self._select_step()
@@ -1495,7 +1500,8 @@ class CadTools:
         a = yield _Ask("point", "First point")
         b = yield _Ask("point", "Second point", base=a)
         info = cad.distance_info(tuple(a), tuple(b))
-        self.cmd_bar.log(f"Distance = {cad.format_length(info['distance'], 3)} · angle {info['angle']:.1f}° · "
+        unit = getattr(self.project, "display_unit", "m")
+        self.cmd_bar.log(f"Distance = {cad.format_length(info['distance'], 3, unit=unit)} · angle {info['angle']:.1f}° · "
                          f"ΔX {info['dx']:.3f}, ΔY {info['dy']:.3f}, ΔZ {info['dz']:.3f}")
         self._add_measurement(np.asarray(a, float), np.asarray(b, float))
 
@@ -1515,8 +1521,13 @@ class CadTools:
                                       pickable=False, name="cmd_area", reset_camera=False, lighting=False)
                 self.plotter.render()
         info = cad.area_info([tuple(p[:2]) for p in pts])
-        self.cmd_bar.log(f"Area = {info['area']:,.2f} m² · perimeter {cad.format_length(info['perimeter'])}")
-        self.statusBar().showMessage(f"Area {info['area']:,.2f} m², perimeter {info['perimeter']:.2f} m")
+        from .. import units as _units
+
+        unit = getattr(self.project, "display_unit", "m")
+        area_str = _units.format_area(info["area"], unit=unit)
+        perim_str = cad.format_length(info["perimeter"], unit=unit)
+        self.cmd_bar.log(f"Area = {area_str} · perimeter {perim_str}")
+        self.statusBar().showMessage(f"Area {area_str}, perimeter {perim_str}")
 
     def _cmd_zoom(self):
         how = yield _Ask("choice", "Zoom to", options=[("e", "Extents"), ("s", "Selected")], default="e")
@@ -1919,6 +1930,8 @@ class CadTools:
             return
         up = {0: "auto", 1: "z", 2: "y"}[self.up_axis.currentIndex()]
         unit = self.import_units.currentData()
+        if Path(path).suffix.lower() in OWN_EXTS - NO_UNIT:  # its reader gives metres
+            unit = 1.0
         if unit is None:  # Auto: 3MF files say millimetres, Collada files say their unit; others are metres
             from ..loaders import declared_unit_scale
             unit = declared_unit_scale(path) or 1.0
@@ -1937,6 +1950,10 @@ class CadTools:
 
         def work():
             try:
+                if Path(path).suffix.lower() in IFC_EXTS:  # each wall, window ... as a thing of its own
+                    from ..ifc_import import bring_in
+
+                    return bring_in(prj, path), None
                 return prj.import_model(path, up_axis=up, unit_scale=unit), None
             except Exception as e:  # reported on the main thread, and the queue goes on
                 return None, e
@@ -1959,6 +1976,8 @@ class CadTools:
         self.run_task(f"Importing {Path(path).name}…", work, done)
 
     def _model_imported(self, m, path):
+        if Path(path).suffix.lower() in IFC_EXTS:
+            return self._mt_ifc_imported(m, path)
         self._remember_file(path)
         self._after_model_change()
         self.selected_models = {m.id}
@@ -2014,6 +2033,8 @@ class CadTools:
         if dlg.exec() != QtWidgets.QDialog.Accepted:
             return
         c = dlg.choices()
+        if dlg.everything():
+            return self._fx_dxf_as_drawn(drawing, path, c["layers"], c["unit_scale"])  # ui/file_extras.py
         try:
             new = self.project.import_dxf(drawing, **c)
         except ValueError as e:
@@ -2102,6 +2123,8 @@ class CadTools:
         from .export_dialog import write_exports
 
         prj = self.project
+        if choice.get("only_selected"):
+            prj = self._fx_selected_project()  # ui/file_extras.py
         folder = Path(choice["folder"])
 
         def done(written):

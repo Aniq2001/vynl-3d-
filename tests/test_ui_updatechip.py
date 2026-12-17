@@ -351,7 +351,19 @@ def test_dev_copy_installs_nothing(qapp, monkeypatch, calls):
     acts = {a.text(): a for a in help_menu.actions()}
     assert acts["Get updates automatically"].isCheckable() and not acts["Get updates automatically"].isEnabled()
     acts["Check for updates"].trigger()
-    assert w.statusBar().currentMessage() == "The development copy doesn't update itself"
+    assert "already uses the newest files" in w.statusBar().currentMessage()
+
+    w._may_close = lambda *a: True
+    started = []
+    monkeypatch.setattr(uc, "start_detached", lambda exe, *a, cwd=None: started.append((exe, a, cwd)) or True)
+    monkeypatch.setattr(uc, "_STARTED", 0.0)  # every file is newer than this run
+    monkeypatch.setattr(uc, "_ask_restart", lambda win: False)
+    acts["Check for updates"].trigger()
+    assert "open it again" in w.statusBar().currentMessage() and not started
+    monkeypatch.setattr(uc, "_ask_restart", lambda win: True)
+    acts["Check for updates"].trigger()
+    assert len(started) == 1 and started[0][1] == ("-m", "postterra_sketchmapper")
+    assert (started[0][2] / "postterra_sketchmapper" / "__main__.py").exists()
 
 
 def test_updates_off_installs_nothing(env, win, monkeypatch):

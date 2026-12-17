@@ -319,12 +319,15 @@ class _Mesher:
         parts, owner = shapely.get_parts(geoms, return_index=True)
         tris, mats, norms = [], [], []
         base = len(xyz) + len(self.extra)
-        for tri, i in zip(parts, owner):
-            if shapely.get_type_id(tri) != 3:  # only polygons (triangles)
-                continue
+        # all asked at once: one question to shapely per triangle took longer than cutting them
+        area = shapely.get_type_id(parts) == 3  # only polygons (triangles)
+        parts, owner = parts[area], owner[area]
+        sizes = shapely.get_num_coordinates(parts).astype(np.int64)
+        points = shapely.get_coordinates(parts)[(np.cumsum(sizes) - sizes)[:, None] + np.arange(3)]
+        for tri, i in zip(points.tolist(), owner.tolist()):
             mat, n, u, w, o, lookup = frames[i]
             corners = []
-            for xy in map(tuple, shapely.get_coordinates(tri)[:3]):
+            for xy in map(tuple, tri):
                 row = lookup.get(xy)
                 if row is None:  # a corner the repair made: add it
                     row = lookup[xy] = base

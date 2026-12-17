@@ -47,7 +47,7 @@ LEAVE_OUT = {"pyside6-webengine", "pyside6-pdf", "pip", "setuptools", "wheel"}
 QT_MODULES = {"QtCore", "QtGui", "QtWidgets", "QtNetwork", "QtOpenGL", "QtOpenGLWidgets", "QtSvg", "QtSvgWidgets",
               "QtTest", "QtMultimedia", "QtMultimediaWidgets", "QtPrintSupport", "QtConcurrent", "QtXml", "QtDBus"}
 QT_PLUGIN_DIRS = {"platforms", "imageformats", "iconengines", "styles", "tls", "networkinformation", "multimedia",
-                  "platforminputcontexts"}
+                  "platforminputcontexts", "printsupport"}
 QT_PLUGIN_SKIP = {"qpdf.dll"}  # needs Qt Pdf
 QT_DLL_ALWAYS = {"d3dcompiler_47.dll"}  # loaded by name at run time, not in any import table
 VC_RUNTIME = ["msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
@@ -299,7 +299,7 @@ def build_libraries(out: Path):
 # What the app folder may ship. Anything else under postterra_sketchmapper\ stops a setup build and a live update
 # (tools/publish_update.py uses these too), so a file dropped there by mistake never goes public. The .pyc files and
 # BUILD.txt are made later; _core.pyd is the Rust engine.
-SHIP_SUFFIXES = {".py", ".pyc", ".svg", ".png", ".json", ".ico", ".html", ".geoid", ".txt"}
+SHIP_SUFFIXES = {".py", ".pyc", ".svg", ".png", ".webp", ".json", ".ico", ".html", ".geoid", ".txt"}
 SHIP_NAMES = {"_core.pyd"}
 APP_SKIP_DIRS = {"design_tiles", "__pycache__"}  # drawn again on the PC; Python's own cache
 
@@ -441,12 +441,15 @@ app = QtWidgets.QApplication(sys.argv[:1])
 from postterra_sketchmapper import designs as ds
 from postterra_sketchmapper.ui import designs_panel as dp
 n = 0
+ready = [d.key for d in ds.DESIGNS if dp.ready_picture(d.key) is not None]
 for d in ds.DESIGNS:
+    if d.key in ready:
+        continue
     path = dp._tile_files(d.key, dp.ICON, 2.0)[0]
     path.parent.mkdir(parents=True, exist_ok=True)
     if dp._draw_design(d.key, dp.ICON, 2.0).save(str(path), "PNG"):
         n += 1
-print(n, "of", len(ds.DESIGNS), "design pictures drawn ahead into", path.parent.name)
+print(len(ready), "of", len(ds.DESIGNS), "design pictures ship as they are,", n, "more drawn ahead")
 from postterra_sketchmapper import khubaib as kb
 looks = [o for o in ("",) + kb.OUTFITS if kb.outfit_or_everyday(o) == o]
 cut = sum(kb.save_cutout(kb.cut_files(o)[0], *kb.cut_now(o)) for o in looks)

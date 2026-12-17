@@ -176,6 +176,16 @@ class ZipReader:
     def texture(self, t: dict) -> SurfaceTexture:
         return SurfaceTexture(self._picture(t["file"]), t["tile_w"], t["tile_h"], t.get("name", ""))
 
+    def kept_materials(self, rows) -> list:
+        """The design's own material list (materials.py). Nothing is painted from it, so a damaged row is left out."""
+        out = []
+        for r in rows if isinstance(rows, list) else []:
+            try:
+                out.append(self.texture(r))
+            except Exception:  # noqa: BLE001 - it must not keep the design from opening
+                continue
+        return out
+
     def sticker(self, s: dict) -> Sticker:
         return Sticker(name=s["name"], image=self._picture(s["file"]), center=np.asarray(s["center"]),
                        normal=np.asarray(s["normal"]), width=s["width"], height=s["height"],

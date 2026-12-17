@@ -31,9 +31,9 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from .. import dimensions as _dims
-from . import kinds, linework, section
+from . import kinds, linework, section, settings
 from . import scene as _scene
-from .drawing import CHAR_W, INK, LINE_PITCH, RED, Drawing, Line, Text
+from .drawing import CHAR_W, INK, LINE_PITCH, RED, DimInfo, Drawing, Line, Text
 
 # ---- sizes (paper mm) -------------------------------------------------------------------------------------------------
 ARROW_LEN = 2.5
@@ -51,6 +51,7 @@ TEXT_CLEAR = 1.0  # a text stays centred on its span while its width plus this f
 #                   arrowheads plus this have their arrowheads outside, pointing in
 PAST_END = 1.0  # between the far end and a text moved past it
 TEXT_PAD = 0.1  # round a chain text, kept clear of other texts and lines
+TOTAL = -1  # the number of a chain's total among its spans
 ROW_GAP = 1.0  # between the first and the second row of chain texts
 ROW_SHIFT = 1.0  # steps a second-row text slides along its chain to find room
 ANGLE_SNAP = 1.0  # degrees: a dominant direction this close to the paper's axes is the axes
@@ -88,7 +89,8 @@ _SIDES = (((1.0, 0.0), (0.0, 1.0)), ((1.0, 0.0), (0.0, -1.0)),  # top, bottom: (
 
 
 def fmt_m(x: float) -> str:
-    return f"{x:.2f}"
+    """A length as the sheet writes it: metres with two decimals, unless the sheet has another unit."""
+    return settings.dims().text(x)
 
 
 # ---- small helpers ----------------------------------------------------------------------------------------------------
@@ -196,10 +198,11 @@ def _arrow_pieces(a, b) -> tuple:
     return line, tris
 
 
-def arrow_dimension(a, b, out, text, rgb=INK) -> Drawing:
+def arrow_dimension(a, b, out, text, rgb=INK, feet=None, own_text=False) -> Drawing:
     """A dimension a -> b (view mm): the line, two filled arrowheads whose tips touch a and b (outside, pointing in,
     on a span shorter than two arrowheads and TEXT_CLEAR), and the text along it on the *out* side, reading from the
-    bottom or the right: centred while its width and TEXT_CLEAR fit the span, else just past the far end (b)."""
+    bottom or the right: centred while its width and TEXT_CLEAR fit the span, else just past the far end (b). *feet*: the two points it
+    measures, when the dimension line stands off them. All its parts carry the same DimInfo."""
     d = Drawing()
     a, b = _v2(a), _v2(b)
     if not (np.isfinite(a).all() and np.isfinite(b).all()):
@@ -226,7 +229,11 @@ def arrow_dimension(a, b, out, text, rgb=INK) -> Drawing:
     else:
         pos = b + u * PAST_END + up * side * TEXT_OFF
         align = "left" if float(along @ u) > 0 else "right"
-    d.text("dim", pos, text, DIM_TEXT, ang, align, valign, rgb)
+    t = d.text("dim", pos, text, DIM_TEXT, ang, align, valign, rgb)
+    p, q = (a, b) if feet is None else (_v2(feet[0]), _v2(feet[1]))
+    info = DimInfo(a, b, p, q, text, t.corners().mean(0), ang, settings.current().k, own_text, rgb)
+    for prim in d.prims:
+        prim.dim = info
     return d
 
 
@@ -758,23 +765,29 @@ def plan_chains(ctx) -> None:
 
 
 def _chain_geometry(c: _Chain) -> tuple:
-    """(lines, triangles) of a chain in the plan's frame: its spans, its total, its extension lines."""
-    lines, tris = [], []
-    for sa, sb in zip(c.ks[:-1], c.ks[1:]):
+    """(lines, triangles, whose lines, whose triangles) of a chain in the plan's frame: its spans, its total, its
+    extension lines; whose: the number of the span each is a part of, TOTAL for the total."""
+    lines, tris, of_line, of_tri = [], [], [], []
+    for i, (sa, sb) in enumerate(zip(c.ks[:-1], c.ks[1:])):
         line, tr = _arrow_pieces(c.at(sa, c.wc), c.at(sb, c.wc))
         lines.append(line)
         tris += tr
+        of_line.append(i)
+        of_tri += [i] * len(tr)
     if c.has_total:
         line, tr = _arrow_pieces(c.at(c.ks[0], c.wt), c.at(c.ks[-1], c.wt))
         lines.append(line)
         tris += tr
+        of_line.append(TOTAL)
+        of_tri += [TOTAL] * len(tr)
     last = len(c.ks) - 1
     for i, (s, f) in enumerate(zip(c.ks, c.kf)):
         top = (c.wt if c.has_total and i in (0, last) else c.wc) + EXT_OVER
         start = min(f, c.W) + EXT_GAP
         if top > start:
             lines.append(np.array([c.at(s, start), c.at(s, top)]))
-    return lines, tris
+            of_line.append(min(i, last - 1))
+    return lines, tris, of_line, of_tri
 
 
 class _Placer:
@@ -832,6 +845,7 @@ def _candidates(c: _Chain, sa: float, sb: float, w: float, tw: float, first: boo
 
 def _draw_chains(drawing, chains: list, fr: _Frame, k: float) -> None:
     static_geo = list(fr.parts)
+    style = settings.dims()
     for attempt in range(2):
         geo = [_chain_geometry(c) for c in chains]
         static = static_geo + [LineString(l) for g in geo for l in g[0]] + [Polygon(t) for g in geo for t in g[1]]
@@ -839,17 +853,17 @@ def _draw_chains(drawing, chains: list, fr: _Frame, k: float) -> None:
         jobs = []
         for ci, c in enumerate(chains):
             n = len(c.ks) - 1
-            cm = [round((s - c.ks[0]) / k * 100.0) for s in c.ks]  # stops to the centimetre: the spans add up
-            spans = [(c.ks[0], c.ks[-1], c.wt, True, True, cm[-1])] if c.has_total else []
-            spans += [(sa, sb, c.wc, i == 0, i == n - 1, cm[i + 1] - cm[i])
+            at = [style.steps((s - c.ks[0]) / k) for s in c.ks]  # stops to the last decimal shown: the spans add up
+            spans = [(c.ks[0], c.ks[-1], c.wt, True, True, at[-1], TOTAL)] if c.has_total else []
+            spans += [(sa, sb, c.wc, i == 0, i == n - 1, at[i + 1] - at[i], i)
                       for i, (sa, sb) in enumerate(zip(c.ks[:-1], c.ks[1:]))]
-            for sa, sb, w, is_first, is_last, cents in spans:
-                text = fmt_m(cents / 100.0)
+            for sa, sb, w, is_first, is_last, steps, which in spans:
+                text = style.of_steps(steps)
                 tw = _text_w(text, DIM_TEXT)
-                jobs.append((tw + TEXT_CLEAR > sb - sa, ci, sa, sb, w, is_first, is_last, text, tw))
+                jobs.append((tw + TEXT_CLEAR > sb - sa, ci, sa, sb, w, is_first, is_last, text, tw, which))
         jobs.sort(key=lambda j: j[0])  # texts centred on their spans first; those that don't fit find room round them
         texts, need = [], set()
-        for _short, ci, sa, sb, w, is_first, is_last, text, tw in jobs:
+        for _short, ci, sa, sb, w, is_first, is_last, text, tw, which in jobs:
             c = chains[ci]
             first = got = None
             for s0, s1, w0, w1, leader in _candidates(c, sa, sb, w, tw, is_first, is_last):
@@ -862,23 +876,31 @@ def _draw_chains(drawing, chains: list, fr: _Frame, k: float) -> None:
                 need.add(ci)
                 got = first
             placer.take(c.box(*got[:4]), got[4])
-            texts.append((c, got, text))
+            texts.append((ci, got, text, which))
         grow = [ci for ci in need if chains[ci].has_total and chains[ci].total_off == TOTAL_GAP]
         if attempt or not grow:
             break
         for ci in grow:  # room for a second row of texts between the chain and its total
             chains[ci].total_off = TOTAL_GAP + DIM_TEXT + ROW_GAP
     RT = fr.R.T
-    for lines, tris in geo:
-        for line in lines:
-            drawing.line("dim", line @ RT)
-        for t in tris:
-            drawing.fill("dim", [t @ RT])
-    for c, (s0, s1, w0, w1, leader), text in texts:
+    info = {}
+    for ci, (s0, s1, w0, w1, _leader), text, which in texts:
+        c = chains[ci]
+        i, j, w = (0, len(c.ks) - 1, c.wt) if which == TOTAL else (which, which + 1, c.wc)
+        p, q = (c.at(c.ks[n], min(c.kf[n], c.W)) @ RT for n in (i, j))
+        info[ci, which] = DimInfo(c.at(c.ks[i], w) @ RT, c.at(c.ks[j], w) @ RT, p, q, text,
+                                  c.at((s0 + s1) / 2, (w0 + w1) / 2) @ RT, _text_frame(fr.R @ c.A)[0], k)
+    for ci, (lines, tris, of_line, of_tri) in enumerate(geo):
+        for line, n in zip(lines, of_line):
+            drawing.line("dim", line @ RT).dim = info[ci, n]
+        for t, n in zip(tris, of_tri):
+            drawing.fill("dim", [t @ RT]).dim = info[ci, n]
+    for ci, (s0, s1, w0, w1, leader), text, which in texts:
+        c = chains[ci]
         if leader is not None:
             drawing.line("dim", np.array(leader) @ RT)
         ang = _text_frame(fr.R @ c.A)[0]
-        drawing.text("dim", c.at((s0 + s1) / 2, (w0 + w1) / 2) @ RT, text, DIM_TEXT, ang)
+        drawing.text("dim", c.at((s0 + s1) / 2, (w0 + w1) / 2) @ RT, text, DIM_TEXT, ang).dim = info[ci, which]
 
 
 # ---- labels -----------------------------------------------------------------------------------------------------------
@@ -894,14 +916,14 @@ def room_label(drawing, centre_mm, name, area_m2, size: tuple | None) -> None:
     try:
         area = float(area_m2)
         if math.isfinite(area):
-            rows.append((f"{area:.2f} m²", False))
+            rows.append((settings.dims().area(area), False))
     except (TypeError, ValueError):
         pass
     try:
         if size is not None:
             L, W = float(size[0]), float(size[1])
             if math.isfinite(L) and math.isfinite(W):
-                rows.append((f"{L:.2f} × {W:.2f}", False))
+                rows.append((f"{fmt_m(L)} × {fmt_m(W)}", False))
     except (TypeError, ValueError, IndexError):
         pass
     pitch = DIM_TEXT * LINE_PITCH
@@ -1056,7 +1078,9 @@ def level_marks(ctx) -> None:
         y = float(ctx.to_view(np.array([ax, ay, z]))[0, 1])
         if math.isfinite(y):
             dz = z - base
-            rows.append((y, f"±0.00 {name}" if abs(dz) < 0.005 else f"{dz:+.2f} {name}"))
+            style = settings.dims()
+            zero = abs(dz) * style.per_m < 0.5
+            rows.append((y, f"{'±' + fmt_m(0.0) if zero else style.text(dz, sign=True)} {name}"))
     if not rows:
         return
     length = max(LEVEL_LEN, 3.0 + hw + 1.5 + max(_text_w(t, DIM_TEXT) for _y, t in rows) + 1.0)
@@ -1095,7 +1119,7 @@ def model_dimensions(ctx) -> None:
     keys = {it.key for it in ctx.scene.items}
     picked = ctx.spec.items is not None
     clip = ctx.clip if ctx.spec.kind == "section" else None
-    cut_z = None
+    cut_z, style = None, settings.dims()
     if ctx.clip is not None and _looks_down(ctx):
         try:
             cut_z = float(np.asarray(ctx.clip[0], float).reshape(3)[2])
@@ -1105,6 +1129,8 @@ def model_dimensions(ctx) -> None:
         try:
             a, b, o = (np.asarray(d[n], float).reshape(3) for n in ("a", "b", "offset"))
             text = _dims.dimension_text(d)
+            if not style.is_default:
+                text = str(d.get("text") or "<>").replace("<>", style.text(_dims.length(d)))
             owner = d.get("owner")
         except Exception:
             continue
@@ -1126,12 +1152,15 @@ def model_dimensions(ctx) -> None:
                 continue
         pa, pb, qa, qb = ctx.to_view(np.array([a, b, a + o, b + o]))
         off = qa - pa
-        ctx.drawing.extend(arrow_dimension(qa, qb, off, text))
+        dim = arrow_dimension(qa, qb, off, text, feet=(pa, pb), own_text=bool(d.get("text")))
+        ctx.drawing.extend(dim)
         length = float(np.linalg.norm(off))
         if length > EXT_GAP:
             un = off / length
             for p, q in ((pa, qa), (pb, qb)):
-                ctx.drawing.line("dim", [p + un * EXT_GAP, q + un * EXT_OVER])
+                ext = ctx.drawing.line("dim", [p + un * EXT_GAP, q + un * EXT_OVER])
+                if ext is not None and dim.prims:
+                    ext.dim = dim.prims[0].dim
 
 
 # ---- doors ------------------------------------------------------------------------------------------------------------
@@ -1268,11 +1297,15 @@ def _labels_without_sizes(ctx) -> None:
 
 def for_plan(ctx) -> None:
     """The model's own dimensions, then the chains (round them), building labels and door swings."""
+    if getattr(ctx, "crop", None) is not None:  # a detail shows no chains round the design
+        return _each(ctx, model_dimensions, building_labels, door_swings)
     _each(ctx, model_dimensions, plan_chains, building_labels, door_swings)
 
 
 def for_side(ctx) -> None:
     """Sections and elevations: level marks and the model's own dimensions."""
+    if getattr(ctx, "crop", None) is not None:
+        return _each(ctx, model_dimensions)
     _each(ctx, level_marks, model_dimensions)
 
 

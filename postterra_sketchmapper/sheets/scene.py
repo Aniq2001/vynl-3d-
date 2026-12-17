@@ -35,6 +35,7 @@ class GeomItem:
     footprint: object = None  # a shapely Polygon (world XY) of what the item stands on, or None
     door: dict | None = None
     source: str = ""  # a model's source (e.g. "design:door_panel", "auto:trees")
+    tag: str | None = None  # the tag (layer) it is on, None when its source does not say
 
 
 def is_tree(item) -> bool:
@@ -122,6 +123,11 @@ def _is_terrain(m) -> bool:
     return src.startswith("sandbox:") or src == "auto:terrain"
 
 
+def is_photo(m) -> bool:
+    """A map photo or a photo laid on the ground: never part of a drawing's geometry."""
+    return str(getattr(m, "source", "")).startswith("map-photo:") or (len(m.parts) == 1 and m.parts[0].name == "photo")
+
+
 def _wanted(items, kind):
     if items is None:
         return None
@@ -145,8 +151,9 @@ def _freeze(item):
             arr.flags.writeable = False
 
 
-def gather(prj, items: dict | None = None) -> SceneGeometry:
-    hb, hm = prj.hidden_items()
+def gather(prj, items: dict | None = None, hidden: tuple | None = None) -> SceneGeometry:
+    """*hidden*: (building ids, model ids) to leave out in place of what the project hides now."""
+    hb, hm = prj.hidden_items() if hidden is None else hidden
     key = _cache_key(prj, items, [("b", i) for i in hb] + [("m", i) for i in hm])
     hit = _CACHE.get(key)
     if hit is not None and hit[0]() is prj:
@@ -166,15 +173,14 @@ def gather(prj, items: dict | None = None) -> SceneGeometry:
             F = np.asarray(bm.faces)[sel]
             V = np.asarray(bm.vertices, float)
             out.items.append(GeomItem(("b", b.id), getattr(b, "name", "") or f"Building {b.id}", V[F],
-                                      feature_edges(V, F), float(b.base_z), footprint=b.polygon))
+                                      feature_edges(V, F), float(b.base_z), footprint=b.polygon,
+                                      tag=str(b.layer)))
     # models
     for m in prj.models:
         if m.id in hm or (wm is not None and m.id not in wm and not _is_terrain(m)):
             continue  # a selection limits items only: terrain always goes to the ground list
         src = str(getattr(m, "source", ""))
-        if src.startswith("map-photo:"):
-            continue
-        if len(m.parts) == 1 and m.parts[0].name == "photo":
+        if is_photo(m):
             continue
         Vs, Fs, off = [], [], 0
         for _n, v, f, *_rest in m.world_parts():
@@ -193,7 +199,8 @@ def gather(prj, items: dict | None = None) -> SceneGeometry:
         if len(F) == 0:
             continue
         item = GeomItem(("m", m.id), m.name, V[F], feature_edges(V, F), float(V[F].reshape(-1, 3)[:, 2].min()),
-                        door={"design": src[7:]} if src.startswith("design:door_") else None, source=src)
+                        door={"design": src[7:]} if src.startswith("design:door_") else None, source=src,
+                        tag=str(m.layer))
         (out.ground if _is_terrain(m) else out.items).append(item)
     for fn in list(_SOURCES):
         try:

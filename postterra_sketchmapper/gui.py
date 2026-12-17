@@ -35,6 +35,7 @@ from .loaders import POINT_EXTS, SUPPORTED_EXTS, OutlineFile, PointCloud, load_f
 from .modeling import (edge_geometry, edge_runs, hard_corners, line_ray_param, nearest_edge, ray_plane_z, rectangle,
                        shadow_polygon, snap_point, sun_direction)
 from .outlines import ROOF, WALL, OutlineParams, triangulate_polygon
+from .pbr_materials import apply_pbr_to_vtk_property, reset_vtk_property_default
 from .project import Project
 from .handles import resize_from_point, rotation_from_point, sticker_handles
 from .library import StickerLibrary
@@ -95,11 +96,20 @@ from .ui.protractor_gizmo import ProtractorGizmoTools
 from .ui.texture_position import TexturePositionTools
 from .ui.image_place_tools import ImagePlaceTools
 from .ui.escalator_anim_tools import EscalatorAnimTools
+from .ui.animation_tools import AnimationTools
 from .ui.present_explore_tools import PresentExploreTools
+from .ui.lighting_tools import LightingTools
 from .ui.freemove_tools import FreeMoveTools
 from .ui.rectaxes import RectAxes
 from . import rectdraw
 from .ui.selectmove import SelectMove
+from .ui.face_editing import FaceEditing  # before MoreTools: clicks on faces, Push/Pull on models
+from .ui.face_select import FaceSelect
+from .ui.shape_tools import ShapeTools
+from .ui.more_drawing import MoreDrawing  # before MoreTools: clicks, typed points, and drawing the free lines
+from .ui.more_editing import MoreEditing  # first: it hands on with super() (clicks, typed sizes, Repeat)
+from .ui.more_looks import MoreLooks  # looks, colour by tag, sun study, own shortcut keys, command scripts
+from .ui.more_tools import MoreTools
 from .ui.safe_save import SafeSave  # Ctrl+S, Save as, the backup and the automatic copies
 from .ui.stickertools import StickerTools  # placed stickers: select again, move, grips, Stickers in scene
 from .ui.sizeboxes import SizeBox, SizeBoxes
@@ -179,13 +189,13 @@ CLASS_COLORS[9] = (60, 120, 220)  # water
 STEP_HINTS = {
     "start": "Start · draw with Rectangle (R) or Line (L), open a scan, import a 3D model (Ctrl+I), or type a "
              "command below",
-    "loaded": "Scan open · Model step → Find outlines, then Build 3D blocks",
+    "loaded": "Scan open · ☰ Tools › Auto 3D model does it all, or Find outlines and then Build 3D blocks",
     "outline_file": "Outlines loaded from the file as 3D blocks · Stickers step → add a sticker, "
                     "then click a wall",
     "outline_file_mesh": "Outlines + mesh loaded · put stickers straight on the mesh, or Model step → "
                          "Build 3D blocks to sticker the outlines",
     "outline_file_empty": "No buildings could be made from the lines in this file",
-    "outlines": "Check the outlines, delete the wrong ones, then Build 3D blocks",
+    "outlines": "Check the outlines, delete the wrong ones, then ☰ Tools › Build 3D blocks",
     "built": "Check the heights and names, delete the wrong ones, then go on to Stickers",
     "model": "Click a building or model to select it · edit with the tool rail or type commands below (HELP)",
     "empty": "Empty scene · draw with Rectangle (R) or Line (L), import a 3D model (Ctrl+I), or type HELP below",
@@ -485,7 +495,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, LevelSnapTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, FaceEditing, MoreTools, ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, LevelSnapTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SafeSave, SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
@@ -567,6 +577,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._before = False  # Present's Before: plain buildings, no stickers
         self._cad_state()
         self._sketch_state()
+        self._init_lighting_tools()
 
         central = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(central)
@@ -641,6 +652,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._init_inference_tools()  # SketchUp-style smart inference guides, hover-to-teach & Shift lock
         self._init_pinpoint_tools()  # Live 3D inference pinpoint dots & exact 3D snapping (ui/pinpoint_tools.py)
         self._init_sketch()
+        self._init_animation_tools()  # SketchUp-style scene walkthrough player & export (ui/animation_tools.py)
         self._init_faces()
         self._init_free_rect()  # Move / Rotate a shape drawn on a face, Tab: a turned Rectangle (ui/freerect.py)
         self._init_select_move()  # Select: drag what is selected to move it, arrow keys nudge it (ui/selectmove.py)
@@ -694,6 +706,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._init_large_tool_set()  # SketchUp's Large Tool Set, ☰ View › Toolbars (ui/large_toolset.py)
         self._init_default_tray()  # SketchUp's Default Tray, ☰ Window › Default Tray (ui/default_tray.py)
         self._init_toolbar_customizer()  # Custom icon size (px) & icon arrangement (ui/toolbar_customize.py)
+        self._init_more_tools()  # later groups of functions: files, editing, measuring, looks (ui/more_tools.py)
         self.apply_ui_theme(self._start_theme, by_calendar=self._calendar_pid is not None)
         # a window left open over the change of month follows the calendar (the festive themes)
         self._calendar_timer = QtCore.QTimer(self, interval=10 * 60 * 1000, timeout=self.follow_calendar)
@@ -1074,6 +1087,14 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self.leave_present()
         self.export_dialog()
 
+    def _workflow_chosen(self, i):
+        """☰ Workflow: each entry opens something to see (the steps' own pages went with the Workflow panel)."""
+        self._show_step(i)
+        if i == 0:
+            self.open_project()
+        elif i == 3:
+            self._export_clicked()
+
     def _show_step(self, i):
         """A click on a workflow step: leave Present, then go to the step (never re-opening the removed Workflow dock)."""
         if self.is_presenting:
@@ -1158,9 +1179,13 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self.plotter.set_background(vs.bg, top=vs.bg_top)
         if self.is_presenting:
             self.plotter.set_background(vs.sky_bottom, top=vs.sky_top)
+        elif getattr(self.project, "lighting_preset", "Daylight") != "Daylight":
+            self.sync_scene_lighting(render=False)
         self.present_overlay.retint(name)
         if hasattr(self, "_explore_retint"):
             self._explore_retint(name)
+        if hasattr(self, "_walkthrough_retint"):
+            self._walkthrough_retint(name)
         if hasattr(self, "showcase_card"):
             self.showcase_card.retint(name)
         if getattr(self, "_help_dialog", None) is not None:
@@ -2432,7 +2457,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         for i, name in enumerate(STEPS):
             act = QtGui.QAction(f"{i + 1} · {name}", self, checkable=True,
                                 shortcut=QtGui.QKeySequence(f"Alt+{i + 1}"))
-            act.triggered.connect(lambda _=False, i=i: self._show_step(i))
+            act.triggered.connect(lambda _=False, i=i: self._workflow_chosen(i))
             steps.addAction(act)
             m.addAction(act)
             self.step_actions.append(act)
@@ -2442,6 +2467,10 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             m.addAction(self.tool_actions[mode])
         m.addSeparator()
         m.addAction("Auto 3D model from the scan", lambda: self.auto_model())
+        self.find_outlines_act = m.addAction("Find outlines in the scan", lambda: self.extract_outlines())
+        self.build_blocks_act = m.addAction("Build 3D blocks", lambda: self.build_3d())
+        self.build_blocks_act.setToolTip("Walls and roofs on the outlines found in the scan")
+        self.remove_blocks_act = m.addAction("Remove 3D blocks", lambda: self.clear_3d())
         m.addAction("Roofs from the map (each roof takes the map's photo of its place)",
                     lambda: self.paint_roofs_from_map())
         def _open_manual_roof(*_):
@@ -2881,6 +2910,10 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self.auto_btn.setEnabled(prj.is_point_cloud)
         self.build_btn.setEnabled(bool(prj.buildings))
         self.unbuild_btn.setEnabled(prj.building_mesh is not None)
+        if hasattr(self, "find_outlines_act"):  # the same three in ☰ Tools
+            self.find_outlines_act.setEnabled(self.extract_btn.isEnabled())
+            self.build_blocks_act.setEnabled(prj.data is not None and self.build_btn.isEnabled())
+            self.remove_blocks_act.setEnabled(prj.data is not None and self.unbuild_btn.isEnabled())
         self.refresh_steps()
 
     # ------------------------------------------------------------------ data
@@ -3316,7 +3349,9 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             else:
                 look = ("colour", self._style_colour(o))
             cutout = getattr(o, "model_id", None) in cutouts
-            drawn = (look, self.face_style)
+            pbr = getattr(o, "pbr", None)
+            pbr_key = pbr.key_tuple() if pbr is not None else None
+            drawn = (look, self.face_style, pbr_key)
             # copies that turn to face the camera always get actors of their own
             inst = o.instance if owners[i] is None else None
             key = None if owners[i] is not None else (
@@ -3325,10 +3360,15 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             if same:  # the same surface: one already drawn this way if there is one, else recoloured
                 k = next((k for k in range(len(same) - 1, -1, -1) if same[k][3] == drawn), len(same) - 1)
                 actor, full, name, was = same.pop(k)
-                if was != drawn:  # another face style (making ~500 actors anew for it took a second)
+                if was != drawn:  # another face style or PBR finish
                     actor.texture = tex[1] if textured else None
                     actor.prop.color = "white" if textured else look[1]
-                    actor.prop.opacity = 1.0
+                    if not cutout:
+                        if pbr is not None and self.face_style in ("textured", "shaded"):
+                            apply_pbr_to_vtk_property(actor.GetProperty(), pbr)
+                        else:
+                            reset_vtk_property_default(actor.GetProperty())
+                            actor.prop.color = "white" if textured else look[1]
                     self._style_actor(actor)
                 if inst is not None:
                     shared.keep(o, actor, smooth)
@@ -3353,10 +3393,12 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                         actor = self.plotter.add_mesh(mesh, color=look[1], **common)
                     if inst is not None:
                         shared.first(o, actor, textured, smooth)
-                self._style_actor(actor)
                 if cutout:
                     prop = actor.GetProperty()
                     prop.SetAmbient(1.0), prop.SetDiffuse(0.0), prop.SetSpecular(0.0)
+                elif pbr is not None and self.face_style in ("textured", "shaded"):
+                    apply_pbr_to_vtk_property(actor.GetProperty(), pbr)
+                self._style_actor(actor)
                 full = actor.GetMapper().GetInput()
             self.model_actors.append(actor)
             self._model_meta.append((key, full, name, drawn))
@@ -3429,7 +3471,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         step = 5.0
         cx, cy = round(cx / step) * step, round(cy / step) * step
         size = np.ceil(size / (2 * step)) * 2 * step
-        z = prj.ground_z() - 0.02
+        z = prj.base_ground_z() - 0.02
         vs = self.view_style
         mapped = self.map_on_ground()  # the map's photo lies on the ground: the grid's lines would show through it
         axes = getattr(prj, "axes", None)  # turned drawing axes turn the grid (ui/rectaxes.py)
@@ -3598,7 +3640,10 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._size_boxes = []
         if b is None:
             return
+        from . import units as _units
+
         ring = np.asarray(b.polygon.exterior.coords)[:, :2]
+        unit = getattr(self.project, "display_unit", "m")
         pts, labels = [], []
         side = np.linalg.norm(ring[1:] - ring[:-1], axis=1)
         for run in edge_runs(ring, float(getattr(self, "soften_angle", 20.0))):  # a curve: one label, not one a side
@@ -3607,12 +3652,13 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             at = (p + q) / 2 if len(run) % 2 else p
             pts.append([*at, b.roof_z + 0.4])
             length = float(side[run].sum())
-            labels.append(f"{length:.2f} m" if len(run) == 1 else
-                          f"around {length:.2f} m" if len(run) == len(side) else f"curve {length:.2f} m")
+            fl = _units.format_length(length, unit=unit)
+            labels.append(fl if len(run) == 1 else
+                          f"around {fl}" if len(run) == len(side) else f"curve {fl}")
             self._size_boxes.append(SizeBox(np.array(pts[-1]), "side" if len(run) == 1 else "curve", int(run[0]),
                                             length, labels[-1]))
         pts.append([*ring[0], (b.base_z + b.roof_z) / 2])
-        labels.append(f"height {b.height:.2f} m")
+        labels.append(f"height {_units.format_length(b.height, unit=unit)}")
         self._size_boxes.append(SizeBox(np.array(pts[-1]), "height", -1, float(b.height), labels[-1]))
         vs = self.view_style
         self.plotter.add_point_labels(np.array(pts), labels, name="dims", font_size=13, text_color=vs.label_text,
@@ -3623,9 +3669,11 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         key = id(st)
         if key in self.sticker_actors:
             self.plotter.remove_actor(self.sticker_actors.pop(key), render=False)
+        hid_b, hid_m = self.project.hidden_items()
         iso_b, iso_m = self.edit_hidden_context() if hasattr(self, "edit_hidden_context") else (set(), set())
         if (st.decal is None or len(st.decal.faces) == 0 or st.building_id in self.hidden_ids
-                or st.building_id in iso_b or st.model_id in self.hidden_models or st.model_id in iso_m):
+                or st.building_id in hid_b or st.building_id in iso_b
+                or st.model_id in self.hidden_models or st.model_id in hid_m or st.model_id in iso_m):
             return
         mesh = poly_mesh(st.decal.vertices, st.decal.faces, st.decal.uv)
         actor = self.plotter.add_mesh(mesh, texture=make_texture(st.image, False), color="white",
@@ -3869,7 +3917,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             return QtGui.QColor(c).getRgbF()[:3]
 
         props = []
-        ground = float(self.project.ground_z())
+        ground = float(self.project.base_ground_z())
         z0 = max([b.base_z for b in blds] + [ground])
         zlow = min([b.base_z for b in blds] + [ground])
         # the light grid, 1 / 5 / 10 m apart depending on how big the scene is
@@ -4058,8 +4106,9 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         if not plans:
             return
         prj = self.project
-        blds = [b for b in prj.buildings if b.id not in self.hidden_ids]
-        stickers = [s for s in prj.stickers if s.building_id not in self.hidden_ids]
+        hid_b = set(self.hidden_ids) | set(prj.hidden_items()[0])
+        blds = [b for b in prj.buildings if b.id not in hid_b]
+        stickers = [s for s in prj.stickers if s.building_id not in hid_b]
         selected = set(self._selected_building_ids())
         for v in plans:
             mpp = self._plan_mpp(v)
@@ -6639,6 +6688,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         """Delete key: the sticker selected in its list, else the selected buildings, else the sticker."""
         if self.placed_list.hasFocus() and self.current_sticker() is not None:
             self.delete_sticker()
+        elif self.delete_chosen_faces():  # faces and edges chosen one by one (ui/face_select.py)
+            pass
         elif self.delete_selected_label():  # a measurement, dimension or text label (ui/labelpick.py)
             pass
         elif self.delete_edited_roof() or self.delete_selected_roof():  # just the roof (ui/rooftools.py, roofsel.py)
@@ -6653,6 +6704,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         if self.is_presenting:
             self.leave_present()
         self.cancel_command(quiet=True)
+        if hasattr(self, "stop_walkthrough"):
+            self.stop_walkthrough(restore_camera=False)
         self._roof_project_changed()  # no roof drag, drawing or roof being edited (ui/rooftools.py)
         self.project.new_scene()
         self.selected_models, self.hidden_models = set(), set()
@@ -6667,6 +6720,9 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._sync_model_box()
         self._sync_enabled()
         self.render_model()
+        self.sync_scene_lighting(render=False)
+        self._sync_lighting_panel()
+        self._sync_pbr_panel()
         self._stickers_changed()  # the plan, the chip and the wall bar of the empty scene
         cam = self.plotter.camera
         cam.focal_point, cam.position, cam.up = (0, 0, 0), (40, -60, 45), (0, 0, 1)
@@ -6704,6 +6760,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                 p.remove_all_lights()
                 p.enable_lightkit()
                 self._shadows_on = False
+                self.sync_scene_lighting(render=False)
                 if want_render:
                     p.render()
             return
@@ -6744,6 +6801,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self._sun_fill_light = fill_l
         self._shadows_on = True
         self._sun_vec = vec if el > 0 else None
+        self.sync_scene_lighting(render=False)
         self.render_shadows(render=want_render)
 
     def render_shadows(self, render=True):
@@ -6864,6 +6922,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         row = self.placed_list.currentRow()
         scan = getattr(self.project.data, "turned", None)  # Turn the scan is undone too (turning.py)
         fog = dict(self.project.fog)  # so is a fog change (ui/sketchup_pro_panels.py)
+        prev_preset = self.project.lighting_preset
+        prev_lights = [lt.to_dict() for lt in self.project.scene_lights]
         scenes_before = repr(self.project.scenes)
         if not fn():
             self.statusBar().showMessage(nothing)
@@ -6887,11 +6947,17 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._update_info()
         if self.project.fog != fog:
             self.sync_fog_from_project()
+        if self.project.lighting_preset != prev_preset or [lt.to_dict() for lt in self.project.scene_lights] != prev_lights:
+            self.sync_scene_lighting(render=True)
+        self._sync_lighting_panel()
+        self._sync_pbr_panel()
         if repr(self.project.scenes) != scenes_before:
             if hasattr(self, "_refresh_scenes_bar"):
                 self._refresh_scenes_bar(force=True)
             if hasattr(self, "_scenes_changed"):
                 self._scenes_changed()
+        if hasattr(self, "_sync_walkthrough_ui"):
+            self._sync_walkthrough_ui()
         if hasattr(self, "_outliner_follow"):
             self._outliner_follow()
         self.statusBar().showMessage(done)
@@ -7053,6 +7119,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self._infer_reset(render=False)
         self._cut_interrupted()  # a shape under way belongs to the old project's building
         self._roof_project_changed()  # so does a roof handle drag, and no roof is being edited (ui/rooftools.py)
+        if hasattr(self, "stop_walkthrough"):
+            self.stop_walkthrough(restore_camera=False)
         self.project = prj
         self.selected_models, self.hidden_models = set(), set()
         self.selected_roof = None
@@ -7072,6 +7140,11 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self.reset_view()
         self._hide_history.clear()  # it names the old project's things
         self.sync_fog_from_project()
+        self.sync_scene_lighting(render=True)
+        self._sync_lighting_panel()
+        self._sync_pbr_panel()
+        if hasattr(self, "_sync_walkthrough_ui"):
+            self._sync_walkthrough_ui()
         if hasattr(self, "refresh_outliner"):
             self.refresh_outliner()
         self._suggest_compact()  # a heavy model: say how to make it lighter
@@ -7246,6 +7319,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self.stop_present_explore(restore_camera=False)
         if hasattr(self, "stop_escalator_animations"):
             self.stop_escalator_animations()
+        if hasattr(self, "stop_walkthrough"):
+            self.stop_walkthrough(restore_camera=False)
         self.plotter.close()
         super().closeEvent(e)
 
@@ -7509,7 +7584,7 @@ def selftest(screenshot: str) -> int:
     win.import_model_dialog(str(sample))
     assert len(prj.models) == 1 and prj.models[0].name == "sample", prj.models
     mid = prj.models[0].id
-    assert win.selected_models == {mid} and win.model_box.isVisibleTo(win), "the imported model is not selected"
+    assert win.selected_models == {mid} and not win.model_box.isHidden(), "the imported model is not selected"
     assert any(getattr(o, "model_id", None) == mid for o in win.model_objs), "the model is not drawn"
     assert win.tabs.currentIndex() == 1 and win.summary_card.text() == "1 model", win.summary_card.text()
     assert win.top_bar.step_bar.step_state(0) == "done"
@@ -7740,11 +7815,11 @@ def selftest(screenshot: str) -> int:
     win.dropEvent(QtGui.QDropEvent(QtCore.QPointF(10, 10), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
     prj = win.project
     assert isinstance(prj.data, PointCloud) and Path(prj.source).name == "demo.las", prj.data
-    assert win.points_actor is not None and win.find_btn.isVisibleTo(win), "the scan's points or Find outlines are missing"
+    assert win.points_actor is not None and not win.find_btn.isHidden(), "the scan's points or Find outlines are missing"
     assert not prj.models and win.summary_card.text() == "No buildings yet: Find outlines.", win.summary_card.text()
     win.extract_outlines()
     assert len(prj.buildings) == 3 and prj.building_mesh is None, prj.buildings
-    assert win.build_btn.isVisibleTo(win) and win.summary_card.text().startswith("3 outlines found")
+    assert win.build_blocks_act.isEnabled() and win.summary_card.text().startswith("3 outlines found")
     win.build_3d()
     assert prj.building_mesh is not None and len(win.model_actors) > 0
     print("scan: dropped LAS opened, Find outlines found 3 buildings, Build 3D blocks made them")
@@ -8139,11 +8214,10 @@ def selftest(screenshot: str) -> int:
     win.set_panel_side(win.scene_dock, "right")
     assert win.scene_dock.side == "right"
     win.swap_panels()
-    assert win.scene_dock.side == "left" and win.dock.side == "right"
+    assert win.scene_dock.side == "left"
     QTest.qWait(50)
     free = win.free_view_rect()
-    assert win.scene_dock.geometry().right() < free.left() and win.dock.geometry().left() > free.right(), \
-        "the glass cards did not move with their sides"
+    assert win.scene_dock.geometry().right() < free.left(), "the glass card did not move with its side"
     print("scene tree: select, hide/show and rename OK; panels move left and right")
 
     # split view: three views share the model, can be reordered, and the tools work in each of them
@@ -8244,7 +8318,7 @@ def selftest(screenshot: str) -> int:
     win.top_bar.mode_seg._buttons[1].click()  # Design | Present
     settle()
     assert win.is_presenting and len(win.order) == 1 and win.order[0] is win.main_view
-    hidden = (win.dock, win.scene_dock, win.rail_bar, win.view_bar_widget, win.wall_bar, win.top_bar.step_bar)
+    hidden = (win.scene_dock, win.rail_bar, win.view_bar_widget, win.wall_bar, win.top_bar.step_bar)
     assert not any(w.isVisible() for w in hidden), [type(w).__name__ for w in hidden if w.isVisible()]
     ov = win.present_overlay
     assert ov.isVisible() and ov.title_card.title.text() == win.project.display_title
@@ -8295,7 +8369,7 @@ def selftest(screenshot: str) -> int:
     assert not win.isFullScreen() and win.is_presenting, (win.windowState(), win.is_presenting)
     QTest.keyClick(win, Qt.Key_Escape)  # then Present
     settle()
-    assert not win.is_presenting and win.dock.isVisible() and win.scene_dock.isVisible() and win.rail_bar.isVisible()
+    assert not win.is_presenting and win.scene_dock.isVisible() and win.rail_bar.isVisible()
     assert [v.kind for v in win.order] == kinds_before and win._is_plan(win.order[0]), "Plan + 3D did not come back"
     assert all(a.GetVisibility() for a in win.sticker_actors.values()), "the stickers did not come back"
     assert [o.image is None for o in win.model_objs] == plain_before, "the materials did not come back"
@@ -8313,7 +8387,7 @@ def selftest(screenshot: str) -> int:
     assert win.is_presenting, "F5 did not start Present"
     win.open_data(str(tmp / "selftest.ptsm"))
     settle()
-    assert not win.is_presenting and win.dock.isVisible(), "opening a project did not leave Present"
+    assert not win.is_presenting and win.scene_dock.isVisible(), "opening a project did not leave Present"
     print("present: one big view on a sky, Before hides the stickers, Esc and F5, leaving restores the views")
     win.new_scene()  # nothing in the scene: the plan still draws (the grid)
     QTest.qWait(200)

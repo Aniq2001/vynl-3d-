@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Callable
 import numpy as np
 
 from . import scene as _scene
+from . import settings
 from .drawing import Drawing
 from .model import ViewSpec
 from .scene import SceneGeometry
@@ -40,6 +41,8 @@ class ViewContext:
     drawing: Drawing  # view mm
     scale: int
     segments: list = field(default_factory=list)  # (cls, world a (3,), world b (3,)) of every drawn span
+    scale_text: str | None = None  # a build may say "Not to scale"; None: its scale, "": no scale line
+    crop: object | None = None  # a detail's circle or box (shapely, view mm): only what is in it is drawn
 
     def to_view(self, pts) -> np.ndarray:
         """World points (N, 3) or (3,) to view mm (N, 2); world XY points (N, 2) are taken at z = 0."""
@@ -61,6 +64,8 @@ class ViewKind:
     available: Callable = lambda prj: True  # (prj) -> bool: can this project draw the kind at all
     new_options: Callable | None = None  # (prj, items) -> dict: the options of a view of this kind when it is added
     extent: Callable | None = None  # (prj, spec) -> (width_m, height_m) | None: what the view covers, for its scale
+    listed: bool = True  # in the window's plain "Add view" list; the others have an entry (and a dialog) of their own
+    bare: bool = False  # a picture, a table, a note: no title and no scale under it
 
 
 @dataclass
@@ -70,6 +75,9 @@ class ViewResult:
     label: str
     scale: int
     note: str = ""
+    scale_text: str | None = None  # what stands for its scale: None "Scale 1:n", "" nothing, else this text
+    bare: bool = False  # no title and no scale under it
+    ctx: ViewContext | None = field(default=None, repr=False)  # what it was drawn in
 
 
 # ---- registries -------------------------------------------------------------------------------------------------------
@@ -223,6 +231,20 @@ def view_extent(prj, spec: ViewSpec):
 
 def run_view(prj, spec: ViewSpec) -> tuple[ViewResult, ViewContext | None]:
     """build_view plus the context it was drawn in (None for an unknown kind): for tests and checks."""
+    with settings.use(k=1000.0 / spec.scale if spec.scale else None):
+        return _run_view(prj, spec)
+
+
+def _run_view(prj, spec: ViewSpec) -> tuple[ViewResult, ViewContext | None]:
+    from . import details
+
+    part = None
+    if spec.kind == "detail":  # a part of another view
+        part = spec.options
+        real = details.effective(prj, spec)
+        if real is None:
+            return ViewResult(Drawing(), spec.title or "DETAIL", "Detail", spec.scale, details.GONE), None
+        spec = real
     kind = VIEW_KINDS.get(spec.kind)
     if kind is None:
         res = ViewResult(Drawing(), spec.title or spec.kind.upper(), spec.kind, spec.scale,
@@ -237,6 +259,10 @@ def run_view(prj, spec: ViewSpec) -> tuple[ViewResult, ViewContext | None]:
         cut = section.cut([i for i in sc.items if not i.door], clip[0], clip[1], proj)
     ctx = ViewContext(project=prj, spec=spec, scene=sc, proj=proj, clip=clip, cut=cut, drawing=Drawing(),
                       scale=spec.scale)
+    if part is not None:
+        ctx.crop = details.shape_on(prj, part, ctx)
+        if ctx.crop is None:
+            return ViewResult(Drawing(), spec.title or "DETAIL", "Detail", spec.scale, NOTE_EMPTY), None
     kind.build(ctx)
     for _token, names, fn in list(_CONTRIBUTORS):
         if names is None or kind.name in names:
@@ -244,8 +270,22 @@ def run_view(prj, spec: ViewSpec) -> tuple[ViewResult, ViewContext | None]:
                 fn(ctx)
             except Exception as e:  # a broken extension must not stop a drawing
                 _scene.note(f"contributor {_name(fn)} left out of the {kind.name} view", e)
+    if ctx.crop is not None:
+        ctx.drawing = details.crop_drawing(ctx.drawing, ctx.crop)
     note = "" if ctx.drawing.prims else NOTE_EMPTY
-    return ViewResult(ctx.drawing, spec.title or kind.title(ctx), kind.label, spec.scale, note), ctx
+    if ctx.crop is not None and ctx.drawing.prims:
+        ctx.drawing.line("outline", list(ctx.crop.exterior.coords)[:-1], closed=True)
+    if kind.name not in ("plan", "site") and details.turn(spec):  # those turn their projection (views.py)
+        ctx.drawing = ctx.drawing.turned(details.turn(spec))
+        if ctx.crop is not None:
+            from shapely import affinity
+
+            ctx.crop = affinity.rotate(ctx.crop, details.turn(spec), origin=(0, 0))
+        ctx.proj = details.turned(ctx.proj, details.turn(spec))
+    text = "" if kind.bare and ctx.scale_text is None else ctx.scale_text
+    title = spec.title or ("DETAIL" if part is not None else kind.title(ctx))
+    return ViewResult(ctx.drawing, title, "Detail" if part is not None else kind.label, spec.scale, note, text, kind.bare,
+                      ctx), ctx
 
 
 def build_view(prj, spec: ViewSpec) -> ViewResult:

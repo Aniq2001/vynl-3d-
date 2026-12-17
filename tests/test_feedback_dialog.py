@@ -729,3 +729,15 @@ def test_paste_with_a_copied_link_says_how_to_copy_the_picture(dlg, clip):
     dlg.message_edit.setPlainText("")
     QTest.keyClick(dlg.message_edit, Qt.Key_V, Qt.ControlModifier)  # Ctrl+V in the box still pastes the text
     assert dlg.message_edit.toPlainText() == "https://example.com/picture.png"
+
+
+def test_a_report_about_a_shared_preset_starts_the_message(dlg):
+    """Community's Report… names the preset; what was being written already stays."""
+    fd._start_message(dlg, "")
+    assert dlg.message_edit.toPlainText() == ""
+    fd._start_message(dlg, "Community preset: Teak door (id teak-door-1a2b3c)")
+    assert dlg.message_edit.toPlainText() == "Community preset: Teak door (id teak-door-1a2b3c)"
+    dlg.message_edit.setPlainText("The snow is too slow")
+    fd._start_message(dlg, "Community preset: Teak door")
+    assert dlg.message_edit.toPlainText() == "The snow is too slow\n\nCommunity preset: Teak door"
+    assert not dlg.feedback_sender.sent  # nothing goes before Send

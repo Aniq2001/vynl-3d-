@@ -1091,6 +1091,9 @@ class SketchUpProPanels:
                 if saved_amb is not None and hasattr(r, "SetAmbient"):
                     r.SetAmbient(*saved_amb)
             self._supro_fog_saved_ambient = None
+            shade = getattr(self, "_view_shade", None)
+            if shade is not None:
+                shade.set_fog(None)
             plotter.render()
             return
 
@@ -1121,6 +1124,14 @@ class SketchUpProPanels:
             r.SetBackground2(*bg_top)
             if hasattr(r, "SetAmbient"):
                 r.SetAmbient(*fog_amb)
+
+        # the design itself: clear before Start, the fog's colour past End (view_shade.py). In the background colour it
+        # fades into the sky behind it; in a colour of its own, into exactly that colour.
+        from .. import view_shade
+
+        if view_shade.works()[0]:
+            own = not st.get("use_bg", True)
+            view_shade.of(self).set_fog(start, end, fog_rgb if own else bg_bot, fog_rgb if own else bg_top, not own)
 
         plotter.render()
 

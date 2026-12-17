@@ -425,6 +425,66 @@ quick ways to some others (Designs, Mirror, Tilt, Turn the scan, Rotated Rectang
   every texture and colour off. **Select same material / same tag** (☰ Edit › Select, right-click) and **Show only
   this material** (right-click, ☰ Extensions).
 
+### Files, editing and measuring added from SketchUp, SketchCraft and IngeTrazo
+Every function is in a menu and has a typed command (in brackets). HELP lists them all.
+- **Files › Export other formats:** IFC for Revit, ArchiCAD and other BIM programs (IFC; Edit › Element type says what a
+  thing is, IFCTYPE), FBX (FBX), one web page a client opens in any browser (WEBPAGE), the section cut as an SVG or DXF
+  drawing (SECTIONCUT), a 3D DXF with faces (DXFFACES), SKP with groups, components and tags (SKPOUT) and only what is
+  selected, in any format (EXPORTSELECTION). File › Import SVG drawing… (SVGIN) makes footprints of an SVG's shapes.
+- **File, ways in:** Import DXF asks for *Buildings from outlines* or *Everything as drawn* (lines, curves, faces, blocks,
+  texts and layers); Walls from a plan drawing (PLANWALLS) raises the double wall lines with their doors and windows;
+  Import SKP with its groups and tags (SKPGROUPS).
+- **File:** Earlier versions… (VERSIONS) opens one of the last 10 saves as a copy; Keep a live file for other programs
+  (LIVEFILE) writes a GLB or OBJ again a few seconds after each change. **Edit:** Save Component as a File
+  (SAVECOMPONENT) and Reload Component (RELOADCOMPONENT), which changes every copy.
+- **Edit:** Cut (Ctrl+X), Paste in Place (Ctrl+Alt+V), Repeat the last command (REPEAT), Swap with Another Component
+  (SWAP), Select › Same shape, Everything touching and Invert selection, Reset Scale and Make This Its Own Size.
+- **Tools › More Drawing and Corners:** Ellipse (ELLIPSE 6,4), Smooth Closed Curve (CLOSEDCURVE), Round One Corner
+  (FILLET 0.5), Cut Off One Corner (CHAMFER 0.5), Divide an Edge (DIVIDE 4 or DIVIDE 2.5m).
+- **Tools › Measure and make:** Generate Report with prices, saved as CSV (REPORT), Measure Selection with its volume
+  (MEASURESELECTION), Face Area, Radius, Diameter and Angle Dimension, Cut List with a cutting plan (CUTLIST) and
+  3D Print Check (PRINTCHECK).
+- **View › Camera:** Look Straight at a Face (FACEVIEW).
+- **Tools › Lines, Faces and Curves:** lines anywhere in space, also straight up (LINE3D; arrow keys keep to an axis); a
+  closed flat loop becomes a face (MAKEFACE), which THICKNESS makes solid; join, break, divide and round lines
+  (WELDLINES, BREAKCURVE, DIVIDECURVE, MEETLINES, ROUNDLINES), the centre of an arc (ARCCENTRE), lines where things cross
+  (CROSSLINES), RING, LOFT between outlines, smooth or simplify a model (SMOOTHMODEL, SIMPLIFYMODEL) and SOFTEDGES.
+  Free lines are exported with the 3D outlines as DXF (or LINESDXF).
+- **Tools › Faces and Edges:** models become shapes whose faces can be edited, and back (EDITMODEL, TOMODEL; Push/Pull
+  does it by itself on a model of up to 3,000 faces). In Select a double click takes one face, a triple click the whole
+  object; Select Faces and Edges (PICKFACES) makes one click do it. What is chosen can be moved, pushed, painted, copied,
+  deleted and grown (MOVEFACES, PUSHFACES, PAINTFACES, COPYFACES, DELETEFACES, GROWFACES, CLOSEHOLES). Follow or carve
+  along lines and edges (FOLLOWPATH, CARVEPATH); bend, taper and twist (BENDMODEL, TAPERMODEL, TWISTMODEL); lines onto a
+  terrain and the terrain cut along them (DRAPELINES, CUTTERRAIN); a section cut as a group (SECTIONLINES); a door or
+  window stretched to the opening you click (FITOPENING); UNGLUE and GLUEAGAIN.
+- **Tools › Materials and pictures:** Materials in the model (MATERIALS: change one and every face that has it changes,
+  areas, replace, save the list), RAL Classic colours (RAL, approximate), one picture over the whole selection
+  (SPREADPICTURE), a texture round the walls (WRAPWALLS) and Paint on a surface with a brush (SURFACEPAINT).
+- **Edit › Component options…** (COMPOPTIONS, COMPSETUP): a component with its own sizes, choices, copies and formulas.
+- **File › Import building model (IFC)…** (IFCIN); FBX, 3DS, USDZ and USDA open as other 3D models do; export USDZ (USDZ).
+- **Tools › Scan:** several scans in one design (SCANS, SCANADD), snap to scan points (SCANSNAP), a box or a thin slice of
+  the points (SCANBOX, SCANSLICE, SCANALL), check the model against the scan in colours (CHECKSCAN), cut and fill volumes
+  (CUTFILL) and ground with break lines from survey points (BREAKLINES).
+- **Drawing sheets** (SHEETS): a 3D view or saved view on a sheet (SHEET3D), pictures, your own title block with logo,
+  tables of areas, doors, windows and points (SHEETTABLE), notes with arrows (SHEETNOTE), hatches, any scale and paper
+  size, metres to feet and inches, a whole set in one click (SHEETSET), real dimensions in DXF and printing (SHEETPRINT).
+  Work on the sheet itself with its right-click menus or More: choose (Shift for several), drag, line up, group and lock;
+  sizes by clicks that follow the model; section marks, details, a coordinate grid; lines, shapes and text on the paper;
+  guides; hatches by material, tag or group and from .pat files. Duplicate, rename and drag sheets in their list.
+- **View › Looks:** Soft shading in corners (OCCLUSION 60; not at Low graphics quality), Watermark with a text or your
+  logo (WATERMARK), Colour by tag (COLORTAG) and Saved looks: keep the styles you like under a name (SAVEDLOOK).
+- **Edit › See-through…** (SEETHROUGH): glass or any opacity for walls, a roof, one face or a model, also in exported files.
+- **View › Lifelike view:** shadows that fall on walls and roofs (SUNSHADOW), a computed sky or your own sky picture (SKY),
+  and how the lines look: thick, pencil, past the corners, coloured by tag (EDGELOOK; kept in Saved looks).
+- **View › Matched photos** (MATCHPHOTO): line the model up with a site photo, and put the photo on the faces you see.
+- **File:** a large picture up to 8000 pixels, also with a clear background (BIGPICTURE), and a line drawing without hidden
+  lines as SVG or PDF (LINEDRAWING). Fog now grows with the distance.
+- **View › Sun study…** (SUNSTUDY): pictures of the shadows hour by hour on one page, in clock time, as PNG or PDF.
+- **Edit › Shortcut keys…** (MYKEYS): change any key, with a warning when it is taken; share the list as a file.
+- **Tools › Command scripts** (SCRIPT, RECORDSCRIPT): record what you do and play it again; a script is plain text.
+- **File › Scan and import settings…** (SCANSETTINGS): which way is up and the unit of imported models, how the points
+  look, and the settings for Find outlines. Tools has Find outlines in the scan, Build and Remove 3D blocks.
+
 ## Command line (AutoCAD style)
 
 In the status row, one line (**▴** beside it opens the messages above it; HELP opens them by itself). Type a command
@@ -946,7 +1006,8 @@ for pixel.
 * **Ctrl+S** saves straight to the project file that is open; only a design without a file asks for a name. **Save as…**
   (Ctrl+Shift+S, or type `SAVEAS`) writes it under another name, or as GDB, SLPK, OBJ, KMZ, DAE, SKP or 3DML.
 * **The version before** stays beside the file: saving `house.ptsm` keeps the last one as `house.backup.ptsm`. Open it like
-  any project; Ctrl+S there asks for a name, so the backup is never saved over by hand.
+  any project; Ctrl+S there asks for a name, so the backup is never saved over by hand. Older ones, up to 10 for each
+  project and 2 GB in all, are kept in the app's own folder: File › Earlier versions….
 * **Automatic copy**: while there is unsaved work, a copy is written about every 2 minutes (less often for a design that
   takes long to write), in the app's own folder, never over your file. After a crash or a power cut the next start offers
   it: *Open it*, *Not now* (it asks again next time) or *Delete the copy*.
@@ -1189,11 +1250,12 @@ single faces). Opening an older `.skp` file before the SDK is there opens the sa
 * Shadows fall on the ground only. Sun times are local solar time (12:00 = sun highest), north is +Y.
 * STL, PLY, OFF and 3MF keep colours but not textures; OBJ, GLB/glTF and Collada keep textures. SketchUp files read
   without the SDK come in with colours, not textures.
-* Groups and components: a glued copy stays where it is placed (it doesn't slide along the face later); cut opening
+* Groups and components: a copy glued to a wall slides along it when it is dragged or nudged (MOVE with typed points is free); cut opening
   cuts building walls only, the shape of the component seen from the face, without reveal faces; components that hold
   buildings stay upright; a change to one copy reaches the other copies when the edit ends, not during a drag; groups
   don't have tags of their own. *Always face camera* follows the main 3D view; models cast shadows only as face-camera
-  copies (up to 20,000 triangles). SketchUp files still come in with their own groups and components flattened.
+  copies (up to 20,000 triangles). *Import 3D model…* joins a SketchUp file into one model;
+  *Import SKP with its groups and tags…* keeps them apart.
 * SketchUp's 3D Warehouse is Trimble's online service with no way in for other apps: SketchMapper opens it (in your
   browser or the window's own view) and takes in what you download; it can't search it by itself. Poly Haven
   models over 1 million triangles are left out of the list, and a model file over 3 million triangles is refused.

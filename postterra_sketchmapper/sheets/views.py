@@ -16,6 +16,11 @@ Options read from ViewSpec.options:
 - elevation: "side" (N, E, S, W: the face drawn, default S; the "N" elevation is seen by a viewer standing north
   and looking south, with north turned by the project's location), "hidden".
 - site: "hidden".
+- plan and section: "hatch" (a name of hatches.NAMES, default the 45 degree lines) and "hatch_walls" (thin walls
+  hatched too, not solid grey); section and elevation: "earth" (the ground hatched under its line).
+- plan and site: "sections" (section marks) and "grid" (coordinate grid), drawn by marks.py.
+- all: "labels" (the model's own text labels, notes.model_labels); "turn" (degrees counter-clockwise, details.py).
+Hatches by material, tag or group (hatchrules.py) come before "hatch".
 """
 from __future__ import annotations
 
@@ -27,14 +32,14 @@ from shapely.geometry import LineString
 from shapely.geometry import box as _box
 
 from .. import geo
-from .. import plan as _plan
-from . import annotate, kinds, linework, section
+from . import annotate, details, hatches, hatchrules, kinds, linework, section
 from .drawing import POCHE, Line
 from .edges import DETAIL, EdgeSet, edge_classes
 from .model import SIDES
 
 CUT_ABOVE = 1.2  # m above the lowest base: a ground floor plan
 HATCH_SPACING = 1.5  # mm between the 45 degree lines of a thick cut
+EARTH_DEEP = 6.0  # mm of earth drawn under the ground line
 GROUND_PAST = 2.0  # m the ground line runs past both ends of the design
 RECT_PAD = 1.0  # mm round the frame handed to the hidden-line engine
 UNDER_CUT = 0.05  # mm: a seen span this far inside a cut face lies under the cut material (hidden)
@@ -112,30 +117,56 @@ def _massing(key) -> bool:
     return isinstance(key, tuple) and key[:1] == ("b",)
 
 
+def _tags(ctx) -> dict:
+    return {i.key: i.tag for i in ctx.scene.items}
+
+
 def _cut_faces(ctx) -> None:
     """Walls (thin regions) solid grey, thicker cuts hatched at 45 degrees; all on the hatch class. Typed buildings'
     regions are left white (_massing): a hatched block would cover the room walls drawn inside it."""
     cut = ctx.cut
     if cut is None or not cut.regions:
         return
-    mass = []
-    for r in cut.regions:
+    mass: dict = {}  # tag -> polygons
+    ruled: dict = {}  # (hatch, tag) -> polygons: what the project's hatch rules say (hatchrules.py)
+    name, walls = ctx.spec.options.get("hatch"), bool(ctx.spec.options.get("hatch_walls"))
+    tags = _tags(ctx)
+    finder, items = hatchrules.Finder(ctx), {i.key: i for i in ctx.scene.items}
+    regions = [(r, r.polygon) for r in cut.regions]
+    if ctx.crop is not None:  # a detail: only what is in it
+        regions = [(r, q) for r, p in regions for q in hatches.valid([p.intersection(ctx.crop)])]
+    if finder.rules:
+        regions, all_regions = [], regions
+        for r, poly in all_regions:
+            parts = finder.parts(items[r.key]) if r.key in items else []
+            got, left = hatchrules.split(poly, parts) if parts else ([], [poly])
+            for hatch, polys in got:
+                ruled.setdefault((hatch, tags.get(r.key)), []).extend(polys)
+            regions += [(r, p) for p in left]
+    for r, poly in regions:
         if _massing(r.key):
             continue
-        poly = r.polygon
-        rings = [np.asarray(poly.exterior.coords, float)] + [np.asarray(h.coords, float) for h in poly.interiors]
-        if r.thin:
-            ctx.drawing.fill("hatch", rings, POCHE)
+        if r.thin and not walls:
+            rings = [np.asarray(poly.exterior.coords, float)] + [np.asarray(h.coords, float) for h in poly.interiors]
+            f = ctx.drawing.fill("hatch", rings, POCHE)
+            if f is not None:
+                f.tag = tags.get(r.key)
         else:
-            mass.append((rings[0], rings[1:]))
-    for a, b in _plan.hatch_lines(mass, HATCH_SPACING):
-        ctx.drawing.line("hatch", [a, b])
+            mass.setdefault(tags.get(r.key), []).append(poly)
+    for hatch, tag, polys in [(name, t, p) for t, p in mass.items()] + [(h, t, p) for (h, t), p in ruled.items()]:
+        for line in hatches.lines(hatch, polys, HATCH_SPACING):
+            got = ctx.drawing.line("hatch", line)
+            if got is not None:
+                got.tag = tag
 
 
 def _cut_lines(ctx) -> None:
     if ctx.cut is not None:
-        for line in ctx.cut.lines:
-            ctx.drawing.line("cut", line)
+        tags, keys = _tags(ctx), ctx.cut.keys
+        for i, line in enumerate(ctx.cut.lines):
+            got = ctx.drawing.line("cut", line)
+            if got is not None and i < len(keys):
+                got.tag = tags.get(keys[i])
 
 
 def _under_cut(ctx):
@@ -175,13 +206,21 @@ def _edge_lines(ctx, items, extra_detail=None) -> None:
     es = EdgeSet.concat([i.edges for i in items])
     E = np.stack([es.a, es.b], axis=1) if len(es) else np.zeros((0, 2, 3))
     detail = edge_classes(es, proj.look) == DETAIL
+    tags = [i.tag for i in items] + [ctx.scene.ground[0].tag if len(ctx.scene.ground) else None]
+    owner = np.repeat(np.arange(len(items)), [len(i.edges) for i in items])
     if extra_detail is not None and len(extra_detail):
         E = np.concatenate([E, np.asarray(extra_detail, float).reshape(-1, 2, 3)])
         detail = np.concatenate([detail, np.ones(len(extra_detail), bool)])
+        owner = np.concatenate([owner, np.full(len(extra_detail), len(items))])
     if len(E) == 0:
         return
     tris = _all_tris(items)
     rect = _frame(proj, np.concatenate([tris.reshape(-1, 3), E.reshape(-1, 3)]))
+    if ctx.crop is not None:  # a detail: nothing outside it is worked out
+        b = ctx.crop.bounds
+        rect = (max(rect[0], b[0]), max(rect[1], b[1]), min(rect[2], b[2]), min(rect[3], b[3]))
+        if rect[2] - rect[0] < 0.01 or rect[3] - rect[1] < 0.01:
+            return
     sp = linework.hidden_spans(tris, E, proj, rect, ctx.clip)
     if len(sp) == 0:
         return
@@ -218,7 +257,7 @@ def _edge_lines(ctx, items, extra_detail=None) -> None:
     prims, segs = ctx.drawing.prims, ctx.segments
     for cls, sel in groups:
         for i in np.flatnonzero(sel):
-            prims.append(Line(cls, np.array([pa[i], pb[i]])))
+            prims.append(Line(cls, np.array([pa[i], pb[i]]), tag=tags[owner[idx[s[i]]]]))
             segs.append((cls, qa[i], qb[i]))
 
 
@@ -231,6 +270,18 @@ def _clip_x(pts, x0, x1) -> list:
     got = LineString(pts).intersection(_box(x0, lo, x1, hi))
     return [np.asarray(g.coords, float) for g in shapely.get_parts(got)
             if g.geom_type == "LineString" and g.length > 0]
+
+
+def _ground_piece(ctx, piece) -> bool:
+    """One run of the ground line, with the earth under it when options["earth"]."""
+    if ctx.drawing.line("cut", piece) is None:
+        return False
+    if ctx.spec.options.get("earth"):
+        band = shapely.union_all([shapely.Polygon([a, b, b - (0.0, EARTH_DEEP), a - (0.0, EARTH_DEEP)])
+                                  for a, b in zip(piece[:-1], piece[1:]) if abs(a[0] - b[0]) > 1e-6], grid_size=1e-6)
+        for line in hatches.lines("earth", [p for p in shapely.get_parts(band) if p.geom_type == "Polygon"]):
+            ctx.drawing.line("hatch", line)
+    return True
 
 
 def _ground_line(ctx, origin, normal, extent_tris) -> None:
@@ -249,10 +300,10 @@ def _ground_line(ctx, origin, normal, extent_tris) -> None:
         loops, opens = section.chain_loops(segs)
         for chain in [np.vstack([lp, lp[:1]]) for lp in loops] + list(opens):
             for piece in _clip_x(proj.to_view(chain), x0, x1):
-                drew = ctx.drawing.line("cut", piece) is not None or drew
+                drew = _ground_piece(ctx, piece) or drew
     if not drew:
         y = float(proj.to_view(np.array([[*proj.anchor[:2], sc.lowest_base]]))[0, 1])
-        ctx.drawing.line("cut", [[x0, y], [x1, y]])
+        _ground_piece(ctx, np.array([[x0, y], [x1, y]]))
 
 
 # ---- plan -----------------------------------------------------------------------------------------------------------
@@ -264,7 +315,7 @@ def _cut_above(spec) -> float:
 def _plan_setup(prj, spec, sc):
     z = sc.lowest_base + _cut_above(spec)
     mid = _middle(sc)
-    proj = linework.Projection.plan((mid[0], mid[1], z), spec.scale)
+    proj = details.turned(linework.Projection.plan((mid[0], mid[1], z), spec.scale), details.turn(spec))
     return proj, ((0.0, 0.0, z), (0.0, 0.0, -1.0))
 
 
@@ -352,7 +403,7 @@ def _elevation_title(ctx) -> str:
 
 def _site_setup(prj, spec, sc):
     mid = _middle(sc, with_ground=True)
-    return linework.Projection.plan(mid, spec.scale), None
+    return details.turned(linework.Projection.plan(mid, spec.scale), details.turn(spec)), None
 
 
 def _site_extent(prj, spec):

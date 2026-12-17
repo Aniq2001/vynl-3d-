@@ -47,11 +47,41 @@ def _pts(p) -> np.ndarray:
 
 
 @dataclass(eq=False)
+class DimInfo:
+    """The dimension some primitives draw together (their ``dim``), so a DXF can have a real DIMENSION in their place:
+    a and b are the arrow tips, p and q the points measured (where the extension lines start), all in mm; text as it
+    is shown, and at where its middle sits. k: mm on paper per metre."""
+    a: np.ndarray
+    b: np.ndarray
+    p: np.ndarray
+    q: np.ndarray
+    text: str = ""
+    at: np.ndarray | None = None
+    angle: float = 0.0  # of the text, degrees
+    k: float = 10.0
+    own_text: bool = False  # words of the user's own, not just the length
+    rgb: tuple = INK
+
+    def moved(self, d) -> DimInfo:
+        return replace(self, a=self.a + d, b=self.b + d, p=self.p + d, q=self.q + d,
+                       at=None if self.at is None else self.at + d)
+
+    def grown(self, f: float, d) -> DimInfo:
+        """f times as big, then moved by d: for a drawing at another size (k is then its units per metre)."""
+        return replace(self, a=self.a * f + d, b=self.b * f + d, p=self.p * f + d, q=self.q * f + d,
+                       at=None if self.at is None else self.at * f + d, k=self.k * f)
+
+
+@dataclass(eq=False)
 class Line:
     cls: str
     pts: np.ndarray  # (N, 2)
     closed: bool = False
     rgb: tuple = INK
+    dim: DimInfo | None = None  # the dimension it is a part of
+    tag: str | None = None  # the tag (layer) of the thing it draws, for drawings at true size
+    weight: float | None = None  # a pen of its own, mm (None: its class's)
+    dash: tuple | None = None  # mm on, mm off, ... of its own (None: its class's)
 
     def __post_init__(self):
         _check_cls(self.cls)
@@ -64,6 +94,8 @@ class Fill:
     cls: str
     rings: list  # [(N, 2)]
     rgb: tuple = INK
+    dim: DimInfo | None = None
+    tag: str | None = None
 
     def __post_init__(self):
         _check_cls(self.cls)
@@ -81,6 +113,8 @@ class Text:
     valign: str = "middle"  # bottom | middle | top
     rgb: tuple = INK
     bold: bool = False
+    dim: DimInfo | None = None
+    tag: str | None = None
 
     def __post_init__(self):
         _check_cls(self.cls)
@@ -116,6 +150,32 @@ class Logo:
         self.rect = tuple(float(v) for v in self.rect)
 
 
+@dataclass(eq=False)
+class Picture:
+    """A picture (H, W, 3 or 4) uint8 drawn into rect = (x0, y0, x1, y1), filling it."""
+    rect: tuple
+    image: np.ndarray
+    name: str = "Picture"
+    angle: float = 0.0  # degrees counter-clockwise, turned about the middle of rect
+    cls: ClassVar[str] = "sheet"
+
+    def __post_init__(self):
+        self.rect = tuple(float(v) for v in self.rect)
+
+    def corners(self) -> np.ndarray:
+        x0, y0, x1, y1 = self.rect
+        c = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+        return (np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]) - c) @ turn_matrix(self.angle).T + c
+
+
+def turn_matrix(deg: float) -> np.ndarray:
+    """(2, 2) turning points counter-clockwise by deg: p @ turn_matrix(deg).T; exact on the quarter turns."""
+    q = float(deg) % 360.0
+    c, s = {0.0: (1.0, 0.0), 90.0: (0.0, 1.0), 180.0: (-1.0, 0.0), 270.0: (0.0, -1.0)}.get(
+        q, (math.cos(math.radians(q)), math.sin(math.radians(q))))
+    return np.array([[c, -s], [s, c]])
+
+
 def _ok(a) -> bool:
     return bool(np.isfinite(a).all())
 
@@ -135,13 +195,13 @@ class Drawing:
         self.prims.extend(other.prims if isinstance(other, Drawing) else other)
         return self
 
-    def line(self, cls, pts, closed=False, rgb=INK) -> Line | None:
+    def line(self, cls, pts, closed=False, rgb=INK, weight=None, dash=None) -> Line | None:
         """A polyline; nothing is added (None) when it has fewer than 2 points or a point is not finite."""
         _check_cls(cls)
         p = _pts(pts)
         if len(p) < 2 or not _ok(p):
             return None
-        return self.add(Line(cls, p, closed, tuple(rgb)))
+        return self.add(Line(cls, p, closed, tuple(rgb), weight=weight, dash=dash))
 
     def fill(self, cls, rings, rgb=INK) -> Fill | None:
         """An even-odd filled area; rings with fewer than 3 points or a point that is not finite are left out,
@@ -165,17 +225,58 @@ class Drawing:
     def moved(self, dx, dy) -> Drawing:
         """A copy with every primitive shifted by (dx, dy); this drawing is left as it was."""
         d = np.array([dx, dy], float)
-        out = []
+        out, dims = [], {}
+
+        def dim(p):  # the parts of one dimension stay parts of one dimension
+            if p.dim is None:
+                return None
+            if id(p.dim) not in dims:
+                dims[id(p.dim)] = p.dim.moved(d)
+            return dims[id(p.dim)]
+
         for p in self.prims:
             if isinstance(p, Line):
-                out.append(replace(p, pts=p.pts + d))
+                out.append(replace(p, pts=p.pts + d, dim=dim(p)))
             elif isinstance(p, Fill):
-                out.append(replace(p, rings=[r + d for r in p.rings]))
+                out.append(replace(p, rings=[r + d for r in p.rings], dim=dim(p)))
             elif isinstance(p, Text):
-                out.append(replace(p, pos=p.pos + d))
+                out.append(replace(p, pos=p.pos + d, dim=dim(p)))
+            elif isinstance(p, Picture):
+                x0, y0, x1, y1 = p.rect
+                out.append(replace(p, rect=(x0 + dx, y0 + dy, x1 + dx, y1 + dy)))
             elif isinstance(p, Logo):
                 x0, y0, x1, y1 = p.rect
                 out.append(Logo((x0 + dx, y0 + dy, x1 + dx, y1 + dy)))
+            else:
+                out.append(p)
+        return Drawing(out)
+
+    def turned(self, deg: float) -> Drawing:
+        """A copy turned counter-clockwise by deg about (0, 0), its texts and pictures with it."""
+        R = turn_matrix(deg).T
+        out, dims = [], {}
+
+        def dim(p):
+            i = p.dim
+            if i is None:
+                return None
+            if id(i) not in dims:
+                dims[id(i)] = replace(i, a=i.a @ R, b=i.b @ R, p=i.p @ R, q=i.q @ R,
+                                      at=None if i.at is None else i.at @ R, angle=i.angle + deg)
+            return dims[id(i)]
+
+        for p in self.prims:
+            if isinstance(p, Line):
+                out.append(replace(p, pts=p.pts @ R, dim=dim(p)))
+            elif isinstance(p, Fill):
+                out.append(replace(p, rings=[r @ R for r in p.rings], dim=dim(p)))
+            elif isinstance(p, Text):
+                out.append(replace(p, pos=p.pos @ R, angle=p.angle + deg, dim=dim(p)))
+            elif isinstance(p, Picture):
+                x0, y0, x1, y1 = p.rect
+                d = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+                d = d @ R - d
+                out.append(replace(p, rect=(x0 + d[0], y0 + d[1], x1 + d[0], y1 + d[1]), angle=p.angle + deg))
             else:
                 out.append(p)
         return Drawing(out)
@@ -189,6 +290,8 @@ class Drawing:
             elif isinstance(p, Fill):
                 parts.extend(p.rings)
             elif isinstance(p, Text):
+                parts.append(p.corners())
+            elif isinstance(p, Picture):
                 parts.append(p.corners())
             elif isinstance(p, Logo):
                 x0, y0, x1, y1 = p.rect

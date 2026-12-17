@@ -16,6 +16,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from .. import cad, units
 from ..groups import GLUE_CHOICES, GLUE_LABELS
 from . import motion, store
 from .designs_panel import DesignsPanel
@@ -42,6 +43,8 @@ PANELS = (  # key, title, Tabler icon, tooltip
     ("materials", "Materials", "palette", "Pick a material, then click faces with the Paint tool"),
     ("styles", "Styles", "brush", "Face style, edges, background"),
     ("tags", "Tags", "tag", "Tags (layers): show, hide, lock and colour groups of things"),
+    ("storeys", "Levels / Storeys", "floorplan", "Multi-storey floors and levels: active drawing height, visibility, "
+                                                 "solo, floor slabs and duplicate level up"),
     ("shadows", "Shadows", "shadow", "Sun and shadows for a place, day and time"),
     ("fog", "Fog", "sun", "Atmospheric distance fog for the 3D view"),
     ("scenes", "Scenes", "movie", "Saved views: add, update, rename, go to"),
@@ -225,7 +228,8 @@ class TrayPanels:
             act.toggled.connect(lambda on, k=key: self._tray_toggled(k, on))
             group.addAction(act)
             self.tray_actions[key] = act
-        self.tray_rail = ToolRail([self.scene_act, None] + [self.tray_actions[k] for k, *_ in PANELS])
+        # Levels / Storeys opens from the Window menu: one icon more and Fit, Show and the view picker lose the tool row
+        self.tray_rail = ToolRail([self.scene_act, None] + [self.tray_actions[k] for k, *_ in PANELS if k != "storeys"])
         self.tray_rail.setObjectName("TrayRail")
         # it never stretches sideways: lying on the top it sits straight after the tools, not across the window
         self.tray_rail.setSizePolicy(QtWidgets.QSizePolicy.Maximum, QtWidgets.QSizePolicy.Preferred)
@@ -245,6 +249,7 @@ class TrayPanels:
                     "components": self._tray_components, "stickers": self._tray_stickers,  # ui/stickertools.py
                     "instructor": self._tray_instructor, "library": self._tray_library,
                     "materials": self._tray_materials, "styles": self._tray_styles, "tags": self._tray_tags,
+                    "storeys": self._tray_storeys,
                     "shadows": self._tray_shadows, "fog": self._tray_fog, "scenes": self._tray_scenes,
                     "display": self._tray_display, "soften": self._tray_soften, "modelinfo": self._tray_modelinfo}
         for key, title, _icon, _tip in PANELS:
@@ -391,7 +396,7 @@ class TrayPanels:
     def refresh(self):
         """Fill in the open panel again if what it shows has changed."""
         key = self.current_panel()
-        if key is None or not self.tray_dock.isVisible():
+        if key is None or not self.tray_dock.isVisibleTo(self):
             return
         fill = getattr(self, f"_fill_{key}", None)
         if fill is None:
@@ -414,7 +419,8 @@ class TrayPanels:
             return base + sel + (tuple(sorted(self.hidden_ids)), tuple(sorted(self.hidden_models)),
                                  tuple(sorted(getattr(self, "hidden_roof_ids", ()))), label,
                                  measures, (tuple(gl), tuple(gp)),
-                                 getattr(self, "selected_roof", None))  # a roof selected on its own (roofsel.py)
+                                 getattr(self, "selected_roof", None), getattr(prj, "display_unit", "m"),
+                                 getattr(prj, "active_storey_id", None))  # a roof selected on its own (roofsel.py)
         if key == "outliner":
             return base + sel + (
                 tuple(sorted(getattr(self, "hidden_ids", ()))),
@@ -443,11 +449,22 @@ class TrayPanels:
         if key == "tags":
             return base + tuple((lay.name, lay.visible, lay.locked, lay.color) for lay in prj.layers) + (
                 prj.current_layer,)
+        if key == "storeys":
+            return base + (
+                getattr(prj, "display_unit", "m"),
+                getattr(prj, "active_storey_id", None),
+                tuple((s.id, s.name, s.elevation, s.height, s.visible, s.locked)
+                      for s in getattr(prj, "storeys", ())),
+                len(prj.buildings),
+                len(getattr(prj, "rooms", ())),
+            )
         if key == "scenes":
-            return base + (getattr(self, "_current_scene", None),) + tuple(
+            anim_sig = tuple(sorted(getattr(prj, "animation_settings", {}).items()))
+            return base + (getattr(self, "_current_scene", None), anim_sig) + tuple(
                 (
                     s.get("id", ""),
                     s["name"],
+                    bool(s.get("include_in_animation", True)),
                     bool(s.get("include_camera", True)),
                     bool(s.get("include_hidden", True)),
                     bool(s.get("include_tags", True)),
@@ -468,11 +485,24 @@ class TrayPanels:
             )
         if key == "modelinfo":
             return base + (prj.title, prj.description, len(prj.buildings), len(prj.models), len(prj.groups),
-                           str(prj.location.to_dict()))
+                           str(prj.location.to_dict()), getattr(prj, "display_unit", "m"),
+                           len(getattr(prj, "storeys", ())))
         if key == "library":
             return (str(self._library_dir()),)
         if key == "styles":
             return (self.face_style, self.theme_name)
+        if key == "materials":
+            return base + sel + (len(getattr(prj, "pbr_overrides", {})), repr(getattr(prj, "pbr_overrides", {})))
+        if key == "display":
+            lights_sig = tuple(
+                (lt.id, lt.enabled, lt.kelvin, lt.intensity, lt.cone_angle)
+                for lt in getattr(prj, "scene_lights", ())
+            )
+            return base + (
+                getattr(prj, "lighting_preset", "Daylight"),
+                bool(getattr(self, "show_light_gizmos", True)),
+                lights_sig,
+            )
         return base
 
     # ------------------------------------------------------------------ Entity Info
@@ -546,11 +576,18 @@ class TrayPanels:
             name.setPlaceholderText(f"Building #{b.id}")
             name.editingFinished.connect(lambda: (prj.rename_building(b.id, name.text()), self._refresh_building_list(),
                                                   self._tree_timer.start()) if name.text() != b.name else None)
+            unit = getattr(prj, "display_unit", "m")
             form.addRow("Name", name)
             form.addRow("Tag", self._tag_combo(bids, mids))
-            form.addRow("Area", QtWidgets.QLabel(f"{b.area:,.1f} m²"))
-            form.addRow("Height", QtWidgets.QLabel(f"{b.height:.2f} m"))
-            form.addRow("Base", QtWidgets.QLabel(f"{b.base_z:.2f} m"))
+            form.addRow("Area", QtWidgets.QLabel(units.format_area(b.area, unit=unit, decimals=1)))
+            form.addRow("Height", QtWidgets.QLabel(units.format_length(b.height, unit=unit)))
+            form.addRow("Base", QtWidgets.QLabel(units.format_length(b.base_z, unit=unit)))
+            if getattr(prj, "storeys", None):
+                from .. import storeys as _st_mod
+
+                lvl = next((s.name for s in prj.storeys if _st_mod.building_on_storey(b, s)), None)
+                if lvl is not None:
+                    form.addRow("Level", QtWidgets.QLabel(lvl))
             shape = "Faces (shaped)" if b.solid is not None else "Block"
             if b.roof is not None:  # a roof piece of its own (roofs.py)
                 from ..roofs import LABELS
@@ -570,7 +607,13 @@ class TrayPanels:
             form.addRow("Tag", self._tag_combo(bids, mids))
             lo, hi = m.bounds()
             e = np.asarray(hi) - np.asarray(lo)
-            form.addRow("Size", QtWidgets.QLabel(f"{e[0]:.2f} × {e[1]:.2f} × {e[2]:.2f} m"))
+            unit = getattr(prj, "display_unit", "m")
+            if unit == "m":
+                size_text = f"{e[0]:.2f} × {e[1]:.2f} × {e[2]:.2f} m"
+            else:
+                size_text = (f"{units.format_length(e[0], unit=unit)} × {units.format_length(e[1], unit=unit)} × "
+                             f"{units.format_length(e[2], unit=unit)}")
+            form.addRow("Size", QtWidgets.QLabel(size_text))
             form.addRow("Triangles", QtWidgets.QLabel(f"{m.triangles:,}"))
             pieces = sum(1 for p in m.parts if len(p.faces))
             if pieces > 1:
@@ -996,8 +1039,14 @@ class TrayPanels:
         self.mat_note.setWordWrap(True)
         self.mat_note.setProperty("muted", True)
         lay.addWidget(self.mat_note)
+        if hasattr(self, "_build_pbr_materials_section"):
+            self._build_pbr_materials_section(lay)
         self._ambientcg_box(lay)  # Free materials (ambientCG)
         self._map_paint_card(lay)  # Roofs from the map
+
+    def _fill_materials(self):
+        if hasattr(self, "_sync_pbr_panel"):
+            self._sync_pbr_panel()
 
     def _ambientcg_box(self, lay):
         """Free materials from ambientCG.com (CC0): search, then a click paints with one at its real size."""
@@ -1354,6 +1403,271 @@ class TrayPanels:
         if at >= 0:
             home.insertWidget(at, link)
 
+    # ------------------------------------------------------------------ Levels / Storeys
+    def _tray_storeys(self, lay):
+        self._storey_busy = False
+        self.storey_active_label = QtWidgets.QLabel("Working level: Ground (default)")
+        self.storey_active_label.setWordWrap(True)
+        self.storey_active_label.setProperty("muted", True)
+        lay.addWidget(self.storey_active_label)
+
+        self.storey_tree = QtWidgets.QTreeWidget()
+        self.storey_tree.setObjectName("StoreyTree")
+        self.storey_tree.setHeaderLabels(["Level", "Z", "Height"])
+        self.storey_tree.setRootIsDecorated(False)
+        self.storey_tree.setUniformRowHeights(True)
+        self.storey_tree.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.storey_tree.setMinimumHeight(130)
+        hdr = self.storey_tree.header()
+        hdr.setStretchLastSection(False)
+        hdr.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        hdr.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeToContents)
+        self.storey_tree.itemChanged.connect(self._storey_item_changed)
+        self.storey_tree.itemDoubleClicked.connect(self._storey_item_double_clicked)
+        lay.addWidget(self.storey_tree)
+
+        hrow = QtWidgets.QHBoxLayout()
+        hrow.addWidget(QtWidgets.QLabel("Height"))
+        self.storey_height_edit = QtWidgets.QLineEdit("3.0m")
+        self.storey_height_edit.setPlaceholderText("e.g. 3m, 10', 10'6\"")
+        self.storey_height_edit.setToolTip("Floor-to-floor height for new levels (supports m, cm, mm, ft, in, e.g. 10'6\")")
+        hrow.addWidget(self.storey_height_edit, 1)
+        lay.addLayout(hrow)
+
+        grid = QtWidgets.QGridLayout()
+        grid.setSpacing(5)
+        self.storey_add_btn = QtWidgets.QPushButton("Add Level")
+        self.storey_add_btn.setToolTip("Add a new storey level above the top level (starts with Ground Floor)")
+        self.storey_add_btn.clicked.connect(self._storey_add_clicked)
+
+        self.storey_active_btn = QtWidgets.QPushButton("Set Active")
+        self.storey_active_btn.setToolTip("Draw new buildings at this level's Z elevation")
+        self.storey_active_btn.clicked.connect(self._storey_set_active_clicked)
+
+        self.storey_solo_btn = QtWidgets.QPushButton("Solo")
+        self.storey_solo_btn.setToolTip("Show only the selected level and hide all other levels")
+        self.storey_solo_btn.clicked.connect(self._storey_solo_clicked)
+
+        self.storey_show_all_btn = QtWidgets.QPushButton("Show All")
+        self.storey_show_all_btn.setToolTip("Make every level visible")
+        self.storey_show_all_btn.clicked.connect(self._storey_show_all_clicked)
+
+        self.storey_slab_btn = QtWidgets.QPushButton("Add Slab")
+        self.storey_slab_btn.setToolTip("Add a structural floor/roof slab at this level's Z elevation")
+        self.storey_slab_btn.clicked.connect(self._storey_add_slab_clicked)
+
+        self.storey_dup_btn = QtWidgets.QPushButton("Duplicate Up")
+        self.storey_dup_btn.setToolTip("Copy all buildings and rooms on this level up onto a new upper level")
+        self.storey_dup_btn.clicked.connect(self._storey_duplicate_up_clicked)
+
+        self.storey_del_btn = QtWidgets.QPushButton("Delete Level")
+        self.storey_del_btn.setToolTip("Remove the selected level (buildings stay in the model)")
+        self.storey_del_btn.clicked.connect(self._storey_delete_clicked)
+
+        self.storey_clear_active_btn = QtWidgets.QPushButton("Ground Plane")
+        self.storey_clear_active_btn.setToolTip("Clear the active working level and return to the base ground elevation")
+        self.storey_clear_active_btn.clicked.connect(self._storey_clear_active_clicked)
+
+        buttons = (
+            self.storey_add_btn, self.storey_active_btn,
+            self.storey_solo_btn, self.storey_show_all_btn,
+            self.storey_slab_btn, self.storey_dup_btn,
+            self.storey_del_btn, self.storey_clear_active_btn,
+        )
+        for i, btn in enumerate(buttons):
+            btn.setCursor(Qt.PointingHandCursor)
+            grid.addWidget(btn, i // 2, i % 2)
+        lay.addLayout(grid)
+
+        note = QtWidgets.QLabel("Tick to show/hide a level. Double-click a level to make it the active drawing elevation.")
+        note.setWordWrap(True)
+        note.setProperty("muted", True)
+        lay.addWidget(note)
+
+    def _storey_selected_id(self) -> int | None:
+        item = self.storey_tree.currentItem()
+        if item is not None:
+            sid = item.data(0, Qt.UserRole)
+            if sid is not None:
+                return int(sid)
+        if self.project.active_storey_id is not None:
+            return int(self.project.active_storey_id)
+        return self.project.storeys[0].id if self.project.storeys else None
+
+    def _storey_after_change(self, msg: str = "", select_sid: int | None = None):
+        self._tray_sig.pop("storeys", None)
+        self._tray_sig.pop("entity", None)
+        self._tray_sig.pop("modelinfo", None)
+        self._after_model_change()
+        self._fill_storeys(select_sid=select_sid)
+        if msg:
+            self.statusBar().showMessage(msg)
+
+    def _fill_storeys(self, select_sid: int | None = None):
+        prj = self.project
+        unit = getattr(prj, "display_unit", "m")
+        prev_sid = select_sid
+        if prev_sid is None and self.storey_tree.currentItem() is not None:
+            prev_sid = self.storey_tree.currentItem().data(0, Qt.UserRole)
+        active = prj.active_storey()
+        if active is not None:
+            self.storey_active_label.setText(
+                f"Active: {active.name} ({units.format_length(active.elevation, unit=unit)})"
+            )
+        else:
+            self.storey_active_label.setText("Working level: Ground (no active level)")
+        self._storey_busy = True
+        try:
+            self.storey_tree.clear()
+            selected_item = None
+            for st in reversed(prj.storeys):  # top floor first, Ground Floor at the bottom
+                prefix = "● " if prj.active_storey_id == st.id else ""
+                item = QtWidgets.QTreeWidgetItem([
+                    f"{prefix}{st.name}",
+                    units.format_length(st.elevation, unit=unit),
+                    units.format_length(st.height, unit=unit),
+                ])
+                item.setData(0, Qt.UserRole, int(st.id))
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                item.setCheckState(0, Qt.Checked if st.visible else Qt.Unchecked)
+                if prj.active_storey_id == st.id:
+                    font = item.font(0)
+                    font.setBold(True)
+                    for col in range(3):
+                        item.setFont(col, font)
+                cnt_b = len(prj.storey_buildings(st.id))
+                cnt_r = len(prj.storey_rooms(st.id))
+                item.setToolTip(
+                    0,
+                    f"{st.name} · Z={units.format_length(st.elevation, unit=unit)} · "
+                    f"H={units.format_length(st.height, unit=unit)} · {cnt_b} building(s), {cnt_r} room(s)",
+                )
+                self.storey_tree.addTopLevelItem(item)
+                if prev_sid is not None and int(prev_sid) == int(st.id):
+                    selected_item = item
+            if selected_item is None and self.storey_tree.topLevelItemCount() > 0:
+                if active is not None:
+                    for i in range(self.storey_tree.topLevelItemCount()):
+                        it = self.storey_tree.topLevelItem(i)
+                        if it.data(0, Qt.UserRole) == active.id:
+                            selected_item = it
+                            break
+                if selected_item is None:
+                    selected_item = self.storey_tree.topLevelItem(0)
+            if selected_item is not None:
+                self.storey_tree.setCurrentItem(selected_item)
+        finally:
+            self._storey_busy = False
+        has_levels = bool(prj.storeys)
+        for btn in (self.storey_active_btn, self.storey_solo_btn, self.storey_show_all_btn,
+                    self.storey_slab_btn, self.storey_dup_btn, self.storey_del_btn):
+            btn.setEnabled(has_levels)
+        self.storey_clear_active_btn.setEnabled(active is not None)
+
+    def _storey_parse_height(self) -> float:
+        text = self.storey_height_edit.text().strip()
+        if not text:
+            return 3.0
+        try:
+            h = float(cad.parse_length(text))
+            return h if h > 0 else 3.0
+        except cad.CadInputError:
+            return 3.0
+
+    def _storey_item_changed(self, item, column):
+        if self._storey_busy or column != 0:
+            return
+        sid = item.data(0, Qt.UserRole)
+        if sid is None:
+            return
+        visible = item.checkState(0) == Qt.Checked
+        st = self.project.storey(int(sid))
+        if st is None or st.visible == visible:
+            return
+        self.project.set_storey_visible(int(sid), visible)
+        state = "shown" if visible else "hidden"
+        self._storey_after_change(f"Level '{st.name}' {state} (Ctrl+Z to undo)", select_sid=int(sid))
+
+    def _storey_item_double_clicked(self, item, _column):
+        sid = item.data(0, Qt.UserRole)
+        if sid is None:
+            return
+        st = self.project.set_active_storey(int(sid))
+        unit = getattr(self.project, "display_unit", "m")
+        self._storey_after_change(
+            f"Active working level: {st.name} (Z = {units.format_length(st.elevation, unit=unit)})",
+            select_sid=st.id,
+        )
+
+    def _storey_add_clicked(self):
+        h = self._storey_parse_height()
+        if not self.project.storeys:
+            self.project.init_default_storeys(height=h)
+            st = self.project.storeys[0]
+        else:
+            st = self.project.add_storey(height=h)
+        unit = getattr(self.project, "display_unit", "m")
+        self._storey_after_change(
+            f"Added level '{st.name}' at {units.format_length(st.elevation, unit=unit)} (Ctrl+Z to undo)",
+            select_sid=st.id,
+        )
+
+    def _storey_set_active_clicked(self):
+        sid = self._storey_selected_id()
+        if sid is None:
+            return
+        st = self.project.set_active_storey(sid)
+        unit = getattr(self.project, "display_unit", "m")
+        self._storey_after_change(
+            f"Active working level: {st.name} (Z = {units.format_length(st.elevation, unit=unit)})",
+            select_sid=st.id,
+        )
+
+    def _storey_clear_active_clicked(self):
+        self.project.set_active_storey(None)
+        self._storey_after_change("Active level cleared (drawing on base ground)")
+
+    def _storey_solo_clicked(self):
+        sid = self._storey_selected_id()
+        if sid is None:
+            return
+        st = self.project.solo_storey(sid)
+        self._storey_after_change(f"Solo level: {st.name} (Ctrl+Z to undo)", select_sid=st.id)
+
+    def _storey_show_all_clicked(self):
+        self.project.show_all_storeys()
+        self._storey_after_change("All levels shown (Ctrl+Z to undo)")
+
+    def _storey_add_slab_clicked(self):
+        sid = self._storey_selected_id()
+        if sid is None:
+            return
+        try:
+            slab = self.project.add_floor_slab(sid)
+        except ValueError as e:
+            self.statusBar().showMessage(str(e))
+            return
+        self._storey_after_change(f"Added slab '{slab.name}' (Ctrl+Z to undo)", select_sid=sid)
+
+    def _storey_duplicate_up_clicked(self):
+        sid = self._storey_selected_id()
+        if sid is None:
+            return
+        dst = self.project.duplicate_storey_up(sid)
+        unit = getattr(self.project, "display_unit", "m")
+        self._storey_after_change(
+            f"Duplicated level up to '{dst.name}' at {units.format_length(dst.elevation, unit=unit)} (Ctrl+Z to undo)",
+            select_sid=dst.id,
+        )
+
+    def _storey_delete_clicked(self):
+        sid = self._storey_selected_id()
+        if sid is None:
+            return
+        gone = self.project.remove_storey(sid)
+        self._storey_after_change(f"Deleted level '{gone.name}' (Ctrl+Z to undo)")
+
     # ------------------------------------------------------------------ Shadows
     def _tray_shadows(self, lay):
         on = _mirror_check(QtWidgets.QCheckBox("Show shadows"), self.sun_on)
@@ -1399,12 +1713,14 @@ class TrayPanels:
 
     # ------------------------------------------------------------------ Scenes
     def _tray_scenes(self, lay):
+        self._filling_scenes = False
         self._scene_props_busy = False
         self.scene_list = QtWidgets.QListWidget()
         self.scene_list.setObjectName("ScenesListWidget")
         self.scene_list.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
         self.scene_list.setMinimumHeight(120)
         self.scene_list.itemDoubleClicked.connect(lambda it: self.go_to_scene(self.scene_list.row(it)))
+        self.scene_list.itemChanged.connect(self._on_scene_include_toggled)
         self.scene_list.currentRowChanged.connect(lambda _row: self._sync_scene_prop_checks())
         lay.addWidget(self.scene_list)
         grid = QtWidgets.QGridLayout()
@@ -1427,6 +1743,8 @@ class TrayPanels:
                 self.scene_update_btn = b
             grid.addWidget(b, i // 2, i % 2)
         lay.addLayout(grid)
+        if hasattr(self, "_build_walkthrough_controls"):
+            self._build_walkthrough_controls(lay)
 
         props_sec = motion.CollapsibleSection("Properties to save", open_=True)
         props_grid = QtWidgets.QGridLayout()
@@ -1486,22 +1804,42 @@ class TrayPanels:
         row = self.scene_list.currentRow()
         if row < 0 and getattr(self, "_current_scene", None) is not None:
             row = int(self._current_scene)
+        self._filling_scenes = True
         self.scene_list.blockSignals(True)
         try:
             self.scene_list.clear()
             for s in self.project.scenes:
-                self.scene_list.addItem(s["name"])
+                it = QtWidgets.QListWidgetItem(s["name"])
+                it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                it.setCheckState(Qt.Checked if bool(s.get("include_in_animation", True)) else Qt.Unchecked)
+                it.setToolTip("Double-click to view · tick to include in walkthrough animation")
+                self.scene_list.addItem(it)
             if self.scene_list.count():
                 self.scene_list.setCurrentRow(min(max(row, 0), self.scene_list.count() - 1))
         finally:
             self.scene_list.blockSignals(False)
+            self._filling_scenes = False
         self._sync_scene_prop_checks()
+        if hasattr(self, "_sync_walkthrough_ui"):
+            self._sync_walkthrough_ui()
+
+    def _on_scene_include_toggled(self, item):
+        if getattr(self, "_filling_scenes", False):
+            return
+        i = self.scene_list.row(item)
+        scenes = self.project.scenes
+        if 0 <= i < len(scenes):
+            scenes[i]["include_in_animation"] = item.checkState() == Qt.Checked
+            if hasattr(self, "_sync_walkthrough_ui"):
+                self._sync_walkthrough_ui()
 
     def _scenes_changed(self):
         self._tray_sig.pop("scenes", None)
         self.refresh()
         if hasattr(self, "_fill_scenes") and hasattr(self, "scene_list") and not self.tray_dock.isVisible():
             self._fill_scenes()
+        if hasattr(self, "_sync_walkthrough_ui"):
+            self._sync_walkthrough_ui()
 
     def _scene_do(self, fn):
         i = self.scene_list.currentRow()
@@ -1585,6 +1923,12 @@ class TrayPanels:
         show = QtWidgets.QPushButton("Show everything hidden")
         show.clicked.connect(self._show_all_hidden)
         v.addWidget(show)
+        if hasattr(self, "_build_lighting_display_section"):
+            self._build_lighting_display_section(v)
+
+    def _fill_display(self):
+        if hasattr(self, "_sync_lighting_panel"):
+            self._sync_lighting_panel()
 
     def _selected_tray_section_id(self) -> int | None:
         lst = getattr(self, "section_list", None)
@@ -1767,10 +2111,15 @@ class TrayPanels:
         self.mi_file = QtWidgets.QLabel()
         self.mi_file.setWordWrap(True)
         self.mi_file.setProperty("muted", True)
+        self.mi_units = QtWidgets.QComboBox()
+        self.mi_units.setObjectName("ModelUnitsCombo")
+        for code in units.UNIT_MODES:
+            self.mi_units.addItem(units.UNIT_LABELS[code], code)
+        self.mi_units.currentIndexChanged.connect(self._model_unit_changed)
         f.addRow("Name", self.mi_name)
         f.addRow("Description", self.mi_desc)
         f.addRow("", save)
-        f.addRow("Units", QtWidgets.QLabel("Metres (m), decimal"))
+        f.addRow("Units", self.mi_units)
         f.addRow("Location", self.mi_loc)
         f.addRow("", loc)
         lay.addLayout(f)
@@ -1793,12 +2142,40 @@ class TrayPanels:
         self.project.title = self.mi_name.text().strip()
         self.top_bar.set_file_name(self.project.display_title)
 
+    def _model_unit_changed(self, idx: int):
+        code = self.mi_units.itemData(idx)
+        if code and code != getattr(self.project, "display_unit", "m"):
+            self.set_display_unit(str(code))
+
+    def set_display_unit(self, unit: str) -> str:
+        """Change the active project's display unit mode and refresh formatted panels & 3D dimensions."""
+        norm = self.project.set_display_unit(unit)
+        if hasattr(self, "mi_units"):
+            i = self.mi_units.findData(norm)
+            if i >= 0 and self.mi_units.currentIndex() != i:
+                self.mi_units.blockSignals(True)
+                self.mi_units.setCurrentIndex(i)
+                self.mi_units.blockSignals(False)
+        for key in ("modelinfo", "entity", "storeys"):
+            self._tray_sig.pop(key, None)
+        if hasattr(self, "render_outlines"):
+            self.render_outlines()
+        self.refresh()
+        self.statusBar().showMessage(f"Model units: {units.UNIT_LABELS.get(norm, norm)}")
+        return norm
+
     def _fill_modelinfo(self):
         prj = self.project
         if not self.mi_name.hasFocus():
             self.mi_name.setText(prj.title)
         if not self.mi_desc.hasFocus():
             self.mi_desc.setPlainText(getattr(prj, "description", ""))
+        unit = getattr(prj, "display_unit", "m")
+        idx = self.mi_units.findData(unit)
+        if idx >= 0 and self.mi_units.currentIndex() != idx:
+            self.mi_units.blockSignals(True)
+            self.mi_units.setCurrentIndex(idx)
+            self.mi_units.blockSignals(False)
         self.mi_loc.setText(prj.location.describe() if prj.location.is_set else "Not set")
         tris = sum(m.triangles for m in prj.models)
         n_comp = sum(1 for g in prj.groups if g.is_component)
@@ -1807,6 +2184,8 @@ class TrayPanels:
                  ("Component copies", n_comp), ("Component definitions", len(prj.definitions)),
                  ("Stickers", len(prj.stickers)), ("Tags (layers)", len(prj.layers)), ("Scenes", len(prj.scenes)),
                  ("Text labels", len(prj.annotations))]
+        if getattr(prj, "storeys", None):
+            stats.append(("Levels / Storeys", len(prj.storeys)))
         self.mi_stats.setText("<br>".join(f"{k}: <b>{v}</b>" for k, v in stats))
         self.mi_file.setText(f"Data file: {prj.source}" if prj.source else "")
 

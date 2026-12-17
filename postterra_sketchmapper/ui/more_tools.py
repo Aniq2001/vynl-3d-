@@ -1,0 +1,98 @@
+"""One place where later groups of functions join the window: their menu entries, and their typed commands.
+
+Each group is a window part with one entry point, _install_<group>(self), that adds its actions to the menus that are
+already there and returns (specs, runners): specs a list of (name, "aliases", help, title) and runners {name: f(text)}.
+(MoreLooks, MoreEditing, MoreDrawing and FaceEditing stand before MoreTools in the window itself: they have to see clicks and
+commands first.)
+MoreTools calls the entry points once the window is built, and gives the names to the command line, its completion
+and HELP. A group that fails to start is left out with a line in the log: the rest of the window still opens."""
+from __future__ import annotations
+
+import logging
+
+from .. import cad
+from .file_extras import FileExtras
+from .measure_make import MeasureMakeTools
+from .more_files import MoreFiles
+from .more_materials import MoreMaterials
+from .more_realism import MoreRealism
+from .more_sheets import MoreSheets
+from .scan_tools import ScanTools
+from .scan_settings import ScanSettings
+
+log = logging.getLogger(__name__)
+
+PARTS: tuple = (MoreFiles, ScanSettings, MeasureMakeTools, MoreMaterials, ScanTools, MoreSheets,
+                MoreRealism, FileExtras)  # the window parts with an entry point, in menu order
+ENTRY_POINTS: tuple = (
+    "_install_more_files", "_install_scan_settings", "_install_more_measuring", "_install_more_editing", "_install_more_drawing",
+    "_install_more_materials",
+    "_install_more_scan", "_install_more_sheets", "_install_more_realism", "_install_file_extras", "_install_face_editing", "_install_more_looks")  # looks last: Shortcut keys lists every menu entry
+
+
+class MoreTools(*PARTS):
+    def _init_more_tools(self):
+        self._more_specs: list[tuple] = []
+        self._more_runners: dict = {}
+        for name in ENTRY_POINTS:
+            try:
+                specs, runners = getattr(self, name)()
+            except Exception:  # noqa: BLE001 - one group must not keep the window from opening
+                log.exception("%s could not start", name)
+                continue
+            for spec in specs:
+                if isinstance(spec, cad.CommandSpec):
+                    spec = (spec.name, " ".join(spec.aliases), spec.help, spec.title)
+                self._add_more_command(spec, runners[spec[0]])
+        self._em_refresh_completer()
+        tools = self._menu_named("Tools")  # the command line's two entries stay last
+        last = [a for a in tools.actions() if a.text().startswith(("Command line", "List the commands"))]
+        if last and tools.actions()[-1] not in last:
+            for a in last:
+                tools.removeAction(a)
+            tools.addSeparator()
+            tools.addActions(last)
+
+    def _add_more_command(self, spec, run):
+        name, aliases, *_ = spec
+        taken = {n for c in cad.COMMANDS for n in (c.name, *c.aliases)} | set(self._more_runners)
+        for word in (name, *aliases.split()):
+            if word in taken:
+                log.warning("the command %s is there already", word)
+                continue
+            self._more_runners[word.lower()] = (name, run)
+        cad.add_command(*spec)
+        self._more_specs.append(tuple(spec))
+
+    def _em_refresh_completer(self) -> None:
+        super()._em_refresh_completer()
+        edit = getattr(getattr(self, "cmd_bar", None), "edit", None)
+        if edit is None or not getattr(self, "_more_runners", None):
+            return
+        mgr = getattr(self, "plugin_manager", None)
+        edit.set_extra_commands([*(mgr.all_commands() if mgr is not None else ()), *self._more_runners])
+
+    def run_command(self, text) -> bool:
+        head, _, rest = str(text).strip().partition(" ")
+        runners = getattr(self, "_more_runners", {})
+        found = runners.get(head.lower())
+        if found is None:  # the start of a name: MEASURESEL
+            spec = cad.resolve_command(text) or cad.resolve_command(head)
+            found = runners.get(spec.name) if spec is not None and spec.name in cad.EXTRA_COMMANDS else None
+        if found is None:
+            return super().run_command(text)
+        if self.is_presenting:
+            return False
+        name, run = found
+        self.cancel_command(quiet=True)
+        self._last_cmd = name
+        self.cmd_bar.log(f"Command: {name.upper()}" + (f" {rest.strip()}" if rest.strip() else ""))
+        run(rest.strip())
+        self._cmd_finished()
+        return True
+
+    def _cmd_help(self):
+        super()._cmd_help()
+        for name, aliases, text, *_ in getattr(self, "_more_specs", ()):
+            short = f" ({', '.join(aliases.split())})" if aliases else ""
+            self.cmd_bar.log(f"  {name.upper()}{short} - {text}")

@@ -1,6 +1,6 @@
-"""The Community kind of the Designs panel: presets other SketchMapper users shared and Anthony or Aniq approved
+"""The Community kind of the Designs panel: presets other SketchMapper users shared
 (community.py). A tile per preset (its picture, name and author); click one to download it once and place it like
-a built-in design. Each tile's ⋯ menu: About (description, author, licence) and Remove download. Refresh fetches the
+a built-in design. Each tile's ⋯ menu: About (description, author, licence), Remove download and Report…. Refresh fetches the
 list again; Share sends the selection. Offline, only what was downloaded is shown. No network here: the main window
 (ui/communitytools.py) feeds it."""
 from __future__ import annotations
@@ -19,7 +19,7 @@ def about_text(entry) -> str:
     lines = [f"{entry.name} · {kind} · {entry.category}", f"by {entry.author or 'someone who left no name'}"]
     local = getattr(entry, "local", "")
     if local == "pending":
-        lines.append("Status: sent for review (visible here on this PC while waiting for approval).")
+        lines.append("Status: sent, and being checked (until then only this PC shows it).")
     elif local == "local":
         lines.append("Status: saved in Community on this PC (online sharing is not set up yet).")
     if entry.description:
@@ -48,7 +48,7 @@ class CommunityTile(QtWidgets.QWidget):
         self.button.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)  # width: the grid's
         self.button.setMinimumWidth(ICON + 12)
         local = getattr(entry, "local", "")
-        extra = " (waiting for review)" if local == "pending" else " (saved on this PC)" if local == "local" else ""
+        extra = " (being checked)" if local == "pending" else " (saved on this PC)" if local == "local" else ""
         self.button.setToolTip(f"{entry.name} by {entry.author or '?'}{extra}: click it, then click where it goes")
         lay.addWidget(self.button)
         self.more = QtWidgets.QToolButton(self.button)
@@ -63,6 +63,7 @@ class CommunityTile(QtWidgets.QWidget):
         self.about_act = self.menu.addAction("About")
         self.remove_act = self.menu.addAction("Remove from this PC" if local else "Remove download")
         self.remove_act.setEnabled(False)
+        self.report_act = None if local else self.menu.addAction("Report…")
         self.more.setMenu(self.menu)
         self._note = ""
         self._show_text()
@@ -75,7 +76,7 @@ class CommunityTile(QtWidgets.QWidget):
     def _lines(self) -> list:
         local = getattr(self.entry, "local", "")
         if local == "pending":
-            sub = "Waiting for review"
+            sub = "Being checked"
         elif local == "local":
             sub = "Shared on this PC"
         else:
@@ -122,6 +123,7 @@ class CommunityView(QtWidgets.QWidget):
     refresh_clicked = QtCore.Signal()
     online_setup_clicked = QtCore.Signal()
     remove_clicked = QtCore.Signal(object)  # the Entry whose download goes
+    report_clicked = QtCore.Signal(object)  # the Entry someone says should not be there
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -184,6 +186,8 @@ class CommunityView(QtWidgets.QWidget):
             t.button.clicked.connect(lambda _=False, e=e: self.chosen.emit(e))
             t.about_act.triggered.connect(lambda _=False, e=e: self.show_about(e))
             t.remove_act.triggered.connect(lambda _=False, e=e: self.remove_clicked.emit(e))
+            if t.report_act is not None:
+                t.report_act.triggered.connect(lambda _=False, e=e: self.report_clicked.emit(e))
             t.set_downloaded(e.id in have)
             self.tiles[e.id] = t
             self._order.append(e.id)

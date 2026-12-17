@@ -25,6 +25,7 @@ Win = gui.MainWindow
 @pytest.fixture
 def win(qapp):
     w = Win()
+    w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w.synchronous = True
     w.calls = {name: run for word, (name, run) in w._more_runners.items() if word == name}
     yield w

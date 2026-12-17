@@ -113,14 +113,12 @@ def win(qapp, tmp_path, monkeypatch):
     w.close()
 
 
-@pytest.mark.parametrize("locked", [False, True])
-@pytest.mark.parametrize("alone", [False, True])
-def test_dragged_in_the_window(win, alone, locked):
+def seen_from_the_east(win, locked=False, kind="gable"):
+    """(a house seen from its east end, what gives a point's place on the screen)."""
     from postterra_sketchmapper.gui import _world_to_display
 
-    p = win.project
-    b = p.add_building(box(0, 0, 24, 19), 6.0)
-    p.set_roof(b.id, RoofSpec("gable", locked=locked))
+    b = win.project.add_building(box(0, 0, 24, 19), 6.0)
+    win.project.set_roof(b.id, RoofSpec(kind, locked=locked))
     win._after_model_change(select=[b.id])
     win.plotter.ren_win.SetSize(1400, 900)
     cam = win.plotter.camera
@@ -129,11 +127,16 @@ def test_dragged_in_the_window(win, alone, locked):
     cam.SetViewUp(0, 0, 1)
     win.plotter.renderer.ResetCameraClippingRange()
     win.plotter.render()
+    return b, lambda P: tuple(float(v) for v in _world_to_display(win.plotter, P))
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_dragged_in_the_window(win, locked):
+    b, at = seen_from_the_east(win, locked)
+    p = win.project
+    win.select_roof(b.id)
     win.set_mode("pushpull")
-    if alone:
-        win.selected_roof = b.id
     q, n = edge(p, b.id, (1, 0))
-    at = lambda P: tuple(float(v) for v in _world_to_display(win.plotter, P))  # noqa: E731
     assert win._begin_drag(*at(q))
     win._drag_update(*at(q + n * 1.5))
     assert "edge" in win._roof_push_words(win._drag, 1.5) and win._drag.get("roofpush")

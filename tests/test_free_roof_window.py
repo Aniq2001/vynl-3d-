@@ -199,6 +199,7 @@ def test_scale_grips_sit_on_a_selected_free_roof_and_stretch_it_alone(win):
 # =========================================================================== 2. Push/Pull on the roof itself
 def test_push_pull_up_on_a_free_roof_raises_its_ridge_not_the_walls(win):
     walls, rise = _walls(win), _roof(win).spec.rise
+    win.select_roof(win.bid)
     win.set_mode("pushpull")
     a = _off_labels(win)
     steps = len(win.project._undo)
@@ -211,19 +212,21 @@ def test_push_pull_on_a_free_roofs_barge_board_lengthens_it_alone(win):
     walls = _walls(win)
     win.hit = {"bid": win.bid, "mid": None, "pos": np.array((10.4, 1.0, 6.69)),
                "normal": np.array([1.0, 0.0, 0.0]), "roof": True}
+    win.select_roof(win.bid)
     win.set_mode("pushpull")
     a = _off_labels(win)
     _drag(win, a, (a[0] + 100, a[1]))
     assert _span(_roof(win), 0) == pytest.approx((-0.4, 11.4), abs=1e-6) and _walls(win) == walls
 
 
-def test_push_pull_on_a_flush_gable_triangle_moves_wall_and_roof_together(win):
+def test_push_pull_on_a_flush_gable_triangle_moves_the_wall_and_the_eaves_stay(win):
     win.hit = {"bid": win.bid, "mid": None, "pos": np.array((10.0, 3.0, 6.8)),
                "normal": np.array([1.0, 0.0, 0.0]), "roof": True}
     win.set_mode("pushpull")
     a = _off_labels(win)
     _drag(win, a, (a[0] + 100, a[1]))
-    assert _span(_roof(win), 0) == pytest.approx((-0.4, 11.4), abs=1e-6)
+    assert _span(_roof(win), 0) == pytest.approx((-0.4, 11.0), abs=1e-6)
+    assert np.any(np.abs(_roof(win).solid.vertices[:, 0] - 10.4) < 1e-6)
     assert _walls(win)[0][2] == pytest.approx(11.0, abs=1e-6)
     assert _roof(win).spec.locked is False
 

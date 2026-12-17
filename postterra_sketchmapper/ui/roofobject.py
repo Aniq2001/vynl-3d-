@@ -170,6 +170,14 @@ class RoofObject:
             drag["dir"] = np.array([0.0, 0.0, 1.0])
         return drag
 
+    def _select_drawn_roof(self, b, faces_before: dict) -> None:
+        """After a shape was drawn or cut on building *b*: on its roof, the roof is selected, so Push/Pull (P) can take
+        the shape straight away. *faces_before*: {building id: how many faces its roof had}."""
+        if b is None or b.roof is None or not hasattr(self, "select_roof"):
+            return
+        if len(b.roof.solid.faces) != faces_before.get(b.id, len(b.roof.solid.faces)):
+            self.select_roof(b.id)
+
     def _roof_push_words(self, d, t, exactly="") -> str:
         b = self.project.building(d["ids"][0])
         n = np.asarray(d["normal"], float)

@@ -1388,7 +1388,8 @@ class CadTools:
             raise CadInputError("The height must be more than 0")
         for i, bid in enumerate(bids):
             self.project.set_building_height(bid, h, checkpoint=(i == 0))
-        self._items_after_change(bids, [], f"Height set to {cad.format_length(h)} on {len(bids)} building(s)")
+        unit = getattr(self.project, "display_unit", "m")
+        self._items_after_change(bids, [], f"Height set to {cad.format_length(h, unit=unit)} on {len(bids)} building(s)")
 
     def _cmd_move(self):
         bids, mids = yield from self._select_step()
@@ -1396,8 +1397,9 @@ class CadTools:
         to = yield _Ask("point", "Second point (or type @dx,dy or a distance)", base=base)
         d = np.asarray(to, float) - np.asarray(base, float)
         self.project.move_items(bids, mids, float(d[0]), float(d[1]), float(d[2]))
+        unit = getattr(self.project, "display_unit", "m")
         self._items_after_change(bids, mids, f"Moved {len(bids) + len(mids)} object(s) "
-                                             f"{cad.format_length(float(np.linalg.norm(d)))}")
+                                             f"{cad.format_length(float(np.linalg.norm(d)), unit=unit)}")
 
     def _cmd_copy(self):
         bids, mids = yield from self._select_step()
@@ -1479,7 +1481,8 @@ class CadTools:
             raise CadInputError("OFFSET works on building footprints: select a building")
         dist = yield _Ask("number", "Offset distance (+ grows the walls out, - pulls them in)", default=1.0)
         self.project.offset_buildings(bids, float(dist))
-        self._items_after_change(bids, [], f"Walls of {len(bids)} building(s) offset by {cad.format_length(dist)}")
+        unit = getattr(self.project, "display_unit", "m")
+        self._items_after_change(bids, [], f"Walls of {len(bids)} building(s) offset by {cad.format_length(dist, unit=unit)}")
 
     def _cmd_erase(self):
         bids, mids = yield from self._select_step()
@@ -1495,7 +1498,8 @@ class CadTools:
         a = yield _Ask("point", "First point")
         b = yield _Ask("point", "Second point", base=a)
         info = cad.distance_info(tuple(a), tuple(b))
-        self.cmd_bar.log(f"Distance = {cad.format_length(info['distance'], 3)} · angle {info['angle']:.1f}° · "
+        unit = getattr(self.project, "display_unit", "m")
+        self.cmd_bar.log(f"Distance = {cad.format_length(info['distance'], 3, unit=unit)} · angle {info['angle']:.1f}° · "
                          f"ΔX {info['dx']:.3f}, ΔY {info['dy']:.3f}, ΔZ {info['dz']:.3f}")
         self._add_measurement(np.asarray(a, float), np.asarray(b, float))
 
@@ -1515,8 +1519,13 @@ class CadTools:
                                       pickable=False, name="cmd_area", reset_camera=False, lighting=False)
                 self.plotter.render()
         info = cad.area_info([tuple(p[:2]) for p in pts])
-        self.cmd_bar.log(f"Area = {info['area']:,.2f} m² · perimeter {cad.format_length(info['perimeter'])}")
-        self.statusBar().showMessage(f"Area {info['area']:,.2f} m², perimeter {info['perimeter']:.2f} m")
+        from .. import units as _units
+
+        unit = getattr(self.project, "display_unit", "m")
+        area_str = _units.format_area(info["area"], unit=unit)
+        perim_str = cad.format_length(info["perimeter"], unit=unit)
+        self.cmd_bar.log(f"Area = {area_str} · perimeter {perim_str}")
+        self.statusBar().showMessage(f"Area {area_str}, perimeter {perim_str}")
 
     def _cmd_zoom(self):
         how = yield _Ask("choice", "Zoom to", options=[("e", "Extents"), ("s", "Selected")], default="e")

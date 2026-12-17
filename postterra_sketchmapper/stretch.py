@@ -19,7 +19,7 @@ import numpy as np
 
 MIN_FACTOR = 0.01  # a grip never goes through its anchor: things get this small at most
 AXIS_NAMES = ("Red", "Green", "Blue")
-_UNIT = re.compile(r"[a-zA-Z'\"]")
+_UNIT = re.compile(r"[a-zA-Z'\"′″]")
 
 
 def _v(p) -> np.ndarray:

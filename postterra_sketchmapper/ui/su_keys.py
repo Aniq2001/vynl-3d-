@@ -49,7 +49,7 @@ from ..modeling import arc_steps
 
 _SEGMENTS = re.compile(r"^\s*(\d+)\s*s\s*$", re.I)
 _RADIUS = re.compile(r"^\s*(.*\S)\s*r\s*$", re.I)
-_UNIT = re.compile(r"\d\s*(mm|cm|km|m)\b", re.I)
+_UNIT = re.compile(r"\d\s*(?:(?:mm|cm|km|m|ft|in)\b|['\"′″])", re.I)
 
 
 def parse_segments(text: str) -> int | None:

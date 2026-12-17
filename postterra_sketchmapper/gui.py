@@ -223,7 +223,7 @@ TOOLS = [
                                  "on a shape drawn on a face: turn just it there"),
     ("scalebld", "Scale", "S", "Drag away from or towards the middle to resize · then type a factor like 2"),
     ("eraser", "Eraser", "E", "Click a building, model, sticker, measurement or label to delete it"),
-    ("tape", "Measure", "T", "Click two points to measure the distance between them"),
+    ("tape", "Measure", "T", "Measure: click two points · tap Ctrl for Wall & Ground Ruler Guides (click any wall edge and drag along the wall)"),
     ("text", "Text", "X", "Click a wall, roof or the ground, then type the label"),
     ("section", "Section", "Y", "Click a wall or roof to cut the model open there · drag to move the cut"),
     ("paint", "Paint", "B", "Click a wall or roof to give that building the material set under Surface material "

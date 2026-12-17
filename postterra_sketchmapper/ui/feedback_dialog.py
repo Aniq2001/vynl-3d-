@@ -886,12 +886,14 @@ def gather_facts() -> dict:
             "error": fb.last_error(feedback_folder())}
 
 
-def open_feedback(win) -> FeedbackDialog:
-    """Help › Send feedback…: open the window (or bring it forward if it is open)."""
+def open_feedback(win, text: str = "") -> FeedbackDialog:
+    """Help › Send feedback…: open the window (or bring it forward if it is open). *text*: what its message starts
+    with (put after anything written already)."""
     old = getattr(win, "_feedback_dialog", None)
     if old is not None:
         try:
             if old.isVisible():
+                _start_message(old, text)
                 old.raise_()
                 old.activateWindow()
                 return old
@@ -900,9 +902,18 @@ def open_feedback(win) -> FeedbackDialog:
     shot = _grab(win)
     dlg = FeedbackDialog(win, shot, gather_facts(), sender=_sender_for(win))
     dlg.setAttribute(Qt.WA_DeleteOnClose)
+    _start_message(dlg, text)
     win._feedback_dialog = dlg
     dlg.open()
     return dlg
+
+
+def _start_message(dlg, text: str) -> None:
+    if text:
+        edit = dlg.message_edit
+        before = edit.toPlainText().rstrip()
+        edit.setPlainText(f"{before}\n\n{text}" if before else text)
+        edit.moveCursor(QtGui.QTextCursor.End)
 
 
 def clear_old_recordings(older_than_s: float = 15 * 60) -> None:

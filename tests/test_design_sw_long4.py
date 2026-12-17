@@ -466,13 +466,13 @@ def test_iban_tikai_mat_is_plaited_on_the_diagonal_with_hooks_and_a_hem():
 # ------------------------------------------------------------------ the panel
 @pytest.mark.parametrize("key", KEYS)
 def test_each_piece_shows_in_the_designs_panel(qapp, key):
-    from postterra_sketchmapper.ui.designs_panel import design_pixmap, tile_text
+    from postterra_sketchmapper.ui.designs_panel import ICON, _draw_design, tile_text
 
     assert key in [d.key for d in ds.in_category("Longhouse")], key
     for line in tile_text(ds.design(key).name).split("\n"):
         assert len(line) <= 16, (key, line)
     t = time.perf_counter()
-    img = design_pixmap(key).toImage()
+    img = _draw_design(key, ICON, 2.0)
     assert time.perf_counter() - t < 3.0, key
     alpha = np.array([img.pixelColor(x, y).alpha() for x in range(0, img.width(), 4)
                       for y in range(0, img.height(), 4)])

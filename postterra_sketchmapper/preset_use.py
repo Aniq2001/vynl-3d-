@@ -18,6 +18,7 @@ import hashlib
 import io
 import json
 import zipfile
+from collections.abc import Mapping
 from dataclasses import fields, replace
 from functools import lru_cache
 from types import SimpleNamespace
@@ -36,19 +37,44 @@ SIDES = (pr.MAX_PICTURE, 1024, 512)  # picture sizes tried when a preset would b
 
 
 # ---------------------------------------------------------------------------------------------- what exists
-@lru_cache(maxsize=1)
-def _catalogue_text() -> str:
-    designs = {}
-    for d in ds.DESIGNS:
-        parts = [p.name for p in ds.build(d.key)] if d.key in ds.BUILDERS else []
-        designs[d.key] = {"category": d.category, "params": {p.key: [p.lo, p.hi] for p in d.params}, "parts": parts}
-    return json.dumps({"designs": designs, "categories": list(ds.CATEGORIES), "theme_fields": _theme_fields()})
+@lru_cache(maxsize=None)
+def _catalogue_design(key: str) -> str:
+    """What presets.py checks of design *key*, as JSON: its category, size ranges and part names at default sizes."""
+    d = ds.BY_KEY[key]
+    parts = [p.name for p in ds.build(key)] if key in ds.BUILDERS else []
+    return json.dumps({"category": d.category, "params": {p.key: [p.lo, p.hi] for p in d.params}, "parts": parts})
+
+
+class _CatalogueDesigns(Mapping):
+    """key -> what presets.py checks of that design, made when it is asked for. Its part names need the design
+    built, and building all of them (about 490) froze the window for 15 to 30 s at the first save or import."""
+
+    def __getitem__(self, key):
+        if key not in ds.BY_KEY:
+            raise KeyError(key)
+        return json.loads(_catalogue_design(key))
+
+    def __contains__(self, key):  # Mapping's own asks for the entry, which builds it
+        return key in ds.BY_KEY
+
+    def __iter__(self):
+        return iter(ds.BY_KEY)
+
+    def __len__(self):
+        return len(ds.BY_KEY)
 
 
 def catalogue() -> dict:
     """What a preset may name: every design (category, size ranges, part names at default sizes), the Designs
-    panel's kinds, and the theme file's fields with their kinds of value (presets.read_preset's catalogue)."""
-    return json.loads(_catalogue_text())
+    panel's kinds, and the theme file's fields with their kinds of value (presets.read_preset's catalogue). Its
+    designs are worked out one by one, as they are asked for; full_catalogue() is the whole of it, for a file."""
+    return {"designs": _CatalogueDesigns(), "categories": list(ds.CATEGORIES), "theme_fields": _theme_fields()}
+
+
+def full_catalogue() -> dict:
+    """catalogue() as plain dicts, every design built (10 s or more): what --export-checks writes."""
+    cat = catalogue()
+    return dict(cat, designs=dict(cat["designs"]))
 
 
 def _theme_fields() -> dict:
@@ -193,40 +219,52 @@ def _write(build) -> bytes:
 def make_preset(prj, bids, mids, info: dict, thumb_png: bytes) -> bytes:
     """The .ptpreset of the selection (*info*: name, category, description, tags, author; *thumb_png*: the tile
     picture). PresetError (a plain sentence naming the limit) when it can't be shared."""
+    return prepare_preset(prj, bids, mids, info)(thumb_png)
+
+
+def prepare_preset(prj, bids, mids, info: dict):
+    """make_preset in two steps: this one reads the project (quick, on the window's thread); the pack(thumb_png) ->
+    bytes it returns does the slow part (pictures, zip, checks) and is safe on any thread, whatever is edited
+    meanwhile. PresetError at once when the selection is over a limit."""
     found = _design_copy(prj, bids, mids)
     if found is not None:
-        return _design_preset(found, info, thumb_png)
-    return _component_preset(prj, bids, mids, info, thumb_png)
+        return _design_preset(found, info)
+    return _component_preset(prj, bids, mids, info)
 
 
-def _design_preset(found, info, thumb_png) -> bytes:
+def _design_preset(found, info):
     _cd, m, key, values, textured = found
-    fresh = ds.build(key, values)
-    if textured:
-        fresh = dm.textured(fresh)
-    changed = sorted(changed_parts(m, fresh).items())
+    m = replace(m, parts=list(m.parts))
 
-    def build(side):
-        meta = _meta("design", info)
-        files = {"thumb.png": thumb_png}
-        parts = {}
-        for n, (_i, p) in enumerate(changed):
-            spec = {}
-            if p.image is not None and p.uv is not None:
-                spec["mesh"] = f"content/parts/{n}.npz"
-                spec["texture"] = f"textures/{n}.png"
-                files[spec["mesh"]] = _npz(v0=np.asarray(p.vertices, float), f0=np.asarray(p.faces, np.int64),
-                                           uv0=np.asarray(p.uv, float))
-                files[spec["texture"]] = _picture_bytes(p.image, side)
-            if p.color is not None:
-                spec["colour"] = [int(c) for c in p.color[:3]]
-            if spec:
-                parts[p.name] = spec
-        meta["design"] = {"key": key, "values": {k: float(v) for k, v in values.items()}, "textured": textured,
-                          "parts": parts}
-        return meta, files
+    def pack(thumb_png) -> bytes:
+        fresh = ds.build(key, values)
+        if textured:
+            fresh = dm.textured(fresh)
+        changed = sorted(changed_parts(m, fresh).items())
 
-    return _write(build)
+        def build(side):
+            meta = _meta("design", info)
+            files = {"thumb.png": thumb_png}
+            parts = {}
+            for n, (_i, p) in enumerate(changed):
+                spec = {}
+                if p.image is not None and p.uv is not None:
+                    spec["mesh"] = f"content/parts/{n}.npz"
+                    spec["texture"] = f"textures/{n}.png"
+                    files[spec["mesh"]] = _npz(v0=np.asarray(p.vertices, float), f0=np.asarray(p.faces, np.int64),
+                                               uv0=np.asarray(p.uv, float))
+                    files[spec["texture"]] = _picture_bytes(p.image, side)
+                if p.color is not None:
+                    spec["colour"] = [int(c) for c in p.color[:3]]
+                if spec:
+                    parts[p.name] = spec
+            meta["design"] = {"key": key, "values": {k: float(v) for k, v in values.items()}, "textured": textured,
+                              "parts": parts}
+            return meta, files
+
+        return _write(build)
+
+    return pack
 
 
 def _same_models(a: dict, b: dict) -> bool:
@@ -349,7 +387,27 @@ def _fitted(defs: list, side: int) -> list:
     return out
 
 
-def _component_preset(prj, bids, mids, info, thumb_png) -> bytes:
+def _still(d, parts: dict):
+    """Definition *d* as it is now: the lists and objects an edit changes are copied (the meshes and pictures are
+    not: an edit puts new ones in their place). *parts* (id -> copy) is one for all the definitions, so a part that
+    models share stays one part, written once."""
+    c = d.content
+
+    def part(p):
+        if id(p) not in parts:
+            parts[id(p)] = replace(p)
+        return parts[id(p)]
+
+    content = {k: list(v) if isinstance(v, list) else v for k, v in c.items()}
+    content["models"] = [replace(m, parts=[part(p) for p in m.parts], matrix=np.array(m.matrix, float))
+                         for m in c.get("models", [])]
+    content["buildings"] = [replace(b) for b in c.get("buildings", [])]
+    content["stickers"] = [replace(st) for st in c.get("stickers", [])]
+    content["textures"] = {bid: dict(ov) for bid, ov in c.get("textures", {}).items()}
+    return replace(d, attributes=dict(d.attributes), content=content)
+
+
+def _component_preset(prj, bids, mids, info):
     from .groups import ComponentDef
     from .projectzip import ZipWriter
 
@@ -383,8 +441,11 @@ def _component_preset(prj, bids, mids, info, thumb_png) -> bytes:
     if buildings > pr.MAX_BUILDINGS:
         raise pr.PresetError(f"too big to share: {buildings:,} buildings (limit {pr.MAX_BUILDINGS:,})")
     models = sum(len(d.content.get("models", [])) for d in every)
+    copies = {}
+    every = [_still(d, copies) for d in every]
+    size = _size(every[0].content)
 
-    def build(side):
+    def build(side, thumb_png):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
             w = ZipWriter(z, "content/")
@@ -395,11 +456,11 @@ def _component_preset(prj, bids, mids, info, thumb_png) -> bytes:
         files["thumb.png"] = thumb_png
         meta = _meta("component", info)
         meta["component"] = {"definition": top.name, "glue": glue, "cut_opening": bool(cut),
-                             "size": _size(top_content),
+                             "size": size,
                              "counts": {"buildings": buildings, "models": models, "triangles": triangles}}
         return meta, files
 
-    return _write(build)
+    return lambda thumb_png: _write(lambda side: build(side, thumb_png))
 
 
 def make_material_preset(name: str, image, tile, info: dict, thumb_png: bytes) -> bytes:

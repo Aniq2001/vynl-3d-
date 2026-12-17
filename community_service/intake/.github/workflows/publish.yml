@@ -1,30 +1,48 @@
-# Publishes a preset when its pull request is merged (approve = merge): the file goes into the public repository,
-# index.json is rebuilt, and the copy waiting at the relay is deleted. The file is checked again before it goes out.
+# Publishes a preset: the file goes into the public repository, index.json is rebuilt, and the copy waiting at the
+# relay is deleted. The file is checked again before it goes out. It runs as the second half of check.yml once the
+# check has passed (and then merges the pull request: a merge made by a workflow starts no other workflow), or by
+# itself when someone merges a pull request by hand.
 # Secrets: RELAY_URL, JOBS_SECRET, PUBLIC_TOKEN (a fine-grained token: the public repository, Contents read and write).
 name: Publish preset
 
 on:
+  workflow_call:
   pull_request:
     types: [closed]
 
 # No concurrency group: GitHub keeps only one waiting run per group and cancels the others, which would leave an
 # approved preset unpublished. Runs that cross instead push again on top of each other (see Publish).
 permissions:
-  contents: read
+  contents: write
+  pull-requests: write
 
 env:
   PUBLIC_REPO: Anthony03s/sketchmapper-community
 
 jobs:
   publish:
-    if: github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'submit/')
+    if: >-
+      startsWith(github.event.pull_request.head.ref, 'submit/') &&
+      (github.event.action != 'closed' || github.event.pull_request.merged == true)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Check out main as merged
+      - name: Check out main (never the pull request's code)
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ github.event.pull_request.base.sha }}
+
+      - name: Take the submission from the pull request
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}  # the commit that was checked, whatever comes after
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          ID="${HEAD_REF#submit/}"
+          [[ "$ID" =~ ^[a-z0-9-]{1,48}$ ]] || { echo "not a preset id: $ID"; exit 1; }
+          git fetch --quiet --depth=1 origin "$HEAD_SHA"
+          mkdir -p submissions
+          git show "$HEAD_SHA:submissions/$ID.json" > "submissions/$ID.json"
+          git show "$HEAD_SHA:submissions/$ID.png" > "submissions/$ID.png"
 
       - name: Check out the public repository
         uses: actions/checkout@v4
@@ -66,6 +84,19 @@ jobs:
           done
           echo "::error::Could not push the public repository after 6 tries: re-run this job."
           exit 1
+
+      - name: Merge the pull request
+        if: github.event.action != 'closed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          for attempt in 1 2 3 4 5; do  # another preset merged at the same moment: try again
+            gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --merge --match-head-commit "$HEAD_SHA" && exit 0
+            sleep $((attempt * 3))
+          done
+          echo "::warning::Published, but pull request $PR could not be merged: close it by hand."
 
       - name: Delete the copy waiting at the relay
         env:

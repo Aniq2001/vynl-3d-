@@ -44,6 +44,13 @@ Freehand, Arc, Pie, Outliner, Two-Point Perspective, Hidden Objects and the Fog 
 - Your protractor dial (Protractor, Rotate, Rotated Rectangle): a mouse move takes 14 to 17 ms at 2,000 buildings, fine.
   The 4-pin texture and image-on-a-face tools were not timed.
 
+## Pictures of the pieces ship with the app (Aniq's session, 2026-12-16)
+- `postterra_sketchmapper/icons/design_pictures/` holds a picture of every piece, so the Designs panel and the 3D
+  Warehouse open at once. Each is stamped with the code it was drawn from.
+- After adding a piece or changing how one looks, run `python tools/draw_design_pictures.py` (about 30 s) and commit
+  what it wrote. If you forget, the app draws that piece itself as before (slower) and a test says so.
+- Building a piece's shape for a tile goes to a second process (`ui/tile_worker.py`), so the window never waits.
+
 ## Done, 2026-12-16, by Claude: six faults and safe saving
 - `ui/safe_save.py` (mixin `SafeSave`): Ctrl+S goes to `project.file_path`, `save_project_as()` (Ctrl+Shift+S) asks;
   `name.backup.ptsm`; `Autosaver`, started only by `gui.main`. Tests: `tests/test_safe_save.py`.

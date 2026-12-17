@@ -200,7 +200,8 @@ def test_build_app_refuses_files_the_app_never_ships(tmp_path, stray):
 
 def test_build_app_ships_only_the_allowed_kinds(tmp_path):
     src = _fake_package(tmp_path / "s")
-    for rel in ("icons/a.svg", "icons/b.PNG", "icons/app.ico", "data/x.json", "data/egm.geoid", "help/h.html",
+    for rel in ("icons/a.svg", "icons/b.PNG", "icons/design_pictures/d.webp", "icons/app.ico", "data/x.json",
+                "data/egm.geoid", "help/h.html",
                 "_core.pyd", "_core.pyd.stamp", "old.pyc", "__pycache__/mod.cpython-313.pyc",
                 "icons/design_tiles/k/1.png", "postterra_selftest.png"):
         (src / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -209,8 +210,8 @@ def test_build_app_ships_only_the_allowed_kinds(tmp_path):
     got = sorted(p.relative_to(tmp_path / "out" / "app" / "pkg").as_posix()
                  for p in (tmp_path / "out" / "app" / "pkg").rglob("*") if p.is_file())
     assert got == sorted(["__init__.py", "mod.py", "sub/__init__.py", "sub/deep.py", "data.txt", "icons/a.svg",
-                          "icons/b.PNG", "icons/app.ico", "data/x.json", "data/egm.geoid", "help/h.html",
-                          "_core.pyd"])
+                          "icons/b.PNG", "icons/design_pictures/d.webp", "icons/app.ico", "data/x.json",
+                          "data/egm.geoid", "help/h.html", "_core.pyd"])
     assert bp.not_shipped(["pkg/a.pyc", "pkg/BUILD.txt", "pkg/_core.pyd", "pkg/x.md", "pkg/.env"]) == [
         "pkg/.env", "pkg/x.md"]
 

@@ -107,9 +107,9 @@ def _what(preset) -> str:
     return f"theme ({m['theme'].get('base')} base)"
 
 
-def check(submission_json, fetch_file, save=None) -> tuple[bool, str]:
+def check(submission_json, fetch_file, save=None, auto=False) -> tuple[bool, str]:
     """(passed, a Markdown comment for the pull request). *save*: where to keep the checked file for the owner to
-    open (the workflow uploads it as the check's artifact)."""
+    open (the workflow uploads it as the check's artifact). *auto*: it is published as soon as it passes."""
     try:
         sub, data, preset, warnings = _load(submission_json, fetch_file)
     except (presets.PresetError, CheckFailed, ValueError, KeyError, OSError) as e:
@@ -129,6 +129,12 @@ def check(submission_json, fetch_file, save=None) -> tuple[bool, str]:
         lines += ["", "> " + m["description"].replace("\n", "\n> ")]
     if warnings:
         lines += ["", "Warnings:"] + [f"- {w}" for w in warnings]
+    if auto:
+        lines += ["", "It is being published now (CC0). To see every texture and part, not only the picture, open the "
+                  f"file itself: this run's **Artifacts** hold `{sub['id']}{presets.SUFFIX}`, for **File > Import "
+                  "preset file...** in SketchMapper.",
+                  "", f"If it should not be there: **Actions > Take down preset > Run workflow**, id `{sub['id']}`."]
+        return True, "\n".join(lines)
     lines += ["", "Before merging, open the file itself: this run's **Artifacts** (Actions > this check) hold "
               f"`{sub['id']}{presets.SUFFIX}`. Open it in SketchMapper with **File > Import preset file...** and look "
               "at every texture and part, not only the picture.",
@@ -200,6 +206,7 @@ def main(argv=None) -> int:
     c.add_argument("submission")
     c.add_argument("--out")
     c.add_argument("--save", help="keep the checked file here, for the owner to open")
+    c.add_argument("--auto", action="store_true", help="say that it is published as soon as it passes")
     u = sub.add_parser("publish")
     u.add_argument("submission")
     u.add_argument("--public", required=True)
@@ -212,7 +219,7 @@ def main(argv=None) -> int:
     if args.job in ("check", "publish"):
         fetch = relay_fetcher(os.environ.get("RELAY_URL", ""), os.environ.get("JOBS_SECRET", ""))
     if args.job == "check":
-        ok, comment = check(args.submission, fetch, save=args.save)
+        ok, comment = check(args.submission, fetch, save=args.save, auto=args.auto)
         if args.out:
             Path(args.out).write_text(comment + "\n", encoding="utf-8")
         else:

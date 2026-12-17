@@ -16,6 +16,7 @@ opens. The window only puts finished pictures on tiles."""
 from __future__ import annotations
 
 import itertools
+import threading
 import time
 from pathlib import Path
 
@@ -38,7 +39,8 @@ BIG = 240  # px: the picture in the window's details
 THREADS = 2  # background threads for pictures and model files
 WARM_AFTER_MS = 2000  # the 3D file reader is loaded this long after the warehouse opens (not during its opening)
 SHOW_EVERY_MS = 60  # finished pictures are put on the tiles together, at most this often (one repaint, not sixty)
-LOAD_FIRST = 1 << 30  # thread-pool priorities: a model file the user is waiting for, then the warm-up, then pictures
+SAVE_FIRST = (1 << 30) + 1  # thread-pool priorities: a model being saved, then a model file the user is waiting for,
+LOAD_FIRST = 1 << 30  # then the warm-up, then pictures
 WARM = 1 << 29
 FILE_FILTER = "3D models (*.skp *.dae *.kmz *.glb *.zip *.obj *.stl *.ply *.3mf *.off)"
 
@@ -109,6 +111,21 @@ class _Job(QtCore.QRunnable):
             self.bridge.done.emit(self.number, result, error)
         except RuntimeError:  # the window is gone
             pass
+
+
+class _Once:
+    """Background work that must not be lost: run by its thread or, if that never came to it, at the close; never
+    by both."""
+
+    def __init__(self, fn):
+        self.fn, self.lock, self.ran = fn, threading.Lock(), False
+
+    def __call__(self):
+        with self.lock:
+            if self.ran:
+                return None
+            self.ran = True
+        return self.fn()
 
 
 def _rgb(colour, image):
@@ -222,6 +239,7 @@ class WarehouseTools:
         self._wh_wanted: list = []  # [(item, tool then)] waiting to go on the cursor; the newest read well wins
         self._wh_warmed = False
         self._wh_shown: list = []  # (done, picture) to give out at the next showing
+        self._wh_saves: list = []  # models being saved in My warehouse (_Once): finished even when the app closes
         self._wh_show_timer = None
 
     # ------------------------------------------------------------------ background work
@@ -256,6 +274,11 @@ class WarehouseTools:
         if pool is not None:
             pool.clear()
             pool.waitForDone(10000)
+        for save in getattr(self, "_wh_saves", []):  # still waiting its turn when the pool was cleared
+            try:
+                save()
+            except Exception:  # noqa: BLE001 - closing: there is no window left to say it in
+                pass
         if hasattr(self, "_wh_jobs"):
             self._wh_jobs.clear()
             self._wh_waiting.clear()
@@ -673,15 +696,15 @@ class WarehouseTools:
         return True
 
     # ------------------------------------------------------------------ My warehouse
-    def save_to_my_warehouse(self, name: str | None = None) -> Path | None:
-        """Keep the selection in My warehouse (a component preset, as a shared one; its picture drawn here)."""
-        from .communitytools import _png_of
-
+    def save_to_my_warehouse(self, name: str | None = None) -> bool:
+        """Keep the selection in My warehouse (a component preset, as a shared one; its picture drawn here). The
+        selection is read now; packing it runs on a background thread, and the status bar says how it goes.
+        True: the saving started."""
         self._wh_state()
         bids, mids = self._selection()
         if not bids and not mids:
             self.error("Select what to keep first: a building, a group, a component or a model.")
-            return None
+            return False
         prj = self.project
         kind = pu.share_kind(prj, bids, mids)
         default, category = self._share_names(kind, bids, mids)
@@ -689,20 +712,42 @@ class WarehouseTools:
             name, ok = QtWidgets.QInputDialog.getText(self, "Save to My warehouse", "Name in My warehouse:",
                                                       text=default)
             if not ok:
-                return None
+                return False
         name = str(name).strip()[:pr.MAX_NAME] or default
         info = {"name": name, "category": category, "description": "", "tags": [],
                 "author": self._community_author()}
         try:
-            data = pu.make_preset(prj, bids, mids, info, _png_of(self._share_thumb(kind, bids, mids)))
-            path = self.warehouse.save_mine(name, data)
-        except (pr.PresetError, ValueError, OSError) as e:
-            self.error(f"{name} can't be kept in My warehouse: {e}")
-            return None
+            pack = pu.prepare_preset(prj, bids, mids, info)
+            draw = self._share_picture(kind, bids, mids)
+        except (pr.PresetError, ValueError) as e:
+            self._wh_saved(name, None, e)
+            return False
+        store_ = self.warehouse
+        save = _Once(lambda: store_.save_mine(name, pack(draw())))
+        self._wh_saves.append(save)
+        self.statusBar().showMessage(f"Saving {name} in My warehouse… you can keep working")
+
+        def done(path, error):
+            self._wh_saves.remove(save)
+            self._wh_saved(name, path, error)
+
+        if getattr(self, "synchronous", False):  # a script or the self-test reads the result right after
+            try:
+                done(save(), None)
+            except Exception as e:  # noqa: BLE001 - said in the window, as below
+                done(None, e)
+            return True
+        self._wh_run(save, done, SAVE_FIRST)
+        return True
+
+    def _wh_saved(self, name: str, path, error):
+        if error is not None:
+            self.statusBar().showMessage(f"{name} was not saved")
+            self.error(f"{name} can't be kept in My warehouse: {error}")
+            return
         self._wh_pics.pop((f"mine:{path.name}", False), None)
         self._wh_refresh_browsers()
         self.statusBar().showMessage(f"Saved {name} in My warehouse: place it in any design from the 3D Warehouse")
-        return path
 
     def remove_warehouse_item(self, item) -> bool:
         self._wh_state()

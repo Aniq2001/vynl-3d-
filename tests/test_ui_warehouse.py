@@ -302,8 +302,10 @@ def test_save_to_my_warehouse_then_place_it_in_another_design(make_host):
     h, _f = make_host()
     wh.place(h.project, wh.Item(key="file:bench.glb", source="files", name="Bench"), part_box(), (0, 0, 0))
     h.sel = (set(), {h.project.models[0].id})
-    path = h.save_to_my_warehouse("Teak bench")
-    assert path is not None and path.name == "Teak bench.ptpreset" and path.is_file()
+    assert h.save_to_my_warehouse("Teak bench")
+    path = h.warehouse._mine_folder() / "Teak bench.ptpreset"
+    settle(h, lambda: "Saved Teak bench" in h._status.text)
+    assert path.is_file() and not h.errors
     w = h.open_warehouse()
     w.open_place("mine")
     assert w.browser.shown() == ["mine:Teak bench.ptpreset"]
@@ -318,9 +320,70 @@ def test_save_to_my_warehouse_then_place_it_in_another_design(make_host):
     assert h.remove_warehouse_item(item) and not path.exists()
 
 
+def _slow_pack(monkeypatch, hold):
+    """Packing waits for *hold* (a threading.Event), and says on which thread it ran."""
+    from postterra_sketchmapper.ui import warehousetools as wt
+
+    ran = []
+    real = wt.pu.prepare_preset
+
+    def prepare(*a, **k):
+        pack = real(*a, **k)
+
+        def slow(thumb):
+            hold.wait(20)
+            ran.append(threading.current_thread())
+            return pack(thumb)
+
+        return slow
+
+    monkeypatch.setattr(wt.pu, "prepare_preset", prepare)
+    return ran
+
+
+def test_saving_leaves_the_window_free_and_says_how_it_goes(make_host, monkeypatch):
+    h, _f = make_host()
+    wh.place(h.project, wh.Item(key="file:bench.glb", source="files", name="Bench"), part_box(), (0, 0, 0))
+    h.sel = (set(), {h.project.models[0].id})
+    hold = threading.Event()
+    ran = _slow_pack(monkeypatch, hold)
+    t = time.time()
+    assert h.save_to_my_warehouse("Teak bench")
+    assert time.time() - t < 5.0 and not ran  # back at once: the packing still waits
+    assert h._status.text.startswith("Saving Teak bench")
+    h.project.models.clear()  # working on while it saves
+    hold.set()
+    settle(h, lambda: "Saved Teak bench" in h._status.text)
+    assert ran and ran[0] is not threading.main_thread()
+    assert [it.name for it in h.warehouse.mine()] == ["Teak bench"]
+
+
+def test_closing_the_app_while_saving_still_keeps_the_model(make_host, monkeypatch):
+    h, _f = make_host()
+    wh.place(h.project, wh.Item(key="file:bench.glb", source="files", name="Bench"), part_box(), (0, 0, 0))
+    h.sel = (set(), {h.project.models[0].id})
+    busy = threading.Event()
+    for _ in range(2):  # both background threads are busy: the save is still waiting its turn at the close
+        h._wh_run(lambda: busy.wait(20), lambda *_: None)
+    assert h.save_to_my_warehouse("Teak bench")
+    threading.Timer(0.3, busy.set).start()
+    h._wh_stop_work()
+    assert [it.name for it in h.warehouse.mine()] == ["Teak bench"]
+
+
+def test_a_save_that_fails_says_why(make_host, monkeypatch):
+    h, _f = make_host()
+    wh.place(h.project, wh.Item(key="file:bench.glb", source="files", name="Bench"), part_box(), (0, 0, 0))
+    h.sel = (set(), {h.project.models[0].id})
+    monkeypatch.setattr(h.warehouse, "save_mine", lambda *_a: (_ for _ in ()).throw(OSError("the disk is full")))
+    h.save_to_my_warehouse("Teak bench")
+    settle(h, lambda: h.errors)
+    assert "Teak bench can't be kept in My warehouse" in h.errors[-1] and "the disk is full" in h.errors[-1]
+
+
 def test_saving_nothing_says_what_to_select(make_host):
     h, _f = make_host()
-    assert h.save_to_my_warehouse("x") is None and "Select what to keep" in h.errors[-1]
+    assert not h.save_to_my_warehouse("x") and "Select what to keep" in h.errors[-1]
 
 
 # ---------------------------------------------------------------- SketchUp's 3D Warehouse

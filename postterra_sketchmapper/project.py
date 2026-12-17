@@ -3363,14 +3363,31 @@ class Project(GroupOps):
         return np.vstack(V), np.vstack(F)
 
     # ------------------------------------------------------------------ stickers
+    def _building_wall_mesh(self, bid: int):
+        """(vertices, faces) of building *bid* in self.building_mesh, or None."""
+        bm = self.building_mesh
+        if bm is None or not len(bm.faces):
+            return None
+        mask = bm.building_ids == int(bid)
+        if not np.any(mask):
+            return None
+        return bm.vertices, bm.faces[mask]
+
     def _decal_for(self, st: Sticker, tm=None) -> Decal:
         if st.wrap and st.building_id is not None and self.building_mesh is not None:
             b = self.building(st.building_id)
             if b is not None:
+                wm = self._building_wall_mesh(b.id)
                 d = wrap_decal(b.polygon, b.base_z, b.roof_z, st.center, st.normal, st.width, st.height,
-                               st.rotation, offset=self.sticker_offset)
-                if d is not None and len(d.faces):
-                    return d  # otherwise (on the roof, say) it is projected as before
+                               st.rotation, offset=self.sticker_offset, wall_mesh=wm, fold_roof=(b.roof is None))
+                if d is not None:
+                    return d  # otherwise (on the roof, recessed face, or another building) projected below
+        if st.building_id is not None and self.building_mesh is not None and len(self.building_mesh.faces):
+            # Building sticker (e.g. wrap=False, roof, or recessed alcove): project onto buildings only (not door/
+            # window 3D models) with tight relief so recessed door/window openings stay open.
+            return make_decal(self.building_mesh.vertices, self.building_mesh.faces,
+                              st.center, st.normal, st.width, st.height, st.rotation,
+                              offset=self.sticker_offset, two_sided=st.two_sided, relief=0.02)
         tm = self.target_mesh() if tm is None else tm
         if tm is None:
             raise ValueError("Nothing to stick it on yet: draw a building or import a 3D model first.")
@@ -3781,11 +3798,102 @@ class Project(GroupOps):
             return tex
         return self.textures.get(kind)
 
+    def _sticker_matches_records(self, b: Building, st: Sticker, face_keys: set[str], recs: list[tuple]) -> bool:
+        """True when sticker *st* sits on one of building *b*'s faces in *face_keys* (whose records are *recs*)."""
+        if st.building_id != b.id or not recs:
+            return False
+        fk_main = self._face_key_for_building(b, st.center, st.normal, roof_part=False)
+        if fk_main in face_keys:
+            return True
+        if b.roof is not None:
+            fk_roof = self._face_key_for_building(b, st.center, st.normal, roof_part=True)
+            if fk_roof in face_keys:
+                return True
+        sn = np.asarray(st.normal, float).ravel()[:3]
+        sn_len = float(np.linalg.norm(sn))
+        sc = np.asarray(st.center, float).ravel()[:3]
+        if sn_len > 1e-12:
+            sn = sn / sn_len
+            for _fk, _kind, fn, centroid, lo, hi, _is_roof in recs:
+                if float(np.dot(sn, fn)) <= 0.9:
+                    continue
+                dist = float(np.dot(sc - centroid, fn))
+                if abs(dist) > 0.25:
+                    continue
+                proj = sc - dist * fn
+                if np.all(proj >= lo - 0.02) and np.all(proj <= hi + 0.02):
+                    return True
+        decal = st.decal
+        if decal is not None and len(decal.faces):
+            V = np.asarray(decal.vertices, float)
+            F = np.asarray(decal.faces, np.int64)
+            T = V[F]
+            cross = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+            areas = 0.5 * np.linalg.norm(cross, axis=1)
+            total = float(areas.sum())
+            if total > 1e-9:
+                norms = cross / np.maximum(2.0 * areas[:, None], 1e-12)
+                mids = T.mean(axis=1)
+                hit_mask = np.zeros(len(F), bool)
+                for _fk, _kind, fn, centroid, lo, hi, _is_roof in recs:
+                    aligned = (norms @ fn) > 0.9
+                    dist = (mids - centroid) @ fn
+                    near = np.abs(dist) <= 0.12
+                    proj = mids - dist[:, None] * fn
+                    in_box = np.all((proj >= lo - 0.02) & (proj <= hi + 0.02), axis=1)
+                    hit_mask |= aligned & near & in_box
+                if float(areas[hit_mask].sum()) >= 0.5 * total:
+                    return True
+        return False
+
+    def _clear_stickers_on_faces(self, bid: int, face_keys, extra=()) -> int:
+        """Remove stickers attached to any face in *face_keys* of building *bid* (plus any in *extra* on *bid*).
+        Caller owns checkpointing. Returns how many stickers were removed."""
+        if not self.stickers:
+            return 0
+        b = self.building(int(bid))
+        if b is None:
+            return 0
+        fk_set = {str(k) for k in face_keys}
+        recs = [rec for rec in self._face_records(b) if rec[0] in fk_set]
+        extra_ids = {id(s) for s in (extra or ()) if s is not None and s.building_id == b.id}
+        kept = [
+            st for st in self.stickers
+            if id(st) not in extra_ids and not self._sticker_matches_records(b, st, fk_set, recs)
+        ]
+        removed = len(self.stickers) - len(kept)
+        if removed:
+            self.stickers = kept
+        return removed
+
+    def _clear_stickers_on_surfaces(self, bid: int, kinds, extra=()) -> int:
+        """Remove stickers attached to any surface in *kinds* ("walls"/"roof"/"floor") of building *bid*."""
+        if not self.stickers:
+            return 0
+        b = self.building(int(bid))
+        if b is None:
+            return 0
+        kind_set = set(kinds)
+        recs = [rec for rec in self._face_records(b) if rec[1] in kind_set]
+        fk_set = {rec[0] for rec in recs}
+        extra_ids = {id(s) for s in (extra or ()) if s is not None and s.building_id == b.id}
+        kept = [
+            st for st in self.stickers
+            if id(st) not in extra_ids and not self._sticker_matches_records(b, st, fk_set, recs)
+        ]
+        removed = len(self.stickers) - len(kept)
+        if removed:
+            self.stickers = kept
+        return removed
+
     def set_face_texture(self, bid: int, face_key: str, image, tile_w: float, tile_h: float | None = None,
-                         name: str = "", checkpoint: bool = True, include_merged: bool = True) -> SurfaceTexture:
+                         name: str = "", checkpoint: bool = True, include_merged: bool = True,
+                         clear_stickers: bool = True, extra_stickers=()) -> SurfaceTexture:
         """Tile *image* over one single face (*face_key*) of building *bid* (SketchUp-style Paint Bucket).
         When *include_merged* is True (default), any 1-to-1 flush coplanar wall / roof-wall seam partner is painted
-        with the same SurfaceTexture instance in the same undo step."""
+        with the same SurfaceTexture instance in the same undo step.
+        When *clear_stickers* is True (default), stickers sitting on the painted face(s) are replaced by the painted
+        material in the same undo step."""
         bid = int(bid)
         if self.building(bid) is None:
             raise ValueError(f"There is no building #{bid}.")
@@ -3799,6 +3907,8 @@ class Project(GroupOps):
         slot = self.building_face_textures.setdefault(bid, {})
         for k in keys:
             slot[k] = tex
+        if clear_stickers:
+            self._clear_stickers_on_faces(bid, keys, extra=extra_stickers)
         return tex
 
     def clear_face_texture(self, bid: int, face_key: str | None = None, kind: str | None = None,
@@ -3919,10 +4029,12 @@ class Project(GroupOps):
             self.building_face_textures.pop(dst_id, None)
 
     def set_surface_texture(self, kind: str, image, tile_w: float, tile_h: float | None = None, name: str = "",
-                            building_ids=None):
+                            building_ids=None, clear_stickers: bool = False, extra_stickers=()):
         """Tile *image* over walls/roof/floor ("all" = walls + roof).
 
         With *building_ids*, only those buildings get it (overriding the all-buildings material).
+        With *clear_stickers* True (e.g. Paint Bucket), stickers on the painted surface(s) are replaced in the same
+        undo step.
         """
         kinds = _kinds_of(kind)
         kind_set = set(kinds)
@@ -3943,6 +4055,10 @@ class Project(GroupOps):
             for fk in [fk for fk in list(slot) if self._face_key_kind(b, fk) in kind_set]:
                 slot.pop(fk, None)
         self.building_face_textures = {bid: d for bid, d in self.building_face_textures.items() if d}
+        if clear_stickers:
+            st_targets = [b.id for b in self.buildings] if building_ids is None else [int(b) for b in building_ids]
+            for bid in st_targets:
+                self._clear_stickers_on_surfaces(bid, kind_set, extra=extra_stickers)
 
     def clear_surface_texture(self, kind: str, building_ids=None):
         kinds = ["walls", "roof", "floor"] if kind == "all" else _kinds_of(kind)

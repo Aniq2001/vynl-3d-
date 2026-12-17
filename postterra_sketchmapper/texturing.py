@@ -82,10 +82,18 @@ def _clicked_surface(V, F, cand, tu, tv, tn, relief=DECAL_RELIEF):
     b2 = (d11 * d02 - d12 * d01) / den
     b0 = 1.0 - b1 - b2
     holds = ok & (b0 >= -1e-6) & (b1 >= -1e-6) & (b2 >= -1e-6)
-    if not holds.any():
-        return cand  # the centre is not over any face: keep the old behaviour
-    at = np.abs(b0 * tn[idx, 0] + b1 * tn[idx, 1] + b2 * tn[idx, 2])
-    seed = np.nonzero(holds)[0][np.argmin(np.where(holds, at, np.inf)[holds])]
+    on_plane = np.abs(tn[idx]).max(1) <= relief
+    seed = None
+    if holds.any():
+        at = np.abs(b0 * tn[idx, 0] + b1 * tn[idx, 1] + b2 * tn[idx, 2])
+        best = np.nonzero(holds)[0][np.argmin(np.where(holds, at, np.inf)[holds])]
+        if at[best] <= relief or relief >= DECAL_RELIEF:
+            seed = best
+    if seed is None:
+        if relief >= DECAL_RELIEF:
+            return cand  # the centre is not over any face: keep the old behaviour
+        if not on_plane.any():
+            return np.zeros_like(cand)
 
     # candidates joined through shared corners (welded to 1 mm, as meshes often repeat corner points)
     from scipy.sparse import coo_matrix
@@ -98,20 +106,25 @@ def _clicked_surface(V, F, cand, tu, tv, tn, relief=DECAL_RELIEF):
     graph = coo_matrix((np.ones(3 * k), (np.repeat(np.arange(k), 3), corner + k)),
                        shape=(k + corner.max() + 1,) * 2)
     _, label = connected_components(graph, directed=False)
-    keep = (label[:k] == label[seed]) | (np.abs(tn[idx]).max(1) <= relief)
+    if seed is not None:
+        keep = (label[:k] == label[seed]) | on_plane
+    else:
+        plane_labels = np.unique(label[:k][on_plane])
+        keep = np.isin(label[:k], plane_labels)
     out = np.zeros_like(cand)
     out[idx[keep]] = True
     return out
 
 
 def make_decal(vertices, faces, center, normal, width, height, rotation_deg=0.0, offset=0.01,
-               max_angle_deg=70.0, depth=None, two_sided=False) -> Decal:
+               max_angle_deg=70.0, depth=None, two_sided=False, relief=DECAL_RELIEF) -> Decal:
     """Project a width x height sticker onto the mesh around *center*.
 
     Only faces turned towards the sticker (within *max_angle_deg*) and within *depth*
     of the centre along the normal receive it, so it never bleeds through a wall.
     Of those, only the surface under the centre (and what is joined to it, or within
-    DECAL_RELIEF of it) is used, so it does not print on a building standing in front.
+    *relief* of it) is used, so it does not print on a building standing in front or
+    into a recessed door/window opening.
     *two_sided* ignores face winding, for meshes whose faces point inwards.
     """
     V = np.asarray(vertices, float)
@@ -132,7 +145,7 @@ def make_decal(vertices, faces, center, normal, width, height, rotation_deg=0.0,
     cand = (facing > math.cos(math.radians(max_angle_deg))) \
         & (tu.max(1) >= -hw) & (tu.min(1) <= hw) & (tv.max(1) >= -hh) & (tv.min(1) <= hh) \
         & (tn.max(1) >= -depth) & (tn.min(1) <= depth)
-    cand = _clicked_surface(V, F, cand, tu, tv, tn)
+    cand = _clicked_surface(V, F, cand, tu, tv, tn, relief=relief)
     inside = cand & (np.abs(tu).max(1) <= hw) & (np.abs(tv).max(1) <= hh)
     border = cand & ~inside
 

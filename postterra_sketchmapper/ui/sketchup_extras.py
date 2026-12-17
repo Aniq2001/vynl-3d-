@@ -1115,7 +1115,7 @@ class SketchUpExtras:
                     todo.append(other)
         return seen
 
-    def _paint_with_keys(self, hit) -> bool:
+    def _paint_with_keys(self, hit, clicked_sticker=None) -> bool:
         """Paint Bucket with SketchUp's keys: Shift paints every face in the model that has the clicked face's
         material, Ctrl those of the buildings connected to it (touching), Ctrl+Shift those of this building."""
         iren = self.plotter.iren.interactor
@@ -1181,6 +1181,8 @@ class SketchUpExtras:
 
         name, img = mat
         tex = SurfaceTexture(img, float(self.t_w.value()), float(self.t_h.value()), name)
+        before_st = len(prj.stickers)
+        extra_st = (clicked_sticker,) if clicked_sticker is not None else ()
         prj.checkpoint()
         touched_b = set()
         for mode, i, k, fks in plan:
@@ -1196,16 +1198,26 @@ class SketchUpExtras:
                         fov.pop(fk, None)
                     if not fov:
                         prj.building_face_textures.pop(ii, None)
+                prj._clear_stickers_on_surfaces(ii, {k}, extra=extra_st)
             else:
                 fov = prj.building_face_textures.setdefault(ii, {})
                 for fk in fks:
                     fov[fk] = tex
+                prj._clear_stickers_on_faces(ii, fks, extra=extra_st)
         if getattr(self, "edit_path", None) and hasattr(self, "_components_after_change"):
             self._components_after_change()
         self.render_model()
+        removed = before_st - len(prj.stickers)
+        if removed > 0:
+            self.render_stickers()
+            self._refresh_placed_list()
+            self._stickers_changed()
+            if hasattr(self, "render_handles"):
+                self.render_handles(render=False)
         n = len(touched_b)
+        note = f" · replaced {removed} sticker(s)" if removed > 0 else ""
         self.statusBar().showMessage(f"{name} on {face_count} face(s) of {n} building(s) that had the same "
-                                     f"material {where} (Ctrl+Z to undo)")
+                                     f"material {where}{note} (Ctrl+Z to undo)")
         return True
 
     # ------------------------------------------------------------------ Tape Measure: guides and axis locks

@@ -5973,12 +5973,13 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             if was_pick and ok:
                 self.set_sample_pick_mode(False, quiet=True)
             return ok
+        clicked_st = self._sticker_at(x, y)
         hit = self._model_hit(x, y)
         if self.is_projected_map_paint_active():  # copied GeoTIFF/ground map or online map: projects onto roofs & 3D models
             return self._paint_map_click(hit)
         if hit is not None and hit.get("mid") is not None and self._paint_part_click(hit):
             return True  # a door's leaf, a window's glass ...: that part takes the picture (ui/designtools.py)
-        if self._paint_with_keys(hit):
+        if self._paint_with_keys(hit, clicked_sticker=clicked_st):
             return True  # SketchUp's Shift (the whole model), Ctrl (connected), Ctrl+Shift (this building)
         if hit is not None and self.project.groups:
             hb, hm = self._hit_items(hit.get("bid"), hit.get("mid"))
@@ -6008,26 +6009,45 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         name, img = mat
         bid = int(hit["bid"])
         roof_part = bool(hit.get("roof", False))
+        extra_st = (clicked_st,) if clicked_st is not None else ()
+        before_st = len(self.project.stickers)
         face_key = hit.get("face_key") or self.project.face_key_at(bid, hit["pos"], hit["normal"], roof_part=roof_part)
         if face_key:
-            self.project.set_face_texture(bid, face_key, img, self.t_w.value(), self.t_h.value(), name)
+            self.project.set_face_texture(bid, face_key, img, self.t_w.value(), self.t_h.value(), name,
+                                          clear_stickers=True, extra_stickers=extra_st)
             kind = self.project._face_key_kind(bid, face_key)
             face_label = "wall face" if kind == "walls" else ("roof face" if kind == "roof" else "floor face")
             if getattr(self, "edit_path", None) and hasattr(self, "_components_after_change"):
                 self._components_after_change()
             self.render_model()
+            removed = before_st - len(self.project.stickers)
+            if removed > 0:
+                self.render_stickers()
+                self._refresh_placed_list()
+                self._stickers_changed()
+                if hasattr(self, "render_handles"):
+                    self.render_handles(render=False)
+            note = f" · replaced {removed} sticker(s)" if removed > 0 else ""
             self.statusBar().showMessage(
-                f"Painted {face_label} of building #{bid} with {name} · "
+                f"Painted {face_label} of building #{bid} with {name}{note} · "
                 "Ctrl+click connected · Shift+click all matching (Ctrl+Z to undo)"
             )
             return True
         kind = self.project.surface_kind_at(bid, hit["pos"], hit["normal"])  # a spire is roof
         self.project.set_surface_texture(kind, img, self.t_w.value(), self.t_h.value(), name,
-                                         building_ids=[bid])
+                                         building_ids=[bid], clear_stickers=True, extra_stickers=extra_st)
         if getattr(self, "edit_path", None) and hasattr(self, "_components_after_change"):
             self._components_after_change()
         self.render_model()
-        self.statusBar().showMessage(f"Painted the {kind} of building #{bid} with {name} (Ctrl+Z to undo)")
+        removed = before_st - len(self.project.stickers)
+        if removed > 0:
+            self.render_stickers()
+            self._refresh_placed_list()
+            self._stickers_changed()
+            if hasattr(self, "render_handles"):
+                self.render_handles(render=False)
+        note = f" · replaced {removed} sticker(s)" if removed > 0 else ""
+        self.statusBar().showMessage(f"Painted the {kind} of building #{bid} with {name}{note} (Ctrl+Z to undo)")
         return True
 
     # ---- drag tools

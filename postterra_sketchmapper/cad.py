@@ -29,9 +29,39 @@ POINT_HINT = "Type a point like 10,5 or @3,4 or @5<30"
 NO_LAST_POINT = "There is no previous point yet: type an absolute point like 10,5"
 
 # a unit suffix becomes a bit of arithmetic glued to its number, so "1200mm" reads as (1200/1000)
-_LENGTH_UNITS = {"mm": "/1000", "cm": "/100", "m": "", "km": "*1000"}
+_FOOT_M = 0.3048
+_INCH_M = 0.0254
+_LENGTH_UNITS = {
+    "mm": "/1000", "cm": "/100", "m": "", "km": "*1000",
+    "ft": f"*{_FOOT_M}", "'": f"*{_FOOT_M}",
+    "in": f"*{_INCH_M}", '"': f"*{_INCH_M}", "''": f"*{_INCH_M}",
+}
 _ANGLE_UNITS = {"deg": "", "d": "", "°": "", "rad": f"*180/{math.pi!r}"}
 _OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+
+# Combined architectural feet + inches: 10'6", 10'-6", 10' 6", 10'6.5", 10' 6 1/2", 10' 3-1/2", 10'6, 10ft 6in
+_FT_IN_RE = re.compile(
+    r"(?<![\w.])"
+    r"(\d+\.?\d*|\.\d+)\s*(?:'|ft(?![a-z]))"
+    r"(?:-\s*|\s*)"
+    r"(?:"
+    r"(\d+)(?:\s+|-)(\d+)\s*/\s*(\d+)"
+    r"|(\d+)\s*/\s*(\d+)"
+    r"|(\d+\.?\d*|\.\d+)"
+    r")"
+    r"(?:\s*(?:\"|\'\'|in(?![a-z])))?"
+    r"(?!\s*(?:'|ft(?![a-z])|mm(?![a-z])|cm(?![a-z])|km(?![a-z])|m(?![a-z])))"
+    r"(?![\w.])"
+)
+# Standalone mixed or simple fractional inches: 4 1/2", 4-1/2", 3/4", 4 1/2 in, 3/4in
+_FRAC_IN_RE = re.compile(
+    r"(?<![\w.])"
+    r"(?:"
+    r"(\d+)(?:\s+|-)(\d+)\s*/\s*(\d+)"
+    r"|(\d+)\s*/\s*(\d+)"
+    r")"
+    r"\s*(?:\"|\'\'|in(?![a-z]))"
+)
 
 
 def _unit_pattern(units: dict[str, str]) -> re.Pattern:
@@ -40,6 +70,32 @@ def _unit_pattern(units: dict[str, str]) -> re.Pattern:
 
 
 _LENGTH_RE, _ANGLE_RE = _unit_pattern(_LENGTH_UNITS), _unit_pattern(_ANGLE_UNITS)
+
+
+def _replace_ft_in(m: re.Match) -> str:
+    ft = m.group(1)
+    if m.group(2) is not None:
+        inc = f"({m.group(2)}+({m.group(3)}/{m.group(4)}))"
+    elif m.group(5) is not None:
+        inc = f"({m.group(5)}/{m.group(6)})"
+    else:
+        inc = m.group(7)
+    return f"(({ft}*{_FOOT_M})+({inc}*{_INCH_M}))"
+
+
+def _replace_frac_in(m: re.Match) -> str:
+    if m.group(1) is not None:
+        inc = f"({m.group(1)}+({m.group(2)}/{m.group(3)}))"
+    else:
+        inc = f"({m.group(4)}/{m.group(5)})"
+    return f"({inc}*{_INCH_M})"
+
+
+def _preprocess_length(raw: str) -> str:
+    s = raw.lower().replace("\u2032", "'").replace("\u2033", '"')
+    s = _FT_IN_RE.sub(_replace_ft_in, s)
+    s = _FRAC_IN_RE.sub(_replace_frac_in, s)
+    return _LENGTH_RE.sub(lambda m: f"({m.group(1)}{_LENGTH_UNITS[m.group(2)]})", s)
 
 
 def _calculate(node: ast.AST) -> float:
@@ -59,12 +115,7 @@ def _calculate(node: ast.AST) -> float:
     raise TypeError("not allowed")
 
 
-def _evaluate(text: str, units: dict[str, str], pattern: re.Pattern, hint: str) -> float:
-    """Read a number with optional unit suffixes and simple arithmetic; never uses eval."""
-    raw = (text or "").strip()
-    if not raw:
-        raise CadInputError(hint)
-    expression = pattern.sub(lambda m: f"({m.group(1)}{units[m.group(2)]})", raw.lower())
+def _evaluate_expression(raw: str, expression: str, hint: str) -> float:
     try:
         value = _calculate(ast.parse(expression, mode="eval"))
     except ZeroDivisionError:
@@ -76,9 +127,25 @@ def _evaluate(text: str, units: dict[str, str], pattern: re.Pattern, hint: str) 
     return value
 
 
+def _evaluate(text: str, units: dict[str, str], pattern: re.Pattern, hint: str) -> float:
+    """Read a number with optional unit suffixes and simple arithmetic; never uses eval."""
+    raw = (text or "").strip()
+    if not raw:
+        raise CadInputError(hint)
+    expression = pattern.sub(lambda m: f"({m.group(1)}{units[m.group(2)]})", raw.lower())
+    return _evaluate_expression(raw, expression, hint)
+
+
+def _evaluate_length(text: str, hint: str) -> float:
+    raw = (text or "").strip()
+    if not raw:
+        raise CadInputError(hint)
+    return _evaluate_expression(raw, _preprocess_length(raw), hint)
+
+
 def parse_length(text: str) -> float:
-    """A distance in metres from text like "12", "35cm", "1200mm", "0.5km" or "2*3m"."""
-    return _evaluate(text, _LENGTH_UNITS, _LENGTH_RE, LENGTH_HINT)
+    """A distance in metres from metric or imperial text like "12", "35cm", "1200mm", "30'", "10'6\"", "9\"", "4 1/2\""."""
+    return _evaluate_length(text, LENGTH_HINT)
 
 
 def parse_angle(text: str) -> float:
@@ -89,7 +156,7 @@ def parse_angle(text: str) -> float:
         parts = raw.split(":")
         if len(parts) != 2 or not all(t.strip() for t in parts):
             raise CadInputError(SLOPE_HINT)
-        rise, run = (_evaluate(t, _LENGTH_UNITS, _LENGTH_RE, SLOPE_HINT) for t in parts)
+        rise, run = (_evaluate_length(t, SLOPE_HINT) for t in parts)
         if rise == 0 and run == 0:
             raise CadInputError(SLOPE_HINT)
         return math.degrees(math.atan2(rise, run))
@@ -364,9 +431,11 @@ def _number(value: float, decimals: int) -> str:
     return f"{round(float(value), decimals) + 0.0:.{decimals}f}"  # + 0.0 turns -0.00 into 0.00
 
 
-def format_length(value: float, decimals: int = 2) -> str:
-    """A length for display, like "12.35 m"."""
-    return f"{_number(value, decimals)} m"
+def format_length(value: float, decimals: int = 2, unit: str = "m") -> str:
+    """A length for display, like "12.35 m" or "30'-0\"" when *unit* is "ft_in"."""
+    from . import units as _units
+
+    return _units.format_length(value, unit=unit, decimals=decimals)
 
 
 def format_point(p, decimals: int = 2) -> str:

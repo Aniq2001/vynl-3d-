@@ -90,7 +90,7 @@ def test_new_height_0_makes_a_flat_face(win):
 
     prj = win.project
     win.new_h.setValue(0)
-    assert win.new_h.value() == 0 and win.shapes_panel.height.value() == 0
+    assert win.new_h.value() == 0 and win.shapes_panel.height_box.value() == 0
     n = len(prj._undo)
     assert win._create_building(box(0, 0, 4, 3))
     (plane, poly), = faces(win)

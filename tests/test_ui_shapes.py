@@ -39,13 +39,13 @@ def test_search_shows_the_matching_shapes_together(panel):
 
 
 def test_size_turn_and_the_height_shared_with_new_height(panel):
-    panel.size.setValue(20)
+    panel.size_box.setValue(20)
     panel.turn.setValue(45)
     assert panel.size_turn() == (20.0, 45.0)
-    panel.height.setValue(9.5)
+    panel.height_box.setValue(9.5)
     assert panel.new_h.value() == 9.5
     panel.new_h.setValue(3.0)
-    assert panel.height.value() == 3.0
+    assert panel.height_box.value() == 3.0
 
 
 def test_tile_pictures_leave_courtyards_clear(qapp):

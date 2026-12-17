@@ -369,14 +369,14 @@ def test_the_style_box(fresh, monkeypatch):
 
     win, prj = fresh, fresh.project
     box_ = dp.DimensionStyleBox(win, ds.full(prj), 0)
-    assert box_.style() == {}
+    assert box_.chosen_style() == {}
     box_.unit.setCurrentIndex(box_.unit.findData("mm"))
     assert box_.decimals.value() == 0 and box_.example.text() == "3200 mm"
     box_.colour.setText("nonsense")
     box_._ok()
     assert box_.note.text() and box_.result() == 0
     box_.colour.setText("12, 34, 56")
-    assert box_.style() == {"unit": "mm", "decimals": 0, "colour": "#0c2238"}
+    assert box_.chosen_style() == {"unit": "mm", "decimals": 0, "colour": "#0c2238"}
     prj.add_dimension((0, 0, 0), (10, 0, 0), (0, -1, 0))
     monkeypatch.setattr(dp.DimensionStyleBox, "exec", lambda self: (
         self.ends.setCurrentIndex(self.ends.findData("none")), QtWidgets.QDialog.Accepted)[1])

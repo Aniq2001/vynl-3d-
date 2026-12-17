@@ -374,7 +374,7 @@ fold the left / right panels · **Ctrl+Space** command line.
 * **Toggle Terrain** (Map menu or the view's Show list, or `TOGGLETERRAIN`): the satellite map flat, or with the
   place's real hills and valleys, level with the design at its Location. The heights are free ones (Terrain Tiles on
   AWS, about one every 30 m): hills show, kerbs and drains do not. The choice is saved with the design.
-* **Scale grips**: with Scale, press near a corner of what is selected and the opposite corner stays still (as when
+* **Scale grips**: the box and its grips lie along the building's own walls, also when it stands turned on the map. With Scale, press near a corner of what is selected and the opposite corner stays still (as when
   you drag SketchUp's corner grip); press elsewhere, or hold **Ctrl**, and it scales about the middle.
 * **Resize the model with the Tape**: measure something whose real length you know, then type that length (with
   Measure still on): the app asks, then makes the whole model that much bigger or smaller (one Ctrl+Z undoes it).

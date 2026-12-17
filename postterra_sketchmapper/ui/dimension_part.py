@@ -26,7 +26,7 @@ class DimensionStyleBox(QtWidgets.QDialog):
             return c
 
         self.ends = combo(ds.ENDS, style["ends"])
-        self.size = QtWidgets.QSpinBox(minimum=ds.SIZES[0], maximum=ds.SIZES[1], value=int(style["size"]))
+        self.size_box = QtWidgets.QSpinBox(minimum=ds.SIZES[0], maximum=ds.SIZES[1], value=int(style["size"]))
         self.unit = combo(ds.UNITS, style["unit"])
         self.decimals = QtWidgets.QSpinBox(minimum=0, maximum=6, value=int(style["decimals"]))
         self.suffix = QtWidgets.QCheckBox("Write the unit behind the number")
@@ -49,7 +49,7 @@ class DimensionStyleBox(QtWidgets.QDialog):
         else:
             self.scope.setItemText(self.scope.findData("chosen"), f"The selected ones ({chosen})")
         self.example = QtWidgets.QLabel()
-        for label, w in (("Ends", self.ends), ("Text size", self.size), ("Unit", self.unit),
+        for label, w in (("Ends", self.ends), ("Text size", self.size_box), ("Unit", self.unit),
                          ("Decimals", self.decimals), ("", self.suffix), ("Text", self.place), ("Colour", row),
                          ("Example", self.example), ("Change", self.scope)):
             form.addRow(label, w)
@@ -72,7 +72,7 @@ class DimensionStyleBox(QtWidgets.QDialog):
 
     def _show(self, style):
         self.ends.setCurrentIndex(self.ends.findData(style["ends"]))
-        self.size.setValue(style["size"])
+        self.size_box.setValue(style["size"])
         self.unit.setCurrentIndex(self.unit.findData(style["unit"]))
         self.decimals.setValue(style["decimals"])
         self.suffix.setChecked(style["suffix"])
@@ -101,11 +101,11 @@ class DimensionStyleBox(QtWidgets.QDialog):
         self.accept()
 
     def _raw(self) -> dict:
-        return {"ends": self.ends.currentData(), "size": self.size.value(), "unit": self.unit.currentData(),
+        return {"ends": self.ends.currentData(), "size": self.size_box.value(), "unit": self.unit.currentData(),
                 "decimals": self.decimals.value(), "suffix": self.suffix.isChecked(),
                 "place": self.place.currentData(), "colour": self.colour.text().strip() or None}
 
-    def style(self) -> dict:
+    def chosen_style(self) -> dict:
         """Only what differs from the usual look (so a design left as it was stays so in older versions too)."""
         s = {**self._raw()}
         rgb = materials.rgb_of(s["colour"]) if s["colour"] else None
@@ -131,7 +131,7 @@ class DimensionPart:
         box = DimensionStyleBox(self, ds.full(self.project, first), len(picked), scope)
         if box.exec() != QtWidgets.QDialog.Accepted:
             return False
-        return self.set_dimension_style(box.style(), box.scope.currentData(), picked)
+        return self.set_dimension_style(box.chosen_style(), box.scope.currentData(), picked)
 
     def set_dimension_style(self, style: dict, scope: str = "all", picked=None) -> bool:
         """*scope*: "all", "new" or "chosen" (the *picked* ones, else what is selected now)."""
@@ -203,7 +203,11 @@ class DimensionPart:
         for d in rows:
             s = ds.full(prj, d)
             lines, tris = ds.drawn(d, s["ends"], s["size"])
-            L, T, labels = groups.setdefault((s["colour"] or vs.label_text, s["size"], s["place"]), ([], [], []))
+            place = s["place"]
+            run = np.abs(np.asarray(d["b"], float) - np.asarray(d["a"], float))
+            if place == "above" and run[2] > np.hypot(run[0], run[1]):
+                place = "usual"  # nothing is above a line that goes up: the text stands beside it
+            L, T, labels = groups.setdefault((s["colour"] or vs.label_text, s["size"], place), ([], [], []))
             L += list(lines)
             T += list(tris)
             labels.append((dims.label_point(d), ds.text(prj, d)))
@@ -223,10 +227,13 @@ class DimensionPart:
                                    background_color=vs.label_bg, background_opacity=0.92),
                     "above": dict(justification_horizontal="center", justification_vertical="bottom", shape=None)}
             names.append(f"dimension_labels{end}-labels")  # pyvista adds "-labels"
-            self.plotter.add_point_labels(np.array([p for p, _t in labels]), [t for _p, t in labels],
+            written = self.plotter.add_point_labels(
+                                          np.array([p for p, _t in labels]), [t + ("\n " if place == "above" else "") for _p, t in labels],
                                           name=f"dimension_labels{end}", font_size=size, text_color=colour,
                                           shape_color=vs.label_bg, shape_opacity=0.92, show_points=False,
                                           always_visible=True, reset_camera=False, **more.get(place, {}))
+            if place == "above":  # the empty line under the text keeps it clear of a line that runs aslant
+                written.GetMapper().GetInputAlgorithm().GetTextProperty().SetLineSpacing(0.55)
         self._px_dim_names = tuple(names)
         return True
 

@@ -58,16 +58,16 @@ class LookDialog(QtWidgets.QDialog):
         form = QtWidgets.QFormLayout()
         for label, w in (("Line", self.weight), ("Colour", self.colour), ("Dashes", self.dash), (self.filled, self.fill)):
             form.addRow(label, w)
-        self.arrow = self.size = self.box = None
+        self.arrow = self.size_box = self.box = None
         if s.get("t") == "line" and not s.get("closed"):
             self.arrow = _combo((("", "None"), ("end", "At the end"), ("both", "At both ends")), s.get("arrow") or "")
             form.addRow("Arrow", self.arrow)
         if s.get("t") == "text":
             size = s.get("size")
-            self.size = _number(size if shapes.finite(size) else shapes.TEXT, 1.0, 50.0, 1, step=0.5)
+            self.size_box = _number(size if shapes.finite(size) else shapes.TEXT, 1.0, 50.0, 1, step=0.5)
             self.box = QtWidgets.QCheckBox("A box round it")
             self.box.setChecked(s.get("box", True) is not False)
-            form.addRow("Height of the letters", self.size)
+            form.addRow("Height of the letters", self.size_box)
             form.addRow("", self.box)
         lay = QtWidgets.QVBoxLayout(self)
         lay.addLayout(form)
@@ -78,8 +78,8 @@ class LookDialog(QtWidgets.QDialog):
                "fill": list(self.fill.rgb) if self.filled.isChecked() else None}
         if self.arrow is not None:
             out["arrow"] = self.arrow.currentData()
-        if self.size is not None:
-            out.update(size=round(self.size.value(), 2), box=self.box.isChecked())
+        if self.size_box is not None:
+            out.update(size=round(self.size_box.value(), 2), box=self.box.isChecked())
         return out
 
 
@@ -146,15 +146,15 @@ class PatternDialog(QtWidgets.QDialog):
         self.which = QtWidgets.QComboBox()
         for p in patterns:
             self.which.addItem(p["name"] + (f" – {p['about']}" if p.get("about") else ""))
-        self.size = _number(size, 0.01, 100.0, 2, " times", 0.1)
+        self.size_box = _number(size, 0.01, 100.0, 2, " times", 0.1)
         self.picture = QtWidgets.QLabel()
         self.picture.setAlignment(Qt.AlignCenter)
         self.picture.setMinimumHeight(150)
         self.which.currentIndexChanged.connect(lambda *_: self._show())
-        self.size.valueChanged.connect(lambda *_: self._show())
+        self.size_box.valueChanged.connect(lambda *_: self._show())
         form = QtWidgets.QFormLayout()
         form.addRow("Pattern", self.which)
-        form.addRow("Size", self.size)
+        form.addRow("Size", self.size_box)
         lay = QtWidgets.QVBoxLayout(self)
         lay.addLayout(form)
         lay.addWidget(self.picture)
@@ -165,7 +165,7 @@ class PatternDialog(QtWidgets.QDialog):
 
     def value(self) -> tuple:
         """(the pattern, its size)."""
-        return self.patterns[max(0, self.which.currentIndex())], round(self.size.value(), 3)
+        return self.patterns[max(0, self.which.currentIndex())], round(self.size_box.value(), 3)
 
     def _show(self):
         p, size = self.value()

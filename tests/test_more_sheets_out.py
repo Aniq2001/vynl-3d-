@@ -316,7 +316,7 @@ def test_every_kind_has_working_options(win, sheets, tmp_path):
         if v.kind == "view3d":
             d.camera.setCurrentIndex(d.camera.findData("s:q"))
             d.placed.setChecked(True)
-            d.x.setValue(100)
+            d.x_box.setValue(100)
             d.apply(v)
             assert v.options["scene"] == "q" and "camera" not in v.options and v.x == 100
             assert sd.ViewOptions(win, v, sheets).camera.currentText() == "Saved view: Front"

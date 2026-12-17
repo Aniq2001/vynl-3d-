@@ -1,16 +1,16 @@
 """Comprehensive tests for the SketchUp Pro Architectural Extensions Pack:
 
-1. Joint Push Pull (`postterra_sketchmapper/joint_pushpull.py`):
+1. Push Faces Together (`postterra_sketchmapper/joint_pushpull.py`):
    - `joint_push_pull_solid` (curved wall arc, full curved cylinder, sloped gable roof, full solid)
    - `vector_push_pull_solid` (horizontal curved balcony pull, angled roof extrusion, error validation)
    - `thicken_solid_shell` (inward/outward/both uniform thickness, open-bottom shell, curved surface subset)
    - Undoable project helpers (`apply_joint_push_pull`, `apply_vector_push_pull`, `apply_thicken_shell`)
-2. JHS Powerbar (`postterra_sketchmapper/builtin_plugins.py`):
+2. Quick Changes (`postterra_sketchmapper/builtin_plugins.py`):
    - `randomize_selection_transform` (seeded determinism, range bounds, locked skip, single undo step)
    - `mirror_selection` (X, Y, Z axes; copy and in-place; undo)
    - `drop_to_surface` (ground Z=0 and sloped DEM terrain mesh surface)
    - `extrude_along_vector` (skewed column / angled canopy extrusion)
-3. 1001bit Tool Pro Expansion (`postterra_sketchmapper/builtin_plugins.py`):
+3. More Building Parts (`postterra_sketchmapper/builtin_plugins.py`):
    - `build_sunshade_mesh` (with and without side fins)
    - `build_jali_screen_mesh` (`grid`, `diamond`, `slats`)
    - `build_roof_rafters_mesh` (with and without purlins)
@@ -121,7 +121,7 @@ def _assert_closed_mesh_parts(parts: list[MeshPart]) -> tuple[np.ndarray, np.nda
     return stacked.min(axis=0), stacked.max(axis=0)
 
 
-# =========================================================================== 1. Joint Push Pull
+# =========================================================================== 1. Push Faces Together
 
 
 def test_joint_push_pull_curved_walls_no_cracks():
@@ -259,7 +259,7 @@ def test_thicken_solid_shell_variants_and_undo():
     assert prj.undo() is True
 
 
-# =========================================================================== 2. JHS Powerbar
+# =========================================================================== 2. Quick Changes
 
 
 def test_jhs_randomize_selection_transform_seeded_and_undo():
@@ -384,10 +384,10 @@ def test_jhs_extrude_along_vector():
     assert abs(down.volume() - 12.0) < 1e-5
 
 
-# =========================================================================== 3. 1001bit Tool Pro Expansion
+# =========================================================================== 3. More Building Parts
 
 
-def test_1001bit_build_sunshade_mesh():
+def test_parts_build_sunshade_mesh():
     parts_fins = build_sunshade_mesh(width=2.0, depth=0.70, thickness=0.10, side_fins=True, fin_drop=0.45)
     assert len(parts_fins) == 2
     lo, hi = _assert_closed_mesh_parts(parts_fins)
@@ -402,7 +402,7 @@ def test_1001bit_build_sunshade_mesh():
 
 
 @pytest.mark.parametrize("pattern", ["grid", "diamond", "slats"])
-def test_1001bit_build_jali_screen_mesh(pattern: str):
+def test_parts_build_jali_screen_mesh(pattern: str):
     parts = build_jali_screen_mesh(width=2.0, height=2.4, thickness=0.05, pattern=pattern, cell_size=0.30)
     assert len(parts) == 2
     lo, hi = _assert_closed_mesh_parts(parts)
@@ -411,7 +411,7 @@ def test_1001bit_build_jali_screen_mesh(pattern: str):
     assert abs((hi[2] - lo[2]) - 2.4) < 1e-6
 
 
-def test_1001bit_build_roof_rafters_mesh():
+def test_parts_build_roof_rafters_mesh():
     parts_full = build_roof_rafters_mesh(
         span=6.0, length=8.0, pitch_deg=30.0, spacing=0.8, rafter_w=0.06, rafter_h=0.15, purlins=True
     )

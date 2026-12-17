@@ -1,4 +1,4 @@
-"""Joint Push Pull, Vector Push Pull, and Shell / Thicken geometry engine.
+"""Push Faces Together, Vector Push Pull, and Shell / Thicken geometry engine.
 
 100% offline pure Python / NumPy / Shapely — zero Qt dependencies, zero AI.
 Operates natively on PostTerra SketchMapper :class:`~postterra_sketchmapper.solid.Solid`

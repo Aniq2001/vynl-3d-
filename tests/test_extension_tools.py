@@ -428,11 +428,11 @@ def _texts(menu):
 
 
 def test_tools_menu_follows_sketchups_order(win):
-    assert _texts(_menu(win, "Tools"))[:20] == [
+    assert _texts(_menu(win, "Tools"))[:21] == [
         "Select", "Lasso", "Eraser", "Paint", "Tag", "Move", "Rotate", "Scale", "Flip Along", "Push/Pull",
-        "Follow Me", "Offset", "Outer Shell", "Solid Tools", "Measure", "Protractor", "Dimension", "Text",
+        "Follow Me", "Offset", "Outer Shell", "Solid Tools", "Measure", "Protractor", "Axes", "Dimension", "Text",
         "3D Text…", "Section"]
-    rest = _texts(_menu(win, "Tools"))[20:]
+    rest = _texts(_menu(win, "Tools"))[21:]
     assert rest[:14] == ["Rectangle", "Rotated Rectangle", "Polygon", "Equal-sided Polygon", "Circle",
                         "3 Point Arc", "Arc", "Pie", "Curve", "Line", "Freehand", "Cut", "Roof", "Room"]
     assert rest[14:17] == ["Sandbox", "Place sticker", "Move sticker"]
@@ -472,7 +472,7 @@ def test_extensions_menu_has_our_names(win):
         else:
             cur.append(a.text().replace("&", ""))
     groups.append(cur)
-    assert groups == [
+    assert groups[:4] == [
         ["Check solid", "Fix solid"],
         ["Pipe Along Path", "Copy Along Path", "Curtain wall", "Lattice", "Round Corner", "Stretch to area"],
         ["Purge unused", "Remove all paint", "Show only this material", "Select same material", "Select same tag"],
@@ -481,10 +481,12 @@ def test_extensions_menu_has_our_names(win):
          "North angle (Location on Earth…)"]]
     import re
 
-    said = " ".join([*sum(groups, []), *(a.toolTip() for a in ext.actions())]).lower()
+    inside = [b for a in ext.actions() if a.menu() for b in a.menu().actions()]  # the built-in extensions too
+    said = " ".join([*sum(groups, []), *(t for a in [*ext.actions(), *inside] for t in (a.text(), a.toolTip()))]).lower()
     words = f" {re.sub(r'[^a-z0-9]+', ' ', said)} "
     for name in ("fredo", "fredo6", "artisan", "1001bit", "tig", "fullmer", "curic", "eneroth", "jhs", "s4u",
-                 "roundcorner", "solid inspector", "cleanup", "profile builder", "selection toys", "joint push pull"):
+                 "roundcorner", "solid inspector", "cleanup", "profile builder", "selection toys", "joint push pull",
+                 "powerbar"):
         assert f" {name} " not in words, name
 
 

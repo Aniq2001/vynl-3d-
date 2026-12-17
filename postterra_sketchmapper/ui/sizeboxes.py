@@ -67,19 +67,48 @@ class SizeBoxes:
         return float(x), float(y)
 
     def _size_box_at(self, x, y):
-        """The size box under display point (x, y), or None. A label is drawn up and to the right of its point."""
-        s = self.plotter.interactor.devicePixelRatioF()
+        """The size box under display point (x, y), or None. A label is drawn up and to the right of its point.
+        In Move, Rotate and Scale a building so small on the screen that its labels hide it keeps the press: else
+        there would be nowhere left to take hold of it (zoom in, or use Select, to type its sizes)."""
+        rects = self._size_box_rects()
         best = None
+        for box, (x0, y0, x1, y1) in rects:
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                d = abs(x - (x0 + x1) / 2) + abs(y - (y0 + y1) / 2)
+                if best is None or d < best[0]:
+                    best = (d, box)
+        if best is None or (self.click_mode in LABEL_TOOLS and self._size_boxes_hide_building(rects, x, y)):
+            return None
+        return best[1]
+
+    def _size_box_rects(self) -> list:
+        """(size box, its label's rectangle on the view) of each label that can be typed into."""
+        s = self.plotter.interactor.devicePixelRatioF()
+        out = []
         for box in self._size_boxes:
             if box.kind not in WHAT:  # a curve's length is only shown
                 continue
             ax, ay = self._label_display(box.point)
-            w, h = (7.5 * len(box.text) + 8) * s, 20 * s
-            if ax - 6 * s <= x <= ax + w and ay - 6 * s <= y <= ay + h:
-                d = abs(x - (ax + w / 2)) + abs(y - (ay + h / 2))
-                if best is None or d < best[0]:
-                    best = (d, box)
-        return None if best is None else best[1]
+            out.append((box, (ax - 6 * s, ay - 6 * s, ax + (7.5 * len(box.text) + 8) * s, ay + 20 * s)))
+        return out
+
+    def _size_boxes_hide_building(self, rects, x, y) -> bool:
+        """(x, y) is on the selected building and the labels cover more than half of it."""
+        ids = self._selected_building_ids()
+        b = self.project.building(ids[0]) if len(ids) == 1 else None
+        if b is None:
+            return False
+        bx0, by0, bx1, by1 = b.polygon.bounds
+        z0, z1 = b.z_base, b.z_base + b.height
+        px = np.array([self._label_display((u, v, z)) for u in (bx0, bx1) for v in (by0, by1) for z in (z0, z1)])
+        (x0, y0), (x1, y1) = px.min(axis=0), px.max(axis=0)
+        if not (x0 <= x <= x1 and y0 <= y <= y1):
+            return False
+        gx, gy = np.meshgrid(np.linspace(x0, x1, 12), np.linspace(y0, y1, 12))
+        under = np.zeros(gx.shape, bool)
+        for _, (a0, b0, a1, b1) in rects:
+            under |= (gx >= a0) & (gx <= a1) & (gy >= b0) & (gy <= b1)
+        return float(under.mean()) > 0.5
 
     def _size_box_press(self, x, y) -> bool:
         """A press on a size label in Move, Rotate or Scale opens its typing field (Select opens it on the click,

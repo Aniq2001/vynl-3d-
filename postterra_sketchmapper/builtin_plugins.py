@@ -4,16 +4,16 @@
 Provides both clean, testable pure-geometry helpers and ``register_builtin_plugins(manager)``
 registering 11 SketchUp-equivalent built-in extensions:
 
-1.  ``solid-inspector``   — Solid Inspector (Check Solid / Fix Solid)
-2.  ``round-corner``      — RoundCorner & Bevel
+1.  ``solid-inspector``   — Check and Fix Solids (Check Solid / Fix Solid)
+2.  ``round-corner``      — Round Corners
 3.  ``pipe-and-path``     — Pipe & Copy Along Path
 4.  ``curtain-lattice``   — Curtain Wall & Lattice
-5.  ``bits-1001``         — 1001bit Architectural Tools (Grid Array, Divide Edges, Louvres, Sunshade, Jali Screen, Roof Rafters, Drop to Ground)
-6.  ``cleanup3``          — CleanUp³ — Model Cleanup (Purge, Simplify Collinear, Remove Tiny)
-7.  ``selection-toys``    — Selection Toys (Invert, Select Buildings/Models, Deselect Locked)
+5.  ``bits-1001``         — Building Parts (Grid Array, Divide Edges, Louvres, Sunshade, Jali Screen, Roof Rafters, Drop to Ground)
+6.  ``cleanup3``          — Tidy the Model (Purge, Simplify Collinear, Remove Tiny)
+7.  ``selection-toys``    — Selection Helpers (Invert, Select Buildings/Models, Deselect Locked)
 8.  ``material-takeoff``  — Material Area & Volume Calculator (m² / m³ + CSV export)
-9.  ``joint-push-pull``   — Joint Push Pull (Normal Push-Pull, Vector Push-Pull, Shell / Thicken)
-10. ``jhs-powerbar``      — JHS Powerbar (Randomize Scale/Rotation, Mirror X/Y/Z, Drop to Terrain, Extrude Along Vector)
+9.  ``joint-push-pull``   — Push Faces Together (Normal Push-Pull, Vector Push-Pull, Shell / Thicken)
+10. ``jhs-powerbar``      — Quick Changes (Randomize Scale/Rotation, Mirror X/Y/Z, Drop to Terrain, Extrude Along Vector)
 11. ``kitchen-interior``  — Kitchen & Interior Designer (Click-to-Change Modular Kitchen, Wardrobe, POP / Cove False Ceiling)
 """
 from __future__ import annotations
@@ -1119,7 +1119,7 @@ def run_cleanup3(
     simplify_tol: float = 0.01,
     remove_tiny_area: float = 0.05,
 ) -> dict:
-    """CleanUp³: purge unused tags/components, simplify collinear vertices, remove tiny degenerate buildings.
+    """Tidy the Model: purge unused tags/components, simplify collinear vertices, remove tiny degenerate buildings.
 
     All changes are collapsed into at most one undo checkpoint. Returns::
 
@@ -1182,7 +1182,7 @@ def run_cleanup3(
         purged_components = len(purged.get("components", ()))
         purged_tags = len(purged.get("tags", ()))
 
-    # Collapse multiple sub-checkpoints into a single atomic undo step for CleanUp³.
+    # Collapse multiple sub-checkpoints into a single atomic undo step for Tidy the Model.
     if len(project._undo) > undo_before + 1:
         del project._undo[undo_before + 1 :]
 
@@ -1426,7 +1426,7 @@ def _prompt_grid_params(parent) -> tuple[int, int, float, float] | None:
     from PySide6 import QtWidgets
 
     dlg = QtWidgets.QDialog(parent)
-    dlg.setWindowTitle("1001bit — Rectangular Array Grid")
+    dlg.setWindowTitle("Rectangular Array Grid")
     form = QtWidgets.QFormLayout(dlg)
 
     rows_sb = QtWidgets.QSpinBox(dlg)
@@ -1468,7 +1468,7 @@ def _prompt_louvres_params(parent, n_walls: int) -> tuple[int, int, float, float
     from PySide6 import QtWidgets
 
     dlg = QtWidgets.QDialog(parent)
-    dlg.setWindowTitle("1001bit — Wall Shading Louvres")
+    dlg.setWindowTitle("Wall Shading Louvres")
     form = QtWidgets.QFormLayout(dlg)
 
     wall_sb = QtWidgets.QSpinBox(dlg)
@@ -1519,7 +1519,7 @@ def _prompt_cleanup3_params(parent) -> tuple[bool, float, float] | None:
     from PySide6 import QtWidgets
 
     dlg = QtWidgets.QDialog(parent)
-    dlg.setWindowTitle("CleanUp³ — Model Cleanup")
+    dlg.setWindowTitle("Tidy the Model")
     form = QtWidgets.QFormLayout(dlg)
 
     purge_cb = QtWidgets.QCheckBox("Purge unused components and tags", dlg)
@@ -1635,25 +1635,25 @@ def _register_solid_inspector(api) -> None:
         if win is not None and hasattr(win, "check_solid"):
             win.check_solid()
         else:
-            api.notify("Solid Inspector: Check Solid is unavailable in headless mode.")
+            api.notify("Check and Fix Solids: Check Solid is unavailable in headless mode.")
 
     def _fix(*_args):
         win = api.window
         if win is not None and hasattr(win, "fix_solid"):
             win.fix_solid()
         else:
-            api.notify("Solid Inspector: Fix Solid is unavailable in headless mode.")
+            api.notify("Check and Fix Solids: Fix Solid is unavailable in headless mode.")
 
     api.add_menu_item(
         "Check Solid",
         _check,
-        submenu="Solid Inspector",
+        submenu="Check and Fix Solids",
         tooltip="Inspect the selected building or model for open or non-manifold edges.",
     )
     api.add_menu_item(
         "Fix Solid",
         _fix,
-        submenu="Solid Inspector",
+        submenu="Check and Fix Solids",
         tooltip="Attempt to automatically repair open edges on the selected 3D model.",
     )
 
@@ -1664,12 +1664,12 @@ def _register_round_corner(api) -> None:
         if win is not None and hasattr(win, "start_round"):
             win.start_round()
         else:
-            api.notify("RoundCorner requires an active 3D window.")
+            api.notify("Round Corners needs an active 3D window.")
 
     api.add_menu_item(
         "Round / Bevel Selected Buildings",
         _round,
-        submenu="RoundCorner",
+        submenu="Round Corners",
         tooltip="Round or bevel corners and roof edges on selected buildings.",
     )
 
@@ -1743,7 +1743,7 @@ def _register_bits_1001(api) -> None:
             return
         bids, mids = _get_selection(api)
         if not bids and not mids:
-            api.notify("1001bit Array Grid: select at least one building or model first.")
+            api.notify("Array Grid: select at least one building or model first.")
             return
         tokens = _parse_tokens(arg)
         if len(tokens) >= 4:
@@ -1767,7 +1767,7 @@ def _register_bits_1001(api) -> None:
             return
         _refresh_after_edit(api, select_bids=new_b, select_mids=new_m)
         api.notify(
-            f"1001bit Array Grid ({rows}×{cols}): created {len(new_b)} building(s) and {len(new_m)} model(s) "
+            f"Array Grid ({rows}×{cols}): created {len(new_b)} building(s) and {len(new_m)} model(s) "
             "(Ctrl+Z to undo)"
         )
 
@@ -1777,7 +1777,7 @@ def _register_bits_1001(api) -> None:
             return
         bids, _mids = _get_selection(api)
         if not bids:
-            api.notify("1001bit Divide Edges: select at least one building first.")
+            api.notify("Divide Edges: select at least one building first.")
             return
         tokens = _parse_tokens(arg)
         if tokens:
@@ -1791,7 +1791,7 @@ def _register_bits_1001(api) -> None:
 
             segments, ok = QtWidgets.QInputDialog.getInt(
                 api.window,
-                "1001bit — Divide Building Edges",
+                "Divide Building Edges",
                 "Equal segments per wall edge:",
                 4,
                 2,
@@ -1808,7 +1808,7 @@ def _register_bits_1001(api) -> None:
             api.notify(str(exc))
             return
         _refresh_guides(api)
-        api.notify(f"1001bit Divide Edges: added {added} guide point(s) (Ctrl+Z to undo)")
+        api.notify(f"Divide Edges: added {added} guide point(s) (Ctrl+Z to undo)")
 
     def _run_louvres(arg: str = "", *, interactive: bool = False):
         prj = api.project
@@ -1816,7 +1816,7 @@ def _register_bits_1001(api) -> None:
             return
         bids, _mids = _get_selection(api)
         if not bids:
-            api.notify("1001bit Louvres: select a building first.")
+            api.notify("Louvres: select a building first.")
             return
         b = prj.building(bids[0])
         if b is None:
@@ -1860,7 +1860,7 @@ def _register_bits_1001(api) -> None:
         m = prj._add_geo_model(f"Louvres (Wall {wall_index + 1})", parts, "builtin:louvres")
         prj.attach_model(m.id, b.id)
         _refresh_after_edit(api, select_bids=[], select_mids=[m.id])
-        api.notify(f"1001bit Louvres: added {count} {orientation} fin(s) on wall #{wall_index + 1} (Ctrl+Z to undo)")
+        api.notify(f"Louvres: added {count} {orientation} fin(s) on wall #{wall_index + 1} (Ctrl+Z to undo)")
 
     def _run_drop_ground(arg: str = ""):
         prj = api.project
@@ -1868,7 +1868,7 @@ def _register_bits_1001(api) -> None:
             return
         bids, mids = _get_selection(api)
         if not bids and not mids:
-            api.notify("1001bit Drop to Ground: select buildings or models first.")
+            api.notify("Drop to Ground: select buildings or models first.")
             return
         moved = drop_selection_to_ground(prj, bids, mids)
         if moved:
@@ -1917,7 +1917,7 @@ def _register_bits_1001(api) -> None:
         prj.checkpoint()
         m = prj._add_geo_model(f"Sunshade ({width:.2f}×{depth:.2f}m)", parts, "builtin:sunshade")
         _refresh_after_edit(api, select_bids=[], select_mids=[m.id])
-        api.notify(f"1001bit Sunshade: created {width:.2f}×{depth:.2f} m canopy (Ctrl+Z to undo)")
+        api.notify(f"Sunshade: created {width:.2f}×{depth:.2f} m canopy (Ctrl+Z to undo)")
 
     def _run_jali(arg: str = "", *, interactive: bool = False):
         prj = api.project
@@ -1959,7 +1959,7 @@ def _register_bits_1001(api) -> None:
         prj.checkpoint()
         m = prj._add_geo_model(f"Jali Screen ({pattern})", parts, f"builtin:jali:{pattern}")
         _refresh_after_edit(api, select_bids=[], select_mids=[m.id])
-        api.notify(f"1001bit Jali Screen ({pattern}): created {width:.2f}×{height:.2f} m panel (Ctrl+Z to undo)")
+        api.notify(f"Jali Screen ({pattern}): created {width:.2f}×{height:.2f} m panel (Ctrl+Z to undo)")
 
     def _run_rafters(arg: str = "", *, interactive: bool = False):
         prj = api.project
@@ -2004,49 +2004,49 @@ def _register_bits_1001(api) -> None:
         m = prj._add_geo_model(f"Roof Rafters ({span:.1f}×{length:.1f}m)", parts, "builtin:rafters")
         _refresh_after_edit(api, select_bids=[], select_mids=[m.id])
         api.notify(
-            f"1001bit Roof Rafters: created {span:.1f}×{length:.1f} m frame at {pitch_deg:.1f}° (Ctrl+Z to undo)"
+            f"Roof Rafters: created {span:.1f}×{length:.1f} m frame at {pitch_deg:.1f}° (Ctrl+Z to undo)"
         )
 
     api.add_menu_item(
         "Rectangular Array Grid…",
         lambda *_a: _run_array_grid(interactive=True),
-        submenu="1001bit Tools",
+        submenu="Building Parts",
         tooltip="Copy selected buildings or models into a rectangular rows × cols grid.",
     )
     api.add_menu_item(
         "Divide Building Edges…",
         lambda *_a: _run_divide_edges(interactive=True),
-        submenu="1001bit Tools",
+        submenu="Building Parts",
         tooltip="Place equal-spaced division guide points along selected building edges.",
     )
     api.add_menu_item(
         "Wall Shading Louvres…",
         lambda *_a: _run_louvres(interactive=True),
-        submenu="1001bit Tools",
+        submenu="Building Parts",
         tooltip="Generate 3D vertical or horizontal shading louvre fins on a building wall.",
     )
     api.add_menu_item(
         "Window/Door Sunshade (Chajja)…",
         lambda *_a: _run_sunshade(interactive=True),
-        submenu="1001bit Tools",
+        submenu="Building Parts",
         tooltip="Generate a residential exterior window/door sunshade canopy with optional side fins.",
     )
     api.add_menu_item(
         "Perforated Facade Jali Screen…",
         lambda *_a: _run_jali(interactive=True),
-        submenu="1001bit Tools",
+        submenu="Building Parts",
         tooltip="Generate a perforated decorative facade Jali screen (grid, diamond, or slats).",
     )
     api.add_menu_item(
         "Roof Rafters & Purlins Frame…",
         lambda *_a: _run_rafters(interactive=True),
-        submenu="1001bit Tools",
+        submenu="Building Parts",
         tooltip="Generate a parametric exposed timber/steel gable roof rafters & purlins framing assembly.",
     )
     api.add_menu_item(
         "Drop Selection to Ground",
         lambda *_a: _run_drop_ground(),
-        submenu="1001bit Tools",
+        submenu="Building Parts",
         tooltip="Drop selected buildings and models straight down onto terrain/ground Z.",
     )
 
@@ -2102,12 +2102,12 @@ def _register_cleanup3(api) -> None:
         if total > 0:
             _refresh_after_edit(api)
             api.notify(
-                f"CleanUp³: purged {rep['purged_components']} component(s), {rep['purged_tags']} tag(s); "
+                f"Tidy the Model: purged {rep['purged_components']} component(s), {rep['purged_tags']} tag(s); "
                 f"simplified {rep['simplified_buildings']} building(s); removed {rep['removed_tiny']} tiny "
                 "(Ctrl+Z to undo)"
             )
         else:
-            api.notify("CleanUp³: model is already clean.")
+            api.notify("Tidy the Model: model is already clean.")
 
     def _menu_cleanup(*_args):
         if api.window is not None:
@@ -2124,13 +2124,13 @@ def _register_cleanup3(api) -> None:
     api.add_menu_item(
         "Clean Up Model…",
         _menu_cleanup,
-        submenu="CleanUp³",
+        submenu="Tidy the Model",
         tooltip="Purge unused tags & components, simplify collinear polygon vertices, and remove tiny degenerate footprints.",
     )
     api.add_command(
         "CLEANUP3",
         _cmd_cleanup,
-        help_text="Run CleanUp³ (purge unused tags/components, simplify collinear vertices, remove tiny footprints)",
+        help_text="Run Tidy the Model (purge unused tags/components, simplify collinear vertices, remove tiny footprints)",
     )
 
 
@@ -2180,25 +2180,25 @@ def _register_selection_toys(api) -> None:
     api.add_menu_item(
         "Invert Selection",
         lambda *_a: _invert(),
-        submenu="Selection Toys",
+        submenu="Selection Helpers",
         tooltip="Flip the current building and model selection across all visible items.",
     )
     api.add_menu_item(
         "Select All Buildings",
         _select_all_buildings,
-        submenu="Selection Toys",
+        submenu="Selection Helpers",
         tooltip="Select every visible building in the project.",
     )
     api.add_menu_item(
         "Select All Models",
         _select_all_models,
-        submenu="Selection Toys",
+        submenu="Selection Helpers",
         tooltip="Select every visible 3D model in the project.",
     )
     api.add_menu_item(
         "Deselect Locked",
         _deselect_locked,
-        submenu="Selection Toys",
+        submenu="Selection Helpers",
         tooltip="Remove locked buildings and models from the current selection.",
     )
     api.add_command(
@@ -2249,7 +2249,7 @@ def _prompt_sunshade_params(parent) -> tuple[float, float, float, bool, float] |
     from PySide6 import QtWidgets
 
     dlg = QtWidgets.QDialog(parent)
-    dlg.setWindowTitle("1001bit — Window/Door Sunshade (Chajja)")
+    dlg.setWindowTitle("Window/Door Sunshade (Chajja)")
     form = QtWidgets.QFormLayout(dlg)
 
     w_sb = QtWidgets.QDoubleSpinBox(dlg)
@@ -2284,7 +2284,7 @@ def _prompt_jali_params(parent) -> tuple[float, float, float, str, float] | None
     from PySide6 import QtWidgets
 
     dlg = QtWidgets.QDialog(parent)
-    dlg.setWindowTitle("1001bit — Perforated Facade Jali Screen")
+    dlg.setWindowTitle("Perforated Facade Jali Screen")
     form = QtWidgets.QFormLayout(dlg)
 
     w_sb = QtWidgets.QDoubleSpinBox(dlg)
@@ -2319,7 +2319,7 @@ def _prompt_rafters_params(parent) -> tuple[float, float, float, float, float, f
     from PySide6 import QtWidgets
 
     dlg = QtWidgets.QDialog(parent)
-    dlg.setWindowTitle("1001bit — Roof Rafters & Purlins Frame")
+    dlg.setWindowTitle("Roof Rafters & Purlins Frame")
     form = QtWidgets.QFormLayout(dlg)
 
     sp_sb = QtWidgets.QDoubleSpinBox(dlg)
@@ -2360,7 +2360,7 @@ def _prompt_jpp_params(parent) -> tuple[float, str, bool] | None:
     from PySide6 import QtWidgets
 
     dlg = QtWidgets.QDialog(parent)
-    dlg.setWindowTitle("Joint Push Pull — Normal Offset")
+    dlg.setWindowTitle("Push Faces Together — Normal Offset")
     form = QtWidgets.QFormLayout(dlg)
 
     dist_sb = QtWidgets.QDoubleSpinBox(dlg)
@@ -2388,7 +2388,7 @@ def _prompt_vpp_params(parent) -> tuple[float, float, float, str] | None:
     from PySide6 import QtWidgets
 
     dlg = QtWidgets.QDialog(parent)
-    dlg.setWindowTitle("Joint Push Pull — Vector Push-Pull")
+    dlg.setWindowTitle("Push Faces Together — Vector Push-Pull")
     form = QtWidgets.QFormLayout(dlg)
 
     vx_sb = QtWidgets.QDoubleSpinBox(dlg)
@@ -2420,7 +2420,7 @@ def _prompt_thicken_params(parent) -> tuple[float, str, bool] | None:
     from PySide6 import QtWidgets
 
     dlg = QtWidgets.QDialog(parent)
-    dlg.setWindowTitle("Joint Push Pull — Shell / Thicken Solid")
+    dlg.setWindowTitle("Push Faces Together — Shell / Thicken Solid")
     form = QtWidgets.QFormLayout(dlg)
 
     t_sb = QtWidgets.QDoubleSpinBox(dlg)
@@ -2449,7 +2449,7 @@ def _prompt_randomize_params(parent) -> tuple[float, float, float, float, int | 
     from PySide6 import QtWidgets
 
     dlg = QtWidgets.QDialog(parent)
-    dlg.setWindowTitle("JHS Powerbar — Randomize Scale & Rotation")
+    dlg.setWindowTitle("Randomize Scale & Rotation")
     form = QtWidgets.QFormLayout(dlg)
 
     smin_sb = QtWidgets.QDoubleSpinBox(dlg)
@@ -2485,7 +2485,7 @@ def _prompt_mirror_params(parent) -> tuple[str, bool, float] | None:
     from PySide6 import QtWidgets
 
     dlg = QtWidgets.QDialog(parent)
-    dlg.setWindowTitle("JHS Powerbar — Mirror About Plane")
+    dlg.setWindowTitle("Mirror About Plane")
     form = QtWidgets.QFormLayout(dlg)
 
     axis_cb = QtWidgets.QComboBox(dlg)
@@ -2514,7 +2514,7 @@ def _prompt_extrude_vec_params(parent) -> tuple[float, float, float] | None:
     from PySide6 import QtWidgets
 
     dlg = QtWidgets.QDialog(parent)
-    dlg.setWindowTitle("JHS Powerbar — Extrude Footprint Along Vector")
+    dlg.setWindowTitle("Extrude Footprint Along Vector")
     form = QtWidgets.QFormLayout(dlg)
 
     vx_sb = QtWidgets.QDoubleSpinBox(dlg)
@@ -2704,7 +2704,7 @@ def _register_joint_push_pull(api) -> None:
             return
         bids, _mids = _get_selection(api)
         if not bids:
-            api.notify("Joint Push Pull: select at least one building first.")
+            api.notify("Push Faces Together: select at least one building first.")
             return
         distance, scope, new_sides = 0.5, "walls", False
         tokens = _parse_tokens(arg)
@@ -2730,9 +2730,9 @@ def _register_joint_push_pull(api) -> None:
             return
         if updated:
             _refresh_after_edit(api, select_bids=updated)
-            api.notify(f"Joint Push Pull ({scope}, {distance:+.2f} m): updated {len(updated)} building(s) (Ctrl+Z to undo)")
+            api.notify(f"Push Faces Together ({scope}, {distance:+.2f} m): updated {len(updated)} building(s) (Ctrl+Z to undo)")
         else:
-            api.notify("Joint Push Pull: no unlocked buildings updated.")
+            api.notify("Push Faces Together: no unlocked buildings updated.")
 
     def _run_vpp(arg: str = "", *, interactive: bool = False):
         prj = api.project
@@ -2817,25 +2817,25 @@ def _register_joint_push_pull(api) -> None:
     api.add_menu_item(
         "Joint / Normal Push-Pull…",
         lambda *_a: _run_jpp(interactive=True),
-        submenu="Joint Push Pull",
+        submenu="Push Faces Together",
         tooltip="Extrude multiple curved or non-coplanar faces simultaneously along averaged vertex normals.",
     )
     api.add_menu_item(
         "Vector Push-Pull…",
         lambda *_a: _run_vpp(interactive=True),
-        submenu="Joint Push Pull",
+        submenu="Push Faces Together",
         tooltip="Extrude selected faces together along a specified 3D vector (vx, vy, vz).",
     )
     api.add_menu_item(
         "Shell / Thicken Solid…",
         lambda *_a: _run_thicken(interactive=True),
-        submenu="Joint Push Pull",
+        submenu="Push Faces Together",
         tooltip="Give uniform wall/roof thickness to an outer shell or curved surface.",
     )
     api.add_command(
         "JPP",
         lambda arg="": _run_jpp(arg, interactive=False),
-        help_text="Joint Push Pull along averaged vertex normals: JPP [distance scope new_sides]",
+        help_text="Push Faces Together along averaged vertex normals: JPP [distance scope new_sides]",
     )
     api.add_command(
         "VPP",
@@ -2856,7 +2856,7 @@ def _register_jhs_powerbar(api) -> None:
             return
         bids, mids = _get_selection(api)
         if not bids and not mids:
-            api.notify("JHS Randomize: select buildings or models first.")
+            api.notify("Randomize: select buildings or models first.")
             return
         s_min, s_max, y_min, y_max, seed = 0.85, 1.15, 0.0, 360.0, None
         tokens = _parse_tokens(arg)
@@ -2892,9 +2892,9 @@ def _register_jhs_powerbar(api) -> None:
             return
         if res["count"]:
             _refresh_after_edit(api, select_bids=bids, select_mids=mids)
-            api.notify(f"JHS Randomize: transformed {res['count']} item(s) (Ctrl+Z to undo)")
+            api.notify(f"Randomize: transformed {res['count']} item(s) (Ctrl+Z to undo)")
         else:
-            api.notify("JHS Randomize: no unlocked items selected.")
+            api.notify("Randomize: no unlocked items selected.")
 
     def _run_mirror(arg: str = "", *, interactive: bool = False):
         prj = api.project
@@ -2902,7 +2902,7 @@ def _register_jhs_powerbar(api) -> None:
             return
         bids, mids = _get_selection(api)
         if not bids and not mids:
-            api.notify("JHS Mirror: select buildings or models first.")
+            api.notify("Mirror: select buildings or models first.")
             return
         axis, copy_flag, origin = "x", True, 0.0
         tokens = _parse_tokens(arg)
@@ -2929,7 +2929,7 @@ def _register_jhs_powerbar(api) -> None:
         _refresh_after_edit(api, select_bids=res_b, select_mids=res_m)
         mode = "copied" if copy_flag else "mirrored"
         api.notify(
-            f"JHS Mirror ({axis.upper()}={origin:.2f}): {mode} {len(res_b)} building(s), {len(res_m)} model(s) "
+            f"Mirror ({axis.upper()}={origin:.2f}): {mode} {len(res_b)} building(s), {len(res_m)} model(s) "
             "(Ctrl+Z to undo)"
         )
 
@@ -2939,14 +2939,14 @@ def _register_jhs_powerbar(api) -> None:
             return
         bids, mids = _get_selection(api)
         if not bids and not mids:
-            api.notify("JHS Drop to Terrain: select buildings or models first.")
+            api.notify("Drop to Terrain: select buildings or models first.")
             return
         moved = drop_to_surface(prj, bids, mids)
         if moved:
             _refresh_after_edit(api, select_bids=bids, select_mids=mids)
-            api.notify(f"JHS Drop to Terrain: dropped {moved} item(s) onto surface (Ctrl+Z to undo)")
+            api.notify(f"Drop to Terrain: dropped {moved} item(s) onto surface (Ctrl+Z to undo)")
         else:
-            api.notify("JHS Drop to Terrain: selected item(s) are already on the surface (or locked).")
+            api.notify("Drop to Terrain: selected item(s) are already on the surface (or locked).")
 
     def _run_extrude_vec(arg: str = "", *, interactive: bool = False):
         prj = api.project
@@ -2954,7 +2954,7 @@ def _register_jhs_powerbar(api) -> None:
             return
         bids, _mids = _get_selection(api)
         if not bids:
-            api.notify("JHS Extrude Along Vector: select a building whose footprint will be extruded.")
+            api.notify("Extrude Along Vector: select a building whose footprint will be extruded.")
             return
         b = prj.building(bids[0])
         if b is None:
@@ -2985,30 +2985,30 @@ def _register_jhs_powerbar(api) -> None:
         prj.buildings = [skewed if item.id == nb.id else item for item in prj.buildings]
         prj._rebuild()
         _refresh_after_edit(api, select_bids=[skewed.id])
-        api.notify(f"JHS Extrude Along Vector ({vx:.2f}, {vy:.2f}, {vz:.2f}): created skewed solid (Ctrl+Z to undo)")
+        api.notify(f"Extrude Along Vector ({vx:.2f}, {vy:.2f}, {vz:.2f}): created skewed solid (Ctrl+Z to undo)")
 
     api.add_menu_item(
         "Randomize Scale & Rotation…",
         lambda *_a: _run_randomize(interactive=True),
-        submenu="JHS Powerbar",
+        submenu="Quick Changes",
         tooltip="Randomly vary uniform scale and Z-rotation on selected trees, shrubs, models, or buildings.",
     )
     api.add_menu_item(
         "Mirror Selection About Plane…",
         lambda *_a: _run_mirror(interactive=True),
-        submenu="JHS Powerbar",
+        submenu="Quick Changes",
         tooltip="Mirror selected buildings or models across the X, Y, or Z coordinate plane.",
     )
     api.add_menu_item(
         "Drop to Terrain / Ground",
         lambda *_a: _run_drop_surface(),
-        submenu="JHS Powerbar",
+        submenu="Quick Changes",
         tooltip="Drop selected items straight onto DEM terrain surface (if present) or ground Z=0.",
     )
     api.add_menu_item(
         "Extrude Footprint Along Vector…",
         lambda *_a: _run_extrude_vec(interactive=True),
-        submenu="JHS Powerbar",
+        submenu="Quick Changes",
         tooltip="Extrude a building footprint along a 3D vector to create angled columns or skewed canopies.",
     )
     api.add_command(
@@ -3264,7 +3264,7 @@ def register_builtin_plugins(manager) -> list:
     specs = [
         (
             "solid-inspector",
-            "Solid Inspector",
+            "Check and Fix Solids",
             BUILTIN_VERSION,
             BUILTIN_AUTHOR,
             "Inspect 3D buildings and models for open or non-manifold edges and auto-repair closed solids.",
@@ -3273,7 +3273,7 @@ def register_builtin_plugins(manager) -> list:
         ),
         (
             "round-corner",
-            "RoundCorner & Bevel",
+            "Round Corners",
             BUILTIN_VERSION,
             BUILTIN_AUTHOR,
             "Round or bevel vertical corners and roof edges on selected buildings.",
@@ -3300,7 +3300,7 @@ def register_builtin_plugins(manager) -> list:
         ),
         (
             "bits-1001",
-            "1001bit Architectural Tools",
+            "Building Parts",
             BUILTIN_VERSION,
             BUILTIN_AUTHOR,
             "Architectural geometry pack: rectangular grid array, edge division guides, 3D wall louvres, window sunshades (chajja), perforated Jali screens, roof rafters & purlins, and drop-to-ground.",
@@ -3309,7 +3309,7 @@ def register_builtin_plugins(manager) -> list:
         ),
         (
             "cleanup3",
-            "CleanUp³ — Model Cleanup",
+            "Tidy the Model",
             BUILTIN_VERSION,
             BUILTIN_AUTHOR,
             "Purge unused tags and components, simplify collinear footprint vertices, and remove tiny degenerate buildings.",
@@ -3318,7 +3318,7 @@ def register_builtin_plugins(manager) -> list:
         ),
         (
             "selection-toys",
-            "Selection Toys",
+            "Selection Helpers",
             BUILTIN_VERSION,
             BUILTIN_AUTHOR,
             "Fast selection utilities: invert selection, select all buildings or models, and deselect locked items.",
@@ -3336,7 +3336,7 @@ def register_builtin_plugins(manager) -> list:
         ),
         (
             "joint-push-pull",
-            "Joint Push Pull",
+            "Push Faces Together",
             BUILTIN_VERSION,
             BUILTIN_AUTHOR,
             "Extrude multiple curved or non-coplanar faces along averaged vertex normals, push-pull along 3D vectors, and thicken outer shells uniformly.",
@@ -3345,7 +3345,7 @@ def register_builtin_plugins(manager) -> list:
         ),
         (
             "jhs-powerbar",
-            "JHS Powerbar",
+            "Quick Changes",
             BUILTIN_VERSION,
             BUILTIN_AUTHOR,
             "Essential architectural power tools: randomize scale & rotation, mirror across X/Y/Z planes, drop to DEM terrain/ground, and extrude footprints along 3D vectors.",

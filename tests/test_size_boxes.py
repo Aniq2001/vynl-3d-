@@ -233,3 +233,29 @@ def test_arrow_keys_in_the_box_do_not_nudge_the_building(live):
         QTest.keyClick(editor, key)
     assert live._size_edit is not None
     assert _corners(live.project.building(live.bid)) == {(0, 0), (10, 0), (10, 7), (0, 7)}
+
+
+def test_a_building_hidden_by_its_labels_can_still_be_moved(win):
+    """Small on the screen: in Move the press goes to the building, in Select the labels can still be typed into."""
+    b = win.project.buildings[0]
+    win._set_selection({b.id}, set())
+    cam = win.plotter.camera
+    x0, y0, x1, y1 = b.polygon.bounds
+    mid = ((x0 + x1) / 2, (y0 + y1) / 2, b.z_base + b.height)
+
+    def labelled(far):
+        cam.focal_point = mid
+        cam.position = (mid[0], mid[1] - far, mid[2] + far)
+        win.plotter.renderer.ResetCameraClippingRange()
+        box = next(v for v in win._size_boxes if v.kind == "side")
+        rect = next(r for v, r in win._size_box_rects() if v is box)
+        return (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2, win._label_display(mid)
+
+    *_, (mx, my) = labelled(2000.0)
+    win.click_mode = "select"
+    assert any(r[0] <= mx <= r[2] and r[1] <= my <= r[3] for _, r in win._size_box_rects()), "labels are over it"
+    assert win._size_box_at(mx, my) is not None
+    win.click_mode = "movebld"
+    assert win._size_box_at(mx, my) is None and not win._size_box_press(mx, my)
+    lx, ly, _ = labelled(40.0)  # near: the labels take the press as before
+    assert win._size_box_at(lx, ly) is not None

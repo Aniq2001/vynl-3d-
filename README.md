@@ -438,6 +438,9 @@ Every function is in a menu and has a typed command (in brackets). HELP lists th
   (MEASURESELECTION), Face Area, Radius, Diameter and Angle Dimension, Cut List with a cutting plan (CUTLIST) and
   3D Print Check (PRINTCHECK).
 - **View › Camera:** Look Straight at a Face (FACEVIEW).
+- **Tools › Scan:** several scans in one design (SCANS, SCANADD), snap to scan points (SCANSNAP), a box or a thin slice of
+  the points (SCANBOX, SCANSLICE, SCANALL), check the model against the scan in colours (CHECKSCAN), cut and fill volumes
+  (CUTFILL) and ground with break lines from survey points (BREAKLINES).
 - **Drawing sheets** (SHEETS): a 3D view or saved view on a sheet (SHEET3D), pictures, your own title block with logo,
   tables of areas, doors, windows and points (SHEETTABLE), notes with arrows (SHEETNOTE), hatches, any scale and paper
   size, metres to feet and inches, a whole set in one click (SHEETSET), real dimensions in DXF and printing (SHEETPRINT).

@@ -28,7 +28,7 @@ ENTER = "enter"
 # typed commands that open, save or fetch something: refused unless allowed
 OUTSIDE = {"open", "save", "saveas", "export", "import", "new", "locate", "toggleterrain", "maptex", "maproofs",
            "importimg", "placeimg", "tiffstudio", "photoshop", "facade", "ornament",
-           "ifc", "fbx", "webpage", "sectioncut", "svgin", "sheetprint"}
+           "ifc", "fbx", "webpage", "sectioncut", "svgin", "sheetprint", "scanadd", "scans"}
 OUTSIDE_MENUS = ("file", "map", "3d warehouse")
 NEVER = {"script", "recordscript", "playscript", "mykeys", "escanim", "escalatoranim"}
 NEVER_MENUS = ("community", "help", "tools > command scripts", "extensions > developer", "extensions > install extension",

@@ -29,6 +29,7 @@ from . import features
 from . import lighting as scene_lighting
 from . import mapphoto
 from . import pbr_materials as pbr_mat
+from . import scans
 from . import storeys as st_mod
 from . import units as units_mod
 from .geo import GeoFrame, Location
@@ -66,7 +67,7 @@ KNOWN_KEYS = frozenset({
     "display_unit", "storeys", "active_storey_id",
     "pbr_overrides", "scene_lights", "lighting_preset",
     "section_planes", "section_plane", "section_fill_enabled", "section_fill_color",
-    "ifc_types", "ifc_seed", "report_prices",
+    "ifc_types", "ifc_seed", "report_prices", "more_scans",
 })
 DEFAULT_SECTION_FILL_COLOR = "#262b33"
 DEFAULT_LAYER = "0"
@@ -962,6 +963,9 @@ class Project(GroupOps):
         self.building_face_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> {face_key: tex}
         self.ifc_types: dict[tuple, str] = {}  # ("building" | "model", id) -> IFC element type (ifc_export.py)
         self.report_prices: dict = {}  # prices typed in Generate Report (ui/measure_make_dialogs.py)
+        self.more_scans: list[dict] = []  # scans beside the main one (scans.py); their points are in scan_clouds
+        self.scan_main: dict = dict(scans.MAIN)  # how the main scan shows
+        self.scan_clouds: dict[int, PointCloud] = {}
         self.ifc_seed = ""  # the design's own number: the same thing keeps its GUID in every IFC file
         self.pbr_overrides: dict[str, dict] = {}  # surface/building/face/model key -> PBRProperties dict
         self.scene_lights: list[scene_lighting.SceneLight] = []  # architectural 3D light fixtures
@@ -1013,8 +1017,8 @@ class Project(GroupOps):
         anim = anim_engine.normalize_animation_settings(getattr(self, "animation_settings", None))
         return json.dumps([self.scenes, anim, fog, [_guide_to_doc(g) for g in self.guides],
                            [np.asarray(q, float).tolist() for q in self.guide_points],
-                           self.display_unit, self.active_storey_id, _prices_to_doc(self.report_prices)],
-                          sort_keys=True, default=str)
+                           self.display_unit, self.active_storey_id, _prices_to_doc(self.report_prices),
+                           scans.to_doc(self)], sort_keys=True, default=str)
 
     def mark_changed(self):
         """Count the project as changed, without an undo step."""
@@ -1280,6 +1284,7 @@ class Project(GroupOps):
 
     def _reset_models_and_layers(self):
         self.ifc_types, self.ifc_seed, self.report_prices = {}, "", {}
+        self.more_scans, self.scan_main, self.scan_clouds = [], dict(scans.MAIN), {}
         self.compact = None
         self.models = []
         self.groups = []
@@ -6080,6 +6085,9 @@ class Project(GroupOps):
             doc["ifc_seed"] = self.ifc_seed
         if self.report_prices:
             doc["report_prices"] = _prices_to_doc(self.report_prices)
+        more = scans.to_doc(self)  # only when there is more than one scan
+        if more:
+            doc["more_scans"] = more
         if self.pbr_overrides:
             doc["pbr_overrides"] = copy.deepcopy(self.pbr_overrides)
         if self.scene_lights:
@@ -6161,6 +6169,7 @@ class Project(GroupOps):
                                 and prj.storey(int(raw_active)) is not None else None)
         prj.ifc_types, prj.ifc_seed = _ifc_from_doc(doc)
         prj.report_prices = _prices_from_doc(doc.get("report_prices"))
+        scans.from_doc(prj, doc.get("more_scans"), read=False)
         prj.pbr_overrides = _pbr_overrides_from_doc(doc.get("pbr_overrides"))
         prj.scene_lights = _scene_lights_from_doc(doc.get("scene_lights"))
         prj.lighting_preset = scene_lighting.normalize_lighting_preset(doc.get("lighting_preset"))
@@ -6181,6 +6190,8 @@ class Project(GroupOps):
         as models/model_<id>.npz, so the project does not need the original model files. With *backup* (a path beside
         it) the file that was at *path* is kept there."""
         doc = self.to_dict()
+        if doc.get("more_scans") and isinstance(path, (str, os.PathLike)):
+            doc["more_scans"] = scans.with_places(doc["more_scans"], path)
         from .projectzip import ZipWriter
 
         def _write_zip(target):
@@ -6315,6 +6326,7 @@ class Project(GroupOps):
                                     and prj.storey(int(raw_active)) is not None else None)
             prj.ifc_types, prj.ifc_seed = _ifc_from_doc(doc)
             prj.report_prices = _prices_from_doc(doc.get("report_prices"))
+            scans.from_doc(prj, doc.get("more_scans"), path)
             prj.pbr_overrides = _pbr_overrides_from_doc(doc.get("pbr_overrides"))
             prj.scene_lights = _scene_lights_from_doc(doc.get("scene_lights"))
             prj.lighting_preset = scene_lighting.normalize_lighting_preset(doc.get("lighting_preset"))

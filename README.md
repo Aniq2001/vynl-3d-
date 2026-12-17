@@ -605,7 +605,9 @@ Drawn and automatic buildings can be reshaped face by face. A building gets its 
   Designs › Roofs.
 * **Roof** (Shift+R): a building's roof is a piece of its own, on top of its walls. Pick a type in the chips at
   the top of the 3D view and click a building: it gets that roof (its walls, colours, textures, doors, windows and
-  cuts stay). That roof is then the one being edited: handles show on its ridge and eaves, and the bar under the
+  cuts stay). In a building made of many blocks (wings pulled out, towers pulled up) the roof goes on the block
+  clicked; when another block has a roof already, the clicked one becomes a building of its own, so both keep their
+  roofs (Ctrl+Z puts it back). That roof is then the one being edited: handles show on its ridge and eaves, and the bar under the
   chips shows its **Pitch**, **Ridge** height, **Eaves** overhang and **Thick**ness (a flat roof: its **Parapet**)
   and **Turn ridge**. Drag the ridge up or down for its height or across to move it over, or an eaves edge out or
   in for the overhang; the roof follows the mouse and changes once, at the release. Then type `30°` (or `30d`) for

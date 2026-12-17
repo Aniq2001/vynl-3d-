@@ -4,7 +4,7 @@ import pytest
 from shapely.geometry import box
 
 from postterra_sketchmapper import gui, roof_blocks
-from postterra_sketchmapper.project import Project, _solid_of
+from postterra_sketchmapper.project import Project, _solid_of, _with_solid
 from postterra_sketchmapper.roofs import RoofSpec
 
 UP, EAST = (0, 0, 1), (1, 0, 0)
@@ -122,3 +122,31 @@ def test_clicks_with_the_roof_tool(qapp):
     assert w.project.building(b.id).roof.spec.kind == "shed" and w.project.building(new).roof.spec.kind == "pyramid"
     assert "this block" in w.statusBar().currentMessage()
     w.close()
+
+
+@pytest.mark.parametrize("angle", [0.0, 21.37, 63.0])
+def test_windows_stay_on_both_blocks_of_a_turned_building(prj, angle):
+    a = np.radians(angle)
+    R = np.array([[np.cos(a), -np.sin(a), 0, 412.37], [np.sin(a), np.cos(a), 0, -87.11], [0, 0, 1, 0.4], [0, 0, 0, 1]])
+    b = many_blocks(prj)
+    prj.cut_shape(b.id, (5, 0, 2), (0, -1, 0), [(3, 0, 1), (7, 0, 1), (7, 0, 3), (3, 0, 3)], -0.3)  # main block
+    prj.cut_shape(b.id, (18, 9, 4), EAST, [(18, 8, 3), (18, 10, 3), (18, 10, 4.5), (18, 8, 4.5)], -0.3)  # tower
+    prj.buildings = [_with_solid(prj.building(b.id), _solid_of(prj.building(b.id)).transformed(R))]
+    prj._rebuild()
+
+    def at(p, n):
+        return R[:3, :3] @ np.array(p, float) + R[:3, 3], R[:3, :3] @ np.array(n, float)
+
+    prj.put_roof_at(b.id, RoofSpec("shed"), *at((5, 5, 3.83), UP))
+    vol = volume(prj)
+    nb = prj.put_roof_at(b.id, RoofSpec("hip"), *at((18, 5, 4), EAST))
+    assert len(prj.buildings) == 2 and volume(prj) == pytest.approx(vol, abs=1e-5)
+    assert all(_solid_of(x).is_closed() for x in prj.buildings)
+    def windows(x):
+        return [z for z in x.solid.zones or () if abs(z.normal[2]) < 0.5]
+
+    assert len(windows(nb)) == 1 and len(windows(prj.building(b.id))) == 1  # each block has its own window
+    assert nb.polygon.area == pytest.approx(45, abs=1e-4)
+    back = prj.put_roof_at(b.id, RoofSpec("hip"), *at((19, 1, 2.33), UP))  # the wing under the tower
+    assert back.roof.eave == pytest.approx(2.73) and len(prj.buildings) == 3
+    assert volume(prj) == pytest.approx(vol, abs=1e-5)

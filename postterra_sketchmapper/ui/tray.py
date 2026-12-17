@@ -435,6 +435,18 @@ class TrayPanels:
             return (str(self._library_dir()),)
         if key == "styles":
             return (self.face_style, self.theme_name)
+        if key == "materials":
+            return base + sel + (len(getattr(prj, "pbr_overrides", {})), repr(getattr(prj, "pbr_overrides", {})))
+        if key == "display":
+            lights_sig = tuple(
+                (lt.id, lt.enabled, lt.kelvin, lt.intensity, lt.cone_angle)
+                for lt in getattr(prj, "scene_lights", ())
+            )
+            return base + (
+                getattr(prj, "lighting_preset", "Daylight"),
+                bool(getattr(self, "show_light_gizmos", True)),
+                lights_sig,
+            )
         return base
 
     # ------------------------------------------------------------------ Entity Info
@@ -948,8 +960,14 @@ class TrayPanels:
         self.mat_note.setWordWrap(True)
         self.mat_note.setProperty("muted", True)
         lay.addWidget(self.mat_note)
+        if hasattr(self, "_build_pbr_materials_section"):
+            self._build_pbr_materials_section(lay)
         self._ambientcg_box(lay)  # Free materials (ambientCG)
         self._map_paint_card(lay)  # Roofs from the map
+
+    def _fill_materials(self):
+        if hasattr(self, "_sync_pbr_panel"):
+            self._sync_pbr_panel()
 
     def _ambientcg_box(self, lay):
         """Free materials from ambientCG.com (CC0): search, then a click paints with one at its real size."""
@@ -1173,6 +1191,12 @@ class TrayPanels:
         show = QtWidgets.QPushButton("Show everything hidden")
         show.clicked.connect(self._show_all_hidden)
         v.addWidget(show)
+        if hasattr(self, "_build_lighting_display_section"):
+            self._build_lighting_display_section(v)
+
+    def _fill_display(self):
+        if hasattr(self, "_sync_lighting_panel"):
+            self._sync_lighting_panel()
 
     def _show_axes(self, on):
         widget = getattr(self.plotter.renderer, "axes_widget", None)

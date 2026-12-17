@@ -34,6 +34,7 @@ from .loaders import POINT_EXTS, SUPPORTED_EXTS, OutlineFile, PointCloud, load_f
 from .modeling import (edge_geometry, edge_runs, hard_corners, line_ray_param, nearest_edge, ray_plane_z, rectangle,
                        shadow_polygon, snap_point, sun_direction)
 from .outlines import ROOF, WALL, OutlineParams, triangulate_polygon
+from .pbr_materials import apply_pbr_to_vtk_property, reset_vtk_property_default
 from .project import Project
 from .handles import resize_from_point, rotation_from_point, sticker_handles
 from .library import StickerLibrary
@@ -93,6 +94,7 @@ from .ui.texture_position import TexturePositionTools
 from .ui.image_place_tools import ImagePlaceTools
 from .ui.escalator_anim_tools import EscalatorAnimTools
 from .ui.present_explore_tools import PresentExploreTools
+from .ui.lighting_tools import LightingTools
 from .ui.freemove_tools import FreeMoveTools
 from .ui.rectaxes import RectAxes
 from . import rectdraw
@@ -481,7 +483,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SafeSave, SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
@@ -557,6 +559,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._before = False  # Present's Before: plain buildings, no stickers
         self._cad_state()
         self._sketch_state()
+        self._init_lighting_tools()
 
         central = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(central)
@@ -1112,6 +1115,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self.plotter.set_background(vs.bg, top=vs.bg_top)
         if self.is_presenting:
             self.plotter.set_background(vs.sky_bottom, top=vs.sky_top)
+        elif getattr(self.project, "lighting_preset", "Daylight") != "Daylight":
+            self.sync_scene_lighting(render=False)
         self.present_overlay.retint(name)
         if hasattr(self, "_explore_retint"):
             self._explore_retint(name)
@@ -3242,7 +3247,9 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             else:
                 look = ("colour", self._style_colour(o))
             cutout = getattr(o, "model_id", None) in cutouts
-            drawn = (look, self.face_style)
+            pbr = getattr(o, "pbr", None)
+            pbr_key = pbr.key_tuple() if pbr is not None else None
+            drawn = (look, self.face_style, pbr_key)
             # copies that turn to face the camera always get actors of their own
             inst = o.instance if owners[i] is None else None
             key = None if owners[i] is not None else (
@@ -3251,10 +3258,15 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             if same:  # the same surface: one already drawn this way if there is one, else recoloured
                 k = next((k for k in range(len(same) - 1, -1, -1) if same[k][3] == drawn), len(same) - 1)
                 actor, full, name, was = same.pop(k)
-                if was != drawn:  # another face style (making ~500 actors anew for it took a second)
+                if was != drawn:  # another face style or PBR finish
                     actor.texture = tex[1] if textured else None
                     actor.prop.color = "white" if textured else look[1]
-                    actor.prop.opacity = 1.0
+                    if not cutout:
+                        if pbr is not None and self.face_style in ("textured", "shaded"):
+                            apply_pbr_to_vtk_property(actor.GetProperty(), pbr)
+                        else:
+                            reset_vtk_property_default(actor.GetProperty())
+                            actor.prop.color = "white" if textured else look[1]
                     self._style_actor(actor)
                 if inst is not None:
                     shared.keep(o, actor, smooth)
@@ -3279,10 +3291,12 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                         actor = self.plotter.add_mesh(mesh, color=look[1], **common)
                     if inst is not None:
                         shared.first(o, actor, textured, smooth)
-                self._style_actor(actor)
                 if cutout:
                     prop = actor.GetProperty()
                     prop.SetAmbient(1.0), prop.SetDiffuse(0.0), prop.SetSpecular(0.0)
+                elif pbr is not None and self.face_style in ("textured", "shaded"):
+                    apply_pbr_to_vtk_property(actor.GetProperty(), pbr)
+                self._style_actor(actor)
                 full = actor.GetMapper().GetInput()
             self.model_actors.append(actor)
             self._model_meta.append((key, full, name, drawn))
@@ -6291,6 +6305,9 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._sync_model_box()
         self._sync_enabled()
         self.render_model()
+        self.sync_scene_lighting(render=False)
+        self._sync_lighting_panel()
+        self._sync_pbr_panel()
         self._stickers_changed()  # the plan, the chip and the wall bar of the empty scene
         cam = self.plotter.camera
         cam.focal_point, cam.position, cam.up = (0, 0, 0), (40, -60, 45), (0, 0, 1)
@@ -6328,6 +6345,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                 p.remove_all_lights()
                 p.enable_lightkit()
                 self._shadows_on = False
+                self.sync_scene_lighting(render=False)
                 if want_render:
                     p.render()
             return
@@ -6368,6 +6386,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self._sun_fill_light = fill_l
         self._shadows_on = True
         self._sun_vec = vec if el > 0 else None
+        self.sync_scene_lighting(render=False)
         self.render_shadows(render=want_render)
 
     def render_shadows(self, render=True):
@@ -6485,6 +6504,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         row = self.placed_list.currentRow()
         scan = getattr(self.project.data, "turned", None)  # Turn the scan is undone too (turning.py)
         fog = dict(self.project.fog)  # so is a fog change (ui/sketchup_pro_panels.py)
+        prev_preset = self.project.lighting_preset
+        prev_lights = [lt.to_dict() for lt in self.project.scene_lights]
         if not fn():
             self.statusBar().showMessage(nothing)
             return
@@ -6505,6 +6526,10 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._update_info()
         if self.project.fog != fog:
             self.sync_fog_from_project()
+        if self.project.lighting_preset != prev_preset or [lt.to_dict() for lt in self.project.scene_lights] != prev_lights:
+            self.sync_scene_lighting(render=True)
+        self._sync_lighting_panel()
+        self._sync_pbr_panel()
         self.statusBar().showMessage(done)
 
     # ------------------------------------------------------------------ surface materials
@@ -6683,6 +6708,9 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self.reset_view()
         self._hide_history.clear()  # it names the old project's things
         self.sync_fog_from_project()
+        self.sync_scene_lighting(render=True)
+        self._sync_lighting_panel()
+        self._sync_pbr_panel()
         if hasattr(self, "refresh_outliner"):
             self.refresh_outliner()
         self._suggest_compact()  # a heavy model: say how to make it lighter

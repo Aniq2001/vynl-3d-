@@ -31,6 +31,8 @@ from shapely.geometry import Point, Polygon
 from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
 
+from . import group_tags
+
 DEFAULT_SECTION_FILL_COLOR = "#262b33"  # dark architectural poche
 DEFAULT_FILL_OFFSET = 0.004  # 4 mm toward the kept side (+normal) to avoid Z-fighting & self-clipping
 
@@ -555,6 +557,8 @@ def project_solid_meshes(project, *, hidden_bids=()) -> list[tuple[np.ndarray, n
     hidden_set = set(hidden_bids or ())
     hidden_layers = {lay.name for lay in getattr(project, "layers", ()) if not getattr(lay, "visible", True)}
     meshes: list[tuple[np.ndarray, np.ndarray]] = []
+    if hidden_layers and getattr(project, "groups", None):  # what is in groups on hidden tags
+        hidden_set |= group_tags.flagged(project, hidden_layers)[0]
     for b in getattr(project, "buildings", ()):
         if b.id in hidden_set or getattr(b, "layer", "0") in hidden_layers:
             continue
@@ -752,7 +756,9 @@ def inspect_callout_target(
         if b is not None:
             candidates = [b]
     else:
-        candidates = [b for b in getattr(project, "buildings", ()) if getattr(b, "layer", "0") not in hidden_layers]
+        inside = group_tags.flagged(project, hidden_layers)[0] if getattr(project, "groups", None) else set()
+        candidates = [b for b in getattr(project, "buildings", ())
+                      if getattr(b, "layer", "0") not in hidden_layers and b.id not in inside]
 
     if not candidates:
         return {

@@ -19,6 +19,7 @@ from typing import Callable
 
 import numpy as np
 
+from .. import group_tags
 from .edges import EdgeSet, feature_edges
 
 
@@ -160,6 +161,7 @@ def gather(prj, items: dict | None = None, hidden: tuple | None = None) -> Scene
         _CACHE.move_to_end(key)
         return hit[1]
     out = SceneGeometry()
+    tag_b, tag_m = group_tags.shown(prj)
     wb, wm = _wanted(items, "buildings"), _wanted(items, "models")
     # buildings
     bm = prj.building_mesh if prj.building_mesh is not None else prj._building_mesh_now()
@@ -174,7 +176,7 @@ def gather(prj, items: dict | None = None, hidden: tuple | None = None) -> Scene
             V = np.asarray(bm.vertices, float)
             out.items.append(GeomItem(("b", b.id), getattr(b, "name", "") or f"Building {b.id}", V[F],
                                       feature_edges(V, F), float(b.base_z), footprint=b.polygon,
-                                      tag=str(b.layer)))
+                                      tag=tag_b.get(b.id, str(b.layer))))
     # models
     for m in prj.models:
         if m.id in hm or (wm is not None and m.id not in wm and not _is_terrain(m)):
@@ -200,7 +202,7 @@ def gather(prj, items: dict | None = None, hidden: tuple | None = None) -> Scene
             continue
         item = GeomItem(("m", m.id), m.name, V[F], feature_edges(V, F), float(V[F].reshape(-1, 3)[:, 2].min()),
                         door={"design": src[7:]} if src.startswith("design:door_") else None, source=src,
-                        tag=str(m.layer))
+                        tag=tag_m.get(m.id, str(m.layer)))
         (out.ground if _is_terrain(m) else out.items).append(item)
     for fn in list(_SOURCES):
         try:

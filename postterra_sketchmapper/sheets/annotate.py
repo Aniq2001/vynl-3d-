@@ -30,7 +30,9 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
+from .. import dimension_style
 from .. import dimensions as _dims
+from ..materials import rgb_of
 from . import kinds, linework, section, settings
 from . import scene as _scene
 from .drawing import CHAR_W, INK, LINE_PITCH, RED, DimInfo, Drawing, Line, Text
@@ -198,11 +200,34 @@ def _arrow_pieces(a, b) -> tuple:
     return line, tris
 
 
-def arrow_dimension(a, b, out, text, rgb=INK, feet=None, own_text=False) -> Drawing:
+def _other_ends(d, a, b, ends, grow, rgb) -> tuple:
+    """(line, filled shapes) of a dimension with ticks, dots or nothing at its ends, or with bigger or smaller arrows."""
+    u = _unit(b - a)
+    n = np.array([-u[1], u[0]])
+    long, half = ARROW_LEN * grow, ARROW_HALF * grow
+    if ends == "tick":
+        w = (u + n) / math.sqrt(2.0) * long / 2
+        for p in (a, b):
+            d.line("dim", np.array([p - w, p + w]), rgb=rgb)
+        return np.array([a, b]), []
+    if ends == "dot":
+        t = np.linspace(0.0, 2 * math.pi, 17)[:-1]
+        rim = 0.3 * long * np.column_stack([np.cos(t), np.sin(t)])
+        return np.array([a, b]), [a + rim, b + rim]
+    if ends == "none":
+        return np.array([a, b]), []
+    out = -1.0 if float(np.linalg.norm(b - a)) < 2 * long + TEXT_CLEAR else 1.0  # no room: from outside
+    tris = [np.array([a, a + u * out * long + n * half, a + u * out * long - n * half]),
+            np.array([b, b - u * out * long + n * half, b - u * out * long - n * half])]
+    return (np.array([a, b]) if out > 0 else np.array([a - u * long, b + u * long])), tris
+
+
+def arrow_dimension(a, b, out, text, rgb=INK, feet=None, own_text=False, look=None) -> Drawing:
     """A dimension a -> b (view mm): the line, two filled arrowheads whose tips touch a and b (outside, pointing in,
     on a span shorter than two arrowheads and TEXT_CLEAR), and the text along it on the *out* side, reading from the
     bottom or the right: centred while its width and TEXT_CLEAR fit the span, else just past the far end (b). *feet*: the two points it
-    measures, when the dimension line stands off them. All its parts carry the same DimInfo."""
+    measures, when the dimension line stands off them. All its parts carry the same DimInfo. *look*: what was chosen of
+    its style (dimension_style.py): other ends, the size and the place of the text."""
     d = Drawing()
     a, b = _v2(a), _v2(b)
     if not (np.isfinite(a).all() and np.isfinite(b).all()):
@@ -214,24 +239,38 @@ def arrow_dimension(a, b, out, text, rgb=INK, feet=None, own_text=False) -> Draw
     o = np.asarray(out, float).reshape(2)
     o = _unit(o - u * float(o @ u)) if np.isfinite(o).all() else None
     o = np.array([-u[1], u[0]]) if o is None else o
+    look = look or {}
+    grow = float(look.get("size", 13)) / 13.0
+    height = DIM_TEXT * grow
     line, tris = _arrow_pieces(a, b)
-    d.line("dim", line, rgb=rgb)
+    text = str(text or "")
+    if look.get("ends", "arrow") != "arrow" or grow != 1.0:
+        line, tris = _other_ends(d, a, b, look.get("ends", "arrow"), grow, rgb)
+    gap = _text_w(text, height) / 2 + 1.0
+    if look.get("place") == "centre" and text and span > 2 * gap + 1.0:  # the text stands in a gap of the line
+        m = (a + b) / 2
+        d.line("dim", np.array([line[0], m - u * gap]), rgb=rgb)
+        d.line("dim", np.array([m + u * gap, line[1]]), rgb=rgb)
+    else:
+        d.line("dim", line, rgb=rgb)
     for t in tris:
         d.fill("dim", [t], rgb=rgb)
-    text = str(text or "")
     if not text:
         return d
     ang, along, up = _text_frame(u)
     side = 1.0 if float(o @ up) >= 0 else -1.0
     valign = "bottom" if side > 0 else "top"
-    if span >= _text_w(text, DIM_TEXT) + TEXT_CLEAR:
+    if look.get("place") == "centre" and span > 2 * gap + 1.0:
+        pos, align, valign = (a + b) / 2, "center", "middle"
+    elif span >= _text_w(text, height) + TEXT_CLEAR:
         pos, align = (a + b) / 2 + up * side * TEXT_OFF, "center"
     else:
         pos = b + u * PAST_END + up * side * TEXT_OFF
         align = "left" if float(along @ u) > 0 else "right"
-    t = d.text("dim", pos, text, DIM_TEXT, ang, align, valign, rgb)
+    t = d.text("dim", pos, text, height, ang, align, valign, rgb)
     p, q = (a, b) if feet is None else (_v2(feet[0]), _v2(feet[1]))
-    info = DimInfo(a, b, p, q, text, t.corners().mean(0), ang, settings.current().k, own_text, rgb)
+    info = DimInfo(a, b, p, q, text, t.corners().mean(0), ang, settings.current().k, own_text, rgb,
+                   dict(look) or None)
     for prim in d.prims:
         prim.dim = info
     return d
@@ -1128,9 +1167,12 @@ def model_dimensions(ctx) -> None:
     for d in list(getattr(ctx.project, "dimensions", None) or []):
         try:
             a, b, o = (np.asarray(d[n], float).reshape(3) for n in ("a", "b", "offset"))
-            text = _dims.dimension_text(d)
-            if not style.is_default:
+            chosen = dimension_style.of(ctx.project, d)
+            text = dimension_style.text(ctx.project, d)
+            if not style.is_default and not {"unit", "decimals"} & set(d.get("style") or ()) \
+                    and d.get("kind") != "angle":
                 text = str(d.get("text") or "<>").replace("<>", style.text(_dims.length(d)))
+            rgb = rgb_of(chosen["colour"]) if chosen.get("colour") else INK
             owner = d.get("owner")
         except Exception:
             continue
@@ -1152,13 +1194,13 @@ def model_dimensions(ctx) -> None:
                 continue
         pa, pb, qa, qb = ctx.to_view(np.array([a, b, a + o, b + o]))
         off = qa - pa
-        dim = arrow_dimension(qa, qb, off, text, feet=(pa, pb), own_text=bool(d.get("text")))
+        dim = arrow_dimension(qa, qb, off, text, rgb, feet=(pa, pb), own_text=bool(d.get("text")), look=chosen)
         ctx.drawing.extend(dim)
         length = float(np.linalg.norm(off))
         if length > EXT_GAP:
             un = off / length
             for p, q in ((pa, qa), (pb, qb)):
-                ext = ctx.drawing.line("dim", [p + un * EXT_GAP, q + un * EXT_OVER])
+                ext = ctx.drawing.line("dim", [p + un * EXT_GAP, q + un * EXT_OVER], rgb=rgb)
                 if ext is not None and dim.prims:
                     ext.dim = dim.prims[0].dim
 

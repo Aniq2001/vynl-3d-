@@ -61,6 +61,7 @@ class DimInfo:
     k: float = 10.0
     own_text: bool = False  # words of the user's own, not just the length
     rgb: tuple = INK
+    look: dict | None = None  # its ends, the size and place of its text, when chosen (dimension_style.py)
 
     def moved(self, d) -> DimInfo:
         return replace(self, a=self.a + d, b=self.b + d, p=self.p + d, q=self.q + d,

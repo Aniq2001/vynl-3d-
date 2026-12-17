@@ -830,8 +830,7 @@ def put_extras(prj, extras: dict | None, bmap: dict, mmap: dict, shift) -> int:
         new = (bmap if kind == "b" else mmap).get(i)
         if new is not None:
             moved = dims.transformed(d, a)
-            prj.dimensions.append(dims.make_dimension(moved["a"], moved["b"], moved["offset"], (kind, new),
-                                                      moved.get("text", "")))
+            prj.dimensions.append(dims.copy_dimension(dict(moved, owner=(kind, new))))
             n += 1
     for b, s in extras["follow"].items():
         if b in bmap:

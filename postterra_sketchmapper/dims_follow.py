@@ -65,7 +65,7 @@ def _with_ends(d: dict, a, b) -> dict:
     n, n0 = float(np.linalg.norm(square)), float(np.linalg.norm(off))
     if n > 1e-9:
         square = square * (n0 / n)
-    return dims.make_dimension(a, b, square if n > 1e-9 else off, d.get("owner"), d.get("text", ""))
+    return dims.copy_dimension(dict(d, a=a, b=b, offset=square if n > 1e-9 else off))
 
 
 class _Moved:

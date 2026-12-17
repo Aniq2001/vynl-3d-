@@ -82,6 +82,22 @@ def sun_vector(elevation: float, azimuth: float, north: float = 0.0) -> np.ndarr
     return np.array([x, y, math.sin(el)], float)
 
 
+def sun_turned(prj, vec):
+    """The direction to the sun (north = +Y) in a drawing that is turned on the map: by the Turn of its Location, or as
+    its real-world coordinates lie."""
+    loc = getattr(prj, "location", None)
+    if loc is None or not loc.is_set:
+        return vec
+    try:
+        north = float(prj.geo_frame().north_azimuth([0.0, 0.0]))
+    except Exception:  # noqa: BLE001 - a place that cannot be worked out: as before
+        return vec
+    if not np.isfinite(north):
+        return vec
+    x, y = unturn_xy(float(vec[0]), float(vec[1]), north)
+    return np.array([x, y, float(vec[2])], float)
+
+
 def season_day(year: int, season: str) -> _dt.date:
     """The day of a solstice or equinox in *year*."""
     month, sign = {"March equinox": (3, 0), "June solstice": (6, 1), "September equinox": (9, 0),

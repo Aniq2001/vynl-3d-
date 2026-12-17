@@ -94,7 +94,7 @@ def test_new_roofs_default_to_sitting_flush_aligned(kind):
 def test_gable_and_shed_ends_stay_flush_on_all_four_walls(kind, wall_pt, normal, dist, expected_bounds):
     prj = Project()
     b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
-    prj.set_roof(b.id, RoofSpec(kind))
+    prj.set_roof(b.id, RoofSpec(kind, locked=True))
     nb = prj.push_pull_face(b.id, wall_pt, normal, dist)
     assert nb.polygon.bounds == pytest.approx(expected_bounds, abs=1e-4)
     _assert_gable_ends_flush_with_walls(nb)
@@ -104,7 +104,7 @@ def test_gable_and_shed_ends_stay_flush_on_all_four_walls(kind, wall_pt, normal,
 def test_pushing_gable_wall_past_square_preserves_ridge_orientation_and_flush_ends(kind):
     prj = Project()
     b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
-    b = prj.set_roof(b.id, RoofSpec(kind))
+    b = prj.set_roof(b.id, RoofSpec(kind, locked=True))
     _c0, _a0, b0, _L0, _W0 = b.roof.axes()
 
     # Push east gable end inward 5 m so building becomes 5 x 6 (shorter along ridge than across it)
@@ -126,7 +126,7 @@ def test_pushing_gable_wall_past_square_preserves_ridge_orientation_and_flush_en
 def test_pushing_flush_gable_triangle_directly_keeps_wall_and_gable_flush(kind):
     prj = Project()
     b = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
-    prj.set_roof(b.id, RoofSpec(kind))
+    prj.set_roof(b.id, RoofSpec(kind, locked=True))
     nb = prj.push_pull_face(b.id, (10.0, 3.0, 6.4), (1.0, 0.0, 0.0), -2.0)
     assert nb.polygon.bounds == pytest.approx((0.0, 0.0, 8.0, 6.0), abs=1e-4)
     _assert_gable_ends_flush_with_walls(nb)
@@ -187,8 +187,8 @@ def test_live_push_pull_preview_matches_committed_solid_with_zero_snap_back(
     committed_solid = win.project.view_solid(bid)
 
     _assert_solids_match(preview_solid, committed_solid)
-    # Both locked and sitting-flush free roofs stay flush with the walls during preview and commit
-    _assert_gable_ends_flush_with_walls(committed_b)
+    if locked:  # fitted to the walls again; a free roof stays where it is (tests/test_push_only_the_wall.py)
+        _assert_gable_ends_flush_with_walls(committed_b)
 
 
 @pytest.mark.parametrize("kind", ["gable", "shed"])

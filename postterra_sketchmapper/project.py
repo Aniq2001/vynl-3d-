@@ -29,6 +29,7 @@ from . import features
 from . import lighting as scene_lighting
 from . import lines3d
 from . import mapphoto
+from . import copy_rows, panel_data
 from . import pbr_materials as pbr_mat
 from . import scans
 from . import realism as realism_mod
@@ -39,6 +40,7 @@ from .groups import ComponentDef, Group, GroupOps, content_signature
 from .loaders import MODEL_EXTS, OWN_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
 from .modeling import bend_edge, edge_geometry, push_pull_polygon, rotate_xy
 from .solid import ROOF_EDGE_THICKNESS, FaceError, Solid, _polygons
+from . import group_tags
 from .storeys import Storey
 from .outlines import (FLOOR, ROOF, WALL, Building, BuildingMesh, GroundModel, OutlineParams, extrude_buildings,
                        outlines_from_mesh, outlines_from_points)
@@ -70,6 +72,7 @@ KNOWN_KEYS = frozenset({
     "pbr_overrides", "scene_lights", "lighting_preset",
     "section_planes", "section_plane", "section_fill_enabled", "section_fill_color",
     "ifc_types", "ifc_seed", "report_prices", "more_scans", "soft_models", "materials", "realism",
+    "panel_data",
 })
 DEFAULT_SECTION_FILL_COLOR = "#262b33"
 DEFAULT_LAYER = "0"
@@ -972,6 +975,7 @@ class Project(GroupOps):
         self.scan_clouds: dict[int, PointCloud] = {}
         self.ifc_seed = ""  # the design's own number: the same thing keeps its GUID in every IFC file
         self.realism: dict = {}  # sky picture, edge look, shadows, matched photos (realism.py); never changed in place
+        self.panel_data: dict = {}  # own softening, dimension style, editable copies (panel_data.py); never changed in place
         self.pbr_overrides: dict[str, dict] = {}  # surface/building/face/model key -> PBRProperties dict
         self.scene_lights: list[scene_lighting.SceneLight] = []  # architectural 3D light fixtures
         self.lighting_preset: str = scene_lighting.DEFAULT_LIGHTING_PRESET  # Daylight / Golden Hour / Evening Dusk / Night Interior
@@ -1062,6 +1066,7 @@ class Project(GroupOps):
             "soft_models": dict(self.soft_models),
             "materials": list(self.materials),
             "realism": self.realism,
+            "panel_data": self.panel_data,
             "models": [_copy_model(m) for m in self.models],
             "layers": [replace(lay) for lay in self.layers],
             "current_layer": self.current_layer,
@@ -1096,6 +1101,7 @@ class Project(GroupOps):
         self.soft_models = dict(s.get("soft_models", {}))
         self.materials = list(s.get("materials", []))
         self.realism = s.get("realism") or {}
+        self.panel_data = s.get("panel_data") or {}
         self.buildings = [replace(b) for b in s["buildings"]]
         self.building_mesh = s["building_mesh"]
         self.textures = dict(s["textures"])
@@ -1299,6 +1305,7 @@ class Project(GroupOps):
         self.soft_models = {}
         self.materials = []
         self.realism = {}
+        self.panel_data = {}
         self.compact = None
         self.models = []
         self.groups = []
@@ -2332,6 +2339,7 @@ class Project(GroupOps):
                      id=max((x.id for x in self.buildings), default=0) + 1, layer=self.current_layer,
                      storey_id=sid)
         self.buildings.append(b)
+        panel_data.type_new(self, b.id)  # the element type (IFC) chosen for new buildings
         self._rebuild()
         return b
 
@@ -2451,8 +2459,8 @@ class Project(GroupOps):
             new_poly = push_pull_polygon(b0.polygon, ring, edge, distance)  # raises before anything changes
         sits_flush = self._roof_sits_flush(b0)
         follow_roof = bool(sits_flush and b0.roof is not None and b0.roof.parametric)
-        roof_fn = None
-        if sits_flush and b0.roof is not None and not b0.roof.parametric:
+        roof_fn = self._roof_stays(b0, (float(p[0]), float(p[1]), b0.base_z), (n[0], n[1], 0.0), distance)
+        if roof_fn is None and sits_flush and b0.roof is not None and not b0.roof.parametric:
             partner = self._merged_partner_for(b0, w_fk)
             if partner and partner.startswith("roof_solid:"):
                 rf = int(partner.split(":", 1)[1])
@@ -2612,8 +2620,10 @@ class Project(GroupOps):
         return self.building(b.id)
 
     # ------------------------------------------------------------------ SketchUp-style face editing
-    def _face_edit(self, bid: int, fn, checkpoint: bool = True, base=None, follow_roof: bool = False) -> Building:
-        """Change a building's faces: *fn(solid)* returns the new Solid (a block becomes faces first). With *base*
+    def _face_edit(self, bid: int, fn, checkpoint: bool = True, base=None, follow_roof: bool = False,
+                   roof_fn=None) -> Building:
+        """Change a building's faces: *fn(solid)* returns the new Solid (a block becomes faces first); *roof_fn(b0, nb)*
+        its roof piece then. With *base*
         (building_pose, for drags) it starts from that copy every time. Raises before anything changes."""
         bid = int(bid)
         b0 = base["buildings"].get(bid) if base else self.building(bid)
@@ -2627,7 +2637,9 @@ class Project(GroupOps):
             out = out.with_marks(out.carried_marks(s0.marks))
         nb = _with_solid(b0, out)
         roof_note = ""
-        if nb.roof is not None and (follow_roof or nb.roof.spec.locked):
+        if nb.roof is not None and roof_fn is not None:
+            nb, _ = self._refit_one_roof(replace(nb, roof=roof_fn(b0, nb)))  # (free: only its top is noted)
+        elif nb.roof is not None and (follow_roof or nb.roof.spec.locked):
             nb, roof_note = self._refit_one_roof(nb, force=follow_roof)
         if checkpoint:
             self.checkpoint()
@@ -3229,6 +3241,43 @@ class Project(GroupOps):
 
         return bool(b.roof.fits(*roofs.walls_top(b.solid, b.polygon, b.roof_z)))
 
+    def _gable_over(self, b, point, normal) -> int | None:
+        """The upright face of *b*'s roof (a gable's triangle) that stands on the wall face through *point*, on the same
+        plane: to the eye they are one wall. None: no roof, or only a level edge of it there."""
+        if b is None or b.roof is None:
+            return None
+        n, q, s = np.asarray(normal, float), np.asarray(point, float), b.roof.solid
+        if abs(float(n[2])) > 0.01:
+            return None
+        for f in range(len(s.faces)):
+            P = s.loop_points(f)
+            if float(s.normal(f) @ n) < 0.999 or abs(float((P[0] - q) @ n)) > 0.01 or not self._flush(b.roof, f):
+                continue
+            e = np.roll(P, -1, axis=0) - P
+            if np.any((np.abs(e[:, 2]) > 0.02) & (np.hypot(e[:, 0], e[:, 1]) > 0.02)):
+                return f
+        return None
+
+    def _roof_stays(self, b0, point, normal, distance: float):
+        """What a free roof does when the wall under it is pushed: fn(b0, nb) -> the roof piece. It stays where it is;
+        only a gable's triangle goes with its wall (roofs.with_gable_wall). None: the roof goes with the wall (locked
+        to it, or a level edge of it lies flush in the wall, as a flat roof's without eaves)."""
+        if b0.roof is None or b0.roof.spec.locked:
+            return None
+        n, q, s = np.asarray(normal, float), np.asarray(point, float), b0.roof.solid
+        f = self._gable_over(b0, q, n)
+        if f is None:
+            level = any(float(s.normal(g) @ n) > 0.999 and abs(float((s.loop_points(g)[0] - q) @ n)) < 0.01
+                        and self._flush(b0.roof, g) for g in range(len(s.faces)))
+            return None if level and self._roof_sits_flush(b0) else (lambda _b0, _nb: _b0.roof)
+
+        def fn(_b0, _nb):
+            from . import roofs, wallcut
+
+            zones = wallcut.follow_push(s, f, distance, s.zones) if s.zones else None
+            return roofs.with_gable_wall(b0.roof, f, distance, zones)
+        return fn
+
     def _push_both(self, b0, wall_point, roof_point, normal, distance: float, soft, checkpoint: bool, base=None):
         """A hand-made roof's face flush on a wall pushed with it: the wall under it and that face, by *distance*."""
         from . import roofs
@@ -3290,6 +3339,15 @@ class Project(GroupOps):
             return None
         sits_flush = self._roof_sits_flush(b0)
         f = self._roof_face(b0, point, normal)
+        q = point if f is None else self._wall_point_below_roof_face(b0, f, point)
+        stays = self._roof_stays(b0, q, normal if f is None else b0.roof.solid.normal(f), distance)
+        if stays is not None:  # a free roof: only this wall, with its gable's triangle
+            walls = self.pushed_face(_solid_of(b0), q, normal if f is None else b0.roof.solid.normal(f), distance, soft,
+                                     copy)
+            nb = _with_solid(b0, walls)
+            nb = replace(nb, roof=stays(b0, nb))
+            bm = extrude_buildings([nb])
+            return bm.vertices, bm.faces, bm.kinds, roofs.whole(nb)
         if f is None:
             if sits_flush and not b0.roof.parametric and not copy:
                 hit_r = self._flush_roof_partner_of_wall(b0, point, normal)
@@ -3329,12 +3387,18 @@ class Project(GroupOps):
         """Push/Pull the face under *point*: out along its normal (in, if *distance* is negative). With *soft* (the
         Soften angle) the other facets of the curved or many-sided wall (or band) it is part of move with it, as one
         surface with mitred corners (Solid.wall_run).
-        When a roof sits flush on its walls (locked, or unlocked and still fitted to the walls' top), pushing a lower
-        wall or a flush merged roof-wall face (e.g. gable triangle, unless *roof_alone* is True) moves the wall and
-        updates the roof together while keeping roof slopes, overhangs, barge boards, and roof-only selection free."""
+        A wall goes alone, with the gable's triangle on it (unless *roof_alone*: the press was for the roof); a free roof
+        stays where it is (_roof_stays), one locked to its walls is fitted to them again."""
         b0 = self._roof_target(bid, base)
         sits_flush = self._roof_sits_flush(b0)
         f = self._roof_face(b0, point, normal)
+        n = np.asarray(normal, float) if f is None else b0.roof.solid.normal(f)
+        q = point if f is None else self._wall_point_below_roof_face(b0, f, point)
+        if f is None or (not roof_alone and self._flush(b0.roof, f) and _solid_of(b0).face_at(q, n) is not None):
+            stays = self._roof_stays(b0, q, n, distance)
+            if stays is not None:  # a free roof: only this wall, with its gable's triangle
+                return self._face_edit(bid, lambda s: self.pushed_face(s, q, n, distance, soft, copy), checkpoint, base,
+                                       roof_fn=stays)
         if f is None:
             if sits_flush and b0.roof is not None and not b0.roof.parametric and not copy:
                 hit_r = self._flush_roof_partner_of_wall(b0, point, normal)
@@ -3351,7 +3415,10 @@ class Project(GroupOps):
             and (b0.roof.spec.locked or self._merged_partner_for(b0, f"roof_solid:{int(f)}") is not None)
         )
         if not is_flush_merged:
-            if not b0.roof.spec.locked:  # free roof (slope/overhang/barge, detached, or roof_alone): roof only
+            from . import roofs
+
+            edge = not copy and b0.roof.parametric and roofs.is_gable_edge(b0.roof.solid, f)  # a gable end's edge alone
+            if edge or not b0.roof.spec.locked:  # free roof (slope/overhang/barge, detached, or roof_alone): roof only
                 src_ft = base.get("face_textures", {}).get(b0.id) if base else None
                 return self._put_roof(b0, self.roof_pushed(bid, point, normal, distance, base), checkpoint,
                                       source_textures=src_ft)
@@ -3973,6 +4040,7 @@ class Project(GroupOps):
             return
         self.checkpoint()
         self.models = [m for m in self.models if m.id not in ids]
+        panel_data.removed(self, (), ids)
         self.stickers = [st for st in self.stickers if st.model_id not in ids]
         owned = set(self._owned_dimensions((), ids))  # its dimensions go too, and its link to a building
         self.dimensions = [d for i, d in enumerate(self.dimensions) if i not in owned]
@@ -4036,6 +4104,7 @@ class Project(GroupOps):
         gone = {"building": bids, "model": mids}  # a new thing can get the number of a deleted one
         self.ifc_types = {k: v for k, v in self.ifc_types.items() if k[1] not in gone.get(k[0], ())}
         self.soft_models = {k: v for k, v in self.soft_models.items() if k not in mids}
+        panel_data.removed(self, bids, mids)
         if self.pbr_overrides:
             dead = {f"building:{i}" for i in bids} | {f"model:{i}" for i in mids}
             self.pbr_overrides = {k: v for k, v in self.pbr_overrides.items() if ":".join(k.split(":")[:2]) not in dead}
@@ -4158,6 +4227,7 @@ class Project(GroupOps):
         for m in self.models:
             if m.layer == old:
                 m.layer = new
+        group_tags.relayer(self, old, new)
         if self.current_layer == old:
             self.current_layer = new
 
@@ -4293,7 +4363,9 @@ class Project(GroupOps):
 
     def _layer_flag_items(self, flag) -> tuple:
         names = {lay.name for lay in self.layers if flag(lay)}
-        return ({b.id for b in self.buildings if b.layer in names}, {m.id for m in self.models if m.layer in names})
+        gb, gm = group_tags.flagged(self, names) if names else (set(), set())  # what is in groups on those tags
+        return (gb | {b.id for b in self.buildings if b.layer in names},
+                gm | {m.id for m in self.models if m.layer in names})
 
     def hidden_items(self) -> tuple:
         """(building ids, model ids) on hidden layers or hidden storeys."""
@@ -4551,6 +4623,7 @@ class Project(GroupOps):
                     self.ifc_types["model", nm.id] = self.ifc_types["model", m.id]
                 if m.id in self.soft_models:
                     self.soft_models[nm.id] = self.soft_models[m.id]
+            panel_data.copied(self, bmap, mmap)
             for k, v in list(self.pbr_overrides.items()) if self.pbr_overrides else ():  # glass stays glass
                 kind, num, *rest = k.split(":", 2)
                 new = {"building": bmap, "model": mmap}.get(kind, {}).get(int(num)) if num.isdigit() else None
@@ -4586,7 +4659,8 @@ class Project(GroupOps):
         dx, dy = _num(dx, "spacing"), _num(dy, "spacing")
         offsets = [(c * dx, r * dy) for r in range(rows) for c in range(cols) if (r, c) != (0, 0)]
         self._selection(bids, mids)
-        return self._copy_with(bids, mids, [_translation(x, y) for x, y in offsets])
+        made = self._copy_with(bids, mids, [_translation(x, y) for x, y in offsets])
+        return copy_rows.record(self, made, len(offsets), bids, mids, "grid", rows=rows, cols=cols, dx=dx, dy=dy)
 
     def polar_array_items(self, bids, mids, count: int, center, total_angle: float = 360.0) -> tuple:
         """*count* items around *center* (the original is one): a full circle spreads them evenly, a smaller
@@ -4600,7 +4674,9 @@ class Project(GroupOps):
         c = _xy(center, "centre")
         step = total / count if math.isclose(abs(total), 360.0) else total / (count - 1)
         self._selection(bids, mids)
-        return self._copy_with(bids, mids, [_rotation_z(step * i, c) for i in range(1, count)])
+        made = self._copy_with(bids, mids, [_rotation_z(step * i, c) for i in range(1, count)])
+        return copy_rows.record(self, made, count - 1, bids, mids, "polar", count=count, angle=total,
+                                centre=[float(c[0]), float(c[1])])
 
     # ------------------------------------------------------------------ 3D model
     def _building_mesh_now(self) -> BuildingMesh:
@@ -6058,7 +6134,8 @@ class Project(GroupOps):
         if ext == ".slpk":
             return slpk.export_slpk(self.scene_objects(), frame, path, self.display_title)
         mesh = self.building_mesh if self.building_mesh is not None else extrude_buildings(self.buildings)
-        return gis_export.export_gdb(path, frame, self.buildings, mesh, self.models, overwrite=overwrite)
+        buildings, models = group_tags.as_shown(self)
+        return gis_export.export_gdb(path, frame, buildings, mesh, models, overwrite=overwrite)
 
     # ------------------------------------------------------------------ save / open
     def to_dict(self) -> dict:
@@ -6148,6 +6225,8 @@ class Project(GroupOps):
             doc["more_scans"] = more
         if self.realism:
             doc["realism"] = copy.deepcopy(self.realism)
+        if self.panel_data:
+            doc["panel_data"] = panel_data.to_doc(self)
         if self.pbr_overrides:
             doc["pbr_overrides"] = copy.deepcopy(self.pbr_overrides)
         if self.scene_lights:
@@ -6232,6 +6311,7 @@ class Project(GroupOps):
         prj.report_prices = _prices_from_doc(doc.get("report_prices"))
         scans.from_doc(prj, doc.get("more_scans"), read=False)
         prj.realism = realism_mod.clean(doc.get("realism"))
+        prj.panel_data = panel_data.clean(doc.get("panel_data"))
         prj.pbr_overrides = _pbr_overrides_from_doc(doc.get("pbr_overrides"))
         prj.scene_lights = _scene_lights_from_doc(doc.get("scene_lights"))
         prj.lighting_preset = scene_lighting.normalize_lighting_preset(doc.get("lighting_preset"))
@@ -6241,6 +6321,7 @@ class Project(GroupOps):
         if "storeys" in doc and not isinstance(raw_storeys, list):
             prj.extra_doc["storeys"] = copy.deepcopy(raw_storeys)
         prj.groups = [Group.from_dict(g) for g in doc.get("groups", [])]
+        prj._tidy_layers(prj.current_layer)  # a layer for every group's tag
         prj._tidy_groups()
         if prj.building_mesh is not None and prj.groups:
             prj.building_mesh = prj._building_mesh_now()
@@ -6394,6 +6475,7 @@ class Project(GroupOps):
             prj.report_prices = _prices_from_doc(doc.get("report_prices"))
             scans.from_doc(prj, doc.get("more_scans"), path)
             prj.realism = realism_mod.clean(doc.get("realism"))
+            prj.panel_data = panel_data.clean(doc.get("panel_data"))
             prj.pbr_overrides = _pbr_overrides_from_doc(doc.get("pbr_overrides"))
             prj.scene_lights = _scene_lights_from_doc(doc.get("scene_lights"))
             prj.lighting_preset = scene_lighting.normalize_lighting_preset(doc.get("lighting_preset"))
@@ -6404,6 +6486,7 @@ class Project(GroupOps):
                 prj.extra_doc["storeys"] = copy.deepcopy(raw_storeys)
 
             prj.groups = [Group.from_dict(g) for g in doc.get("groups", [])]
+            prj._tidy_layers(prj.current_layer)  # a layer for every group's tag
             prj.definitions = [reader.definition(d) for d in doc.get("definitions", [])]
             prj._tidy_groups()
             if prj.building_mesh is not None and prj.groups:
@@ -6435,7 +6518,7 @@ class Project(GroupOps):
         """Layer "0" first, a layer for every layer name in use, a current layer that exists."""
         if self.layer(DEFAULT_LAYER) is None:
             self.layers.insert(0, Layer(DEFAULT_LAYER))
-        for name in [b.layer for b in self.buildings] + [m.layer for m in self.models]:
+        for name in [b.layer for b in self.buildings] + [m.layer for m in self.models] + sorted(group_tags.used(self)):
             if self.layer(name) is None:
                 self.layers.append(Layer(name, self._next_layer_color()))
         self.tag_folders = _clean_tag_folders(self.tag_folders)

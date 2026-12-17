@@ -18,6 +18,7 @@ import math
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
+from .. import dimension_style
 from .. import dimensions as dims
 from ..project import guide_endpoints_3d
 
@@ -174,8 +175,8 @@ class LabelPick:
         act = getattr(self, "show_dims_act", None)
         if act is None or act.isChecked():
             for i, d in enumerate(getattr(prj, "dimensions", [])):
-                items.append(("dimension", i, np.asarray(dims.label_point(d), float), dims.dimension_text(d),
-                              DIMENSION_FONT, None))
+                items.append(("dimension", i, np.asarray(dims.label_point(d), float), dimension_style.text(prj, d),
+                              dimension_style.full(prj, d)["size"], None))
         for i, a in enumerate(getattr(prj, "annotations", [])):
             pt = np.asarray(a.get("leader_end", a["point"]), float)
             line = (np.asarray(a["anchor"], float), pt) if a.get("anchor") is not None else None
@@ -202,6 +203,10 @@ class LabelPick:
             if not cam.GetParallelProjection() and float(np.dot(p - eye, ahead)) <= 0:
                 continue  # behind the camera: not drawn
             ax, ay = _world_to_display(self.plotter, p, ren)
+            place = dimension_style.of(self.project, self.project.dimensions[i]).get("place") if kind == "dimension" else None
+            if place in ("centre", "above"):  # its text sits round the middle of the line or over it
+                w, h = text_size(text, size, dpi)
+                ax, ay = ax - w / 2, ay - (h / 2 if place == "centre" else 0)
             d = box_distance(label_box((ax, ay), text, size, dpi), x, y)
             score = None
             if d <= PICK_PIXELS * ratio:
@@ -781,10 +786,10 @@ class LabelPick:
         elif kind == "dimension":
             dm = prj.dimensions[i]
             if dm.get("kind") == "angle":  # (its length would be the chord between the two sides)
-                form.addRow("Angle", QtWidgets.QLabel(dims.dimension_text(dm)))
+                form.addRow("Angle", QtWidgets.QLabel(dimension_style.text(prj, dm)))
             else:
                 form.addRow("Length", QtWidgets.QLabel(f"{dims.length(dm):.3f} m"))
-            form.addRow("Label", QtWidgets.QLabel(dims.dimension_text(dm)))
+            form.addRow("Label", QtWidgets.QLabel(dimension_style.text(prj, dm)))
         elif kind == "guide":
             g = prj.guides[i]
             if g.get("p3") is not None and g.get("u3") is not None:

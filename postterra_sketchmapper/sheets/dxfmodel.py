@@ -15,6 +15,17 @@ TRUE_KINDS = ("plan", "site", "section", "elevation")  # the views that have a t
 GAP = 5.0  # m between two views beside each other
 
 
+BLOCKS = {"arrow": "", "tick": "ARCHTICK", "dot": "DOT", "none": "NONE"}  # a style's ends as a DXF names them
+
+
+def _nearest_aci(rgb) -> int:
+    """The number of the standard DXF colour nearest to *rgb* (a dimension's parts have no true colours)."""
+    from ezdxf.colors import DXF_DEFAULT_COLORS, int2rgb
+
+    rows = np.array([tuple(int2rgb(c))[:3] for c in DXF_DEFAULT_COLORS[1:256]], float)
+    return int(np.argmin(((rows - np.asarray(rgb[:3], float)) ** 2).sum(axis=1))) + 1
+
+
 def dimension(lay, info, attribs: dict, per_mm: float = 1.0) -> bool:
     """A DIMENSION for *info* (DimInfo, in the layout's units; per_mm: those units in a mm on paper). Its own measured
     text where that says what the sheet says, else the sheet's text written into it."""
@@ -37,7 +48,13 @@ def dimension(lay, info, attribs: dict, per_mm: float = 1.0) -> bool:
             "dimpost": f"<>{suffix}" if suffix else "", "dimblk": "", "dimblk1": "", "dimblk2": "", "dimsah": 0,
             "dimclrt": 256, "dimclrd": 256, "dimclre": 256}
     if tuple(info.rgb) != tuple(INK):
-        over.update(dimclrt=1, dimclrd=1, dimclre=1)
+        colour = 1 if not info.look else _nearest_aci(info.rgb)
+        over.update(dimclrt=colour, dimclrd=colour, dimclre=colour)
+    if info.look:
+        grow = float(info.look.get("size", 13)) / 13.0
+        block = BLOCKS[info.look.get("ends", "arrow")]
+        over.update(dimtxt=DIM_TEXT * per_mm * grow, dimasz=ARROW_LEN * per_mm * grow, dimblk=block,
+                    dimtad=0 if info.look.get("place") == "centre" else 1)
     dim = lay.add_linear_dim(base=tuple(info.a), p1=tuple(info.p), p2=tuple(info.q), angle=angle, text=text,
                              dimstyle="Standard", override=over, dxfattribs=attribs)
     if info.at is not None:

@@ -17,7 +17,7 @@ rough materials, walkthrough video, own texture folder.
 | Measuring | report with prices to CSV, volume, radius / diameter / angle dimensions, cut list and cutting plan, 3D-print check |
 | Looks and control | soft corner shading, logo on the view, saved styles, colour by tag, sun study, own shortcut keys, command scripts |
 
-## Batch 2 (done 17 December, except Looks: being built)
+## Batch 2 (done 17 December)
 | Group | Functions |
 |---|---|
 | Drawing sheets | 3D or scene view on a sheet, company logo and pictures, tables (areas, doors and windows), ready sets, more scales |
@@ -29,7 +29,7 @@ rough materials, walkthrough video, own texture folder.
 Named materials, RAL colours, IFC / FBX / 3DS / USD import, USDZ export, a picture over many faces, painting on a surface,
 components with options and formulas, rings, loft, smooth and simplify, soft edges per model.
 
-## Batch 4 (second comparison, 17 December: B, C and D done, the others being built)
+## Batch 4 (second comparison, 17 December: done 17 December)
 | Group | Functions |
 |---|---|
 | A. Tools that act as SketchUp's | Click, move, click for Move, Rotate and Push/Pull; Rotate round a clicked centre; an edge or corner moved sideways; the Eraser no longer takes a whole building by a near miss; Ctrl copy stays on; Lasso direction; Line straight up; arrow keys that choose the drawing plane; true 2 Point Arc; Offset outwards and of open lines; Flip with three planes; paste that hangs on the mouse |

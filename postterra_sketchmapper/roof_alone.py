@@ -85,6 +85,9 @@ def transformed(piece, a, keep_overhang: bool = False):
     if not piece.parametric or (_similar(a) and not keep_overhang):
         return t
     spec = replace(t.spec, overhang=piece.spec.overhang) if keep_overhang else t.spec
+    if keep_overhang and spec.extra.get("ends"):  # the ends pulled on their own stay as far out
+        spec = replace(spec, extra={**spec.extra, "ends": [[x, y, old[2]] for (x, y, _d), old
+                                                           in zip(spec.extra["ends"], piece.spec.extra["ends"])]})
     try:
         return _rebuilt(piece, spec, t.outline, t.eave, move=a)
     except ValueError:
@@ -177,6 +180,9 @@ def pushed(piece, f: int, distance: float, hand=None):
         if hand is None:
             raise FaceError("Push or pull the top or a side of the roof.")
         return piece.with_solid(hand(piece.solid))
+    if roofs.is_gable_edge(piece.solid, f):  # the roof's edge over a gable end: that edge alone
+        new = roofs.with_gable_edge(piece, f, distance)
+        return _rebuilt(piece, new.spec) if new.parametric and piece.solid.zones else new
     u = _unit(n)
     pts = (np.asarray(piece.outline.exterior.coords, float) if piece.parametric
            else np.asarray(piece.solid.vertices, float))[:, :2] @ u

@@ -81,15 +81,16 @@ def test_a_locked_roof_is_fitted_to_raised_walls():
     assert nb.roof.eave == pytest.approx(8.0) and nb.roof.spec.locked is True
 
 
-def test_a_wall_pushed_out_brings_a_sitting_flush_free_roof_along():
+def test_a_wall_pushed_out_takes_only_its_gables_triangle_along():
     prj, b = _house()
     c = np.asarray(b.polygon.exterior.coords)
     edge = next(i for i in range(len(c) - 1) if abs(c[i, 0] - 10) < 1e-9 and abs(c[i + 1, 0] - 10) < 1e-9)
     prj.push_pull_wall(b.id, 0, edge, 2.0)
     nb = prj.building(b.id)
     assert nb.polygon.bounds[2] == pytest.approx(12.0)
-    assert float(nb.roof.solid.vertices[:, 0].max()) == pytest.approx(12.4, abs=1e-6)
-    assert nb.roof.spec.locked is False
+    X = nb.roof.solid.vertices[:, 0]
+    assert float(X.max()) == pytest.approx(12.0, abs=1e-6) and np.any(np.abs(X - 10.4) < 1e-6)  # the eaves stay
+    assert nb.roof.spec.locked is False and nb.roof.parametric
 
 
 def test_a_wall_pushed_out_leaves_a_detached_free_roof_as_it_is():

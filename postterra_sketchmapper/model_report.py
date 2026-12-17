@@ -23,6 +23,7 @@ import shapely
 
 from . import csg, lines3d, units
 from .openings import cut_openings
+from . import group_tags
 from .outlines import FLOOR, ROOF, WALL, extrude_buildings
 from .roofs import whole
 from .solid import Solid
@@ -490,8 +491,8 @@ def build_report(prj, by: str = "name", bids=None, mids=None) -> list:
     else:
         for i in items:
             if by == "tag":
-                thing = prj.building(i.id) if i.kind == "building" else prj.model(i.id)
-                label = "Untagged" if str(thing.layer) == "0" else str(thing.layer)
+                tag = group_tags.tag_of(prj, i.kind, i.id)
+                label = "Untagged" if tag == "0" else tag
             else:
                 label = (kind_label if by == "kind" else storey_label)(prj, i.kind, i.id)
             put(label, [i], {k: getattr(i, k) for k in NUMBERS}, i.volume, i.size)

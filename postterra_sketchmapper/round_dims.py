@@ -369,6 +369,8 @@ def _follow_round(prj) -> None:
             new = followed(d, before[o[1]], now)
         except Exception:  # noqa: BLE001 - a shape that can't be compared: the dimension stays where it is
             new = None
+        if new is not None and d.get("style"):
+            new["style"] = dict(d["style"])
         prj.dimensions[i] = new if new is not None else dims.copy_dimension(d)
 
 

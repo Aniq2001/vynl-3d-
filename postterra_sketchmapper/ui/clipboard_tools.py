@@ -24,6 +24,7 @@ from dataclasses import replace
 import numpy as np
 from PySide6 import QtGui, QtWidgets
 
+from .. import soft_look
 from ..project import (
     Layer,
     ModelObject,
@@ -180,7 +181,7 @@ def snapshot_selection(prj, bids, mids) -> dict:
         if prj.attached.get(m.id) in bid_set
     }
 
-    used_layers = {b.layer for b in src_b} | {m.layer for m in src_m}
+    used_layers = {b.layer for b in src_b} | {m.layer for m in src_m} | {g.tag for g in prj.groups if g.tag}
     layers = {
         lay.name: replace(lay)
         for lay in prj.layers
@@ -222,6 +223,7 @@ def snapshot_selection(prj, bids, mids) -> dict:
         "definitions": definitions,
         "bounds": bounds,
         "center": center,
+        "soft": soft_look.packed(prj, bid_set, mid_set),  # its own Soften / Smooth
     }
 
 
@@ -287,7 +289,8 @@ def paste_snapshot(
 
     # Ensure every layer referenced by the snapshot exists in prj
     snap_layers = snap.get("layers") or {}
-    for lay_name in {b.layer for b in src_b} | {m.layer for m in src_m}:
+    for lay_name in {b.layer for b in src_b} | {m.layer for m in src_m} | {
+            g.tag for g in (snap.get("groups") or ()) if getattr(g, "tag", "")}:
         if prj.layer(lay_name) is None:
             saved_lay = snap_layers.get(lay_name)
             color = tuple(saved_lay.color) if saved_lay is not None else prj._next_layer_color()
@@ -333,6 +336,7 @@ def paste_snapshot(
         mmap[m.id] = nm.id
         new_m.append(nm.id)
 
+    soft_look.unpacked(prj, snap.get("soft") or {}, bmap, mmap)
     first_new_sticker = len(prj.stickers)
     for st in snap.get("stickers") or []:
         c, n = _transform_sticker_frame(a, st.center, st.normal)

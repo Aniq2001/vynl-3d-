@@ -306,6 +306,8 @@ class MapTools:
             store.settings().setValue("map/last_place", f"{where[0]:.6f},{where[1]:.6f}")
         if spin is not None and where is not None:
             spin.setValue(round(where[0], 2))
+        if getattr(self, "sun_on", None) is not None and self.sun_on.isChecked():
+            self.apply_sun()  # its Turn can have changed alone
 
     def _footprints_lonlat(self, epsg: int, footprints):
         """The footprints at their real place, as longitude / latitude, when the scan's coordinates are in *epsg*

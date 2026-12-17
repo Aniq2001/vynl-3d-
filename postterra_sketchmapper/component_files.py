@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from . import structured_in as tree
+from . import group_tags
 from .groups import Group, _upright, content_signature
 
 
@@ -42,7 +43,7 @@ def save_component(prj, name, path) -> None:
     inner = _inner_names(prj, name)
     q.definitions = [replace(x, content=_free(x.content)) for x in prj.definitions if x.name in inner]
     contents = [d.content, *(x.content for x in q.definitions)]
-    used = {x.layer for c in contents for x in (*c.get("buildings", []), *c.get("models", []))}
+    used = {t for c in contents for t in group_tags.names_in(c)}
     tree.put_layers(q, [(lay.name, lay.color, True) for lay in prj.layers if lay.name in used])
     q.title, q.description = d.name, d.description
     g = Group(id=1, name="", matrix=np.eye(4))
@@ -89,6 +90,7 @@ def _look(content) -> str:
         h.update(repr(sorted((n, sorted((str(f), t.name) for f, t in d.items()))
                              for n, (_bid, d) in enumerate(sorted(content.get(k, {}).items())))).encode())
     for r in content.get("groups", []):
+        h.update(str(r.get("tag") or "").encode())
         h.update(repr((r.get("definition"), len(r.get("models", [])), len(r.get("buildings", [])))).encode())
         num(r["matrix"])
     return h.hexdigest()
@@ -98,7 +100,8 @@ def _tags_of(content, names) -> dict:
     """The content with its tags named as the design names them."""
     return dict(content, buildings=[replace(b, layer=names.get(b.layer, b.layer), storey_id=None)
                                     for b in content.get("buildings", [])],
-                models=[replace(m, layer=names.get(m.layer, m.layer)) for m in content.get("models", [])])
+                models=[replace(m, layer=names.get(m.layer, m.layer)) for m in content.get("models", [])],
+                groups=[group_tags.groups_record(r, names) for r in content.get("groups", [])])
 
 
 def _names_of(content, names) -> dict:
@@ -130,8 +133,7 @@ def reload_component(prj, name, path) -> int:
                          "Turn that copy back first, or make the buildings a model.")
 
     inner = [x for x in q.definitions if x.name in q.used_definitions()]
-    used = {x.layer for c in (content, *(x.content for x in inner))
-            for x in (*c.get("buildings", []), *c.get("models", []))}
+    used = {t for c in (content, *(x.content for x in inner)) for t in group_tags.names_in(c)}
     prj.checkpoint()
     tree.put_layers(prj, [(lay.name, lay.color, lay.visible) for lay in q.layers if lay.name in used])
     tags = tree.layer_names(prj, [lay.name for lay in q.layers])

@@ -16,6 +16,8 @@ from typing import Callable
 
 import numpy as np
 
+from . import group_tags
+
 # --------------------------------------------------------------------------- constants
 MODES = ("walk", "fly")
 EYE_HEIGHT_M = 1.68  # human eye height above ground/floor in Walk mode
@@ -395,6 +397,14 @@ def _hidden_layers(prj) -> set[str]:
     return {str(lay.name) for lay in layers if not getattr(lay, "visible", True)}
 
 
+def _in_hidden_groups(prj) -> tuple:
+    """(building ids, model ids) in groups whose own tag is hidden (group_tags.py)."""
+    hidden = _hidden_layers(prj)
+    if not any(getattr(g, "tag", "") in hidden for g in getattr(prj, "groups", None) or ()):
+        return set(), set()
+    return group_tags.flagged(prj, hidden)
+
+
 def _project_ground_z(prj, x: float | None = None, y: float | None = None) -> float:
     if prj is None:
         return 0.0
@@ -647,7 +657,7 @@ class SceneCollider:
                             continue
                     except (TypeError, ValueError):
                         pass
-                if str(getattr(m, "layer", "")) in hidden_layers:
+                if str(getattr(m, "layer", "")) in hidden_layers or mid in _in_hidden_groups(prj)[1]:
                     continue
                 try:
                     for _name, v, f, *_ in m.world_parts():
@@ -671,7 +681,7 @@ class SceneCollider:
                             continue
                     except (TypeError, ValueError):
                         pass
-                if str(getattr(b, "layer", "")) in hidden_layers:
+                if str(getattr(b, "layer", "")) in hidden_layers or bid in _in_hidden_groups(prj)[0]:
                     continue
 
                 b_tris: np.ndarray | None = None
@@ -1068,7 +1078,7 @@ def escalator_carry_velocity(prj, x: float, y: float, foot_z: float) -> tuple[np
     for _g, model, key, vals, cfg in items:
         if cfg is None or not getattr(cfg, "enabled", False):
             continue
-        if str(getattr(model, "layer", "")) in hidden:
+        if str(getattr(model, "layer", "")) in hidden or getattr(model, "id", None) in _in_hidden_groups(prj)[1]:
             continue
         try:
             M = np.asarray(model.matrix, dtype=np.float64).reshape(4, 4)
@@ -1139,7 +1149,7 @@ def escalator_carry_velocity(prj, x: float, y: float, foot_z: float) -> tuple[np
 
 # --------------------------------------------------------------------------- cached collider & ground sampling
 def _collider_signature(prj) -> tuple:
-    hidden = tuple(sorted(_hidden_layers(prj)))
+    hidden = tuple(sorted(_hidden_layers(prj))), tuple(map(tuple, map(sorted, _in_hidden_groups(prj))))
     b_sig = tuple(
         (
             id(b),
@@ -1207,7 +1217,7 @@ def _scene_bounds(prj) -> tuple[np.ndarray, np.ndarray] | None:
     terrain_hi: list[np.ndarray] = []
 
     for b in getattr(prj, "buildings", ()) or ():
-        if str(getattr(b, "layer", "")) in hidden:
+        if str(getattr(b, "layer", "")) in hidden or getattr(b, "id", None) in _in_hidden_groups(prj)[0]:
             continue
         poly = getattr(b, "polygon", None)
         if poly is None or getattr(poly, "is_empty", True):
@@ -1224,7 +1234,7 @@ def _scene_bounds(prj) -> tuple[np.ndarray, np.ndarray] | None:
             continue
 
     for m in getattr(prj, "models", ()) or ():
-        if str(getattr(m, "layer", "")) in hidden:
+        if str(getattr(m, "layer", "")) in hidden or getattr(m, "id", None) in _in_hidden_groups(prj)[1]:
             continue
         try:
             lo, hi = m.bounds()

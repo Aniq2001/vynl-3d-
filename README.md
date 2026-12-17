@@ -374,7 +374,7 @@ fold the left / right panels · **Ctrl+Space** command line.
 * **Toggle Terrain** (Map menu or the view's Show list, or `TOGGLETERRAIN`): the satellite map flat, or with the
   place's real hills and valleys, level with the design at its Location. The heights are free ones (Terrain Tiles on
   AWS, about one every 30 m): hills show, kerbs and drains do not. The choice is saved with the design.
-* **Scale grips**: with Scale, press near a corner of what is selected and the opposite corner stays still (as when
+* **Scale grips**: the box and its grips lie along the building's own walls, also when it stands turned on the map. With Scale, press near a corner of what is selected and the opposite corner stays still (as when
   you drag SketchUp's corner grip); press elsewhere, or hold **Ctrl**, and it scales about the middle.
 * **Resize the model with the Tape**: measure something whose real length you know, then type that length (with
   Measure still on): the app asks, then makes the whole model that much bigger or smaller (one Ctrl+Z undoes it).
@@ -465,6 +465,14 @@ Every function is in a menu and has a typed command (in brackets). HELP lists th
   areas, replace, save the list), RAL Classic colours (RAL, approximate), one picture over the whole selection
   (SPREADPICTURE), a texture round the walls (WRAPWALLS) and Paint on a surface with a brush (SURFACEPAINT).
 - **Edit › Component options…** (COMPOPTIONS, COMPSETUP): a component with its own sizes, choices, copies and formulas.
+- **Dimensions** (View › Dimension Style…, DIMSTYLE arrow mm 0 above 16): arrows, ticks, dots or nothing at the ends, text
+  size, unit, decimals, place and colour, for all, for new ones or for the selected ones; also on sheets and in DXF.
+- **Edit › Change Axes…** (COMPONENTAXES): another origin and other directions for a component; its copies stay in place.
+- **Edit › Edit This Copy Row…** (EDITCOPIES 12, EDITCOPIES 2.5m): the number, distance or path of the copies Copy Along
+  Path and Array made, also later. Stairs, railings and other designs are changed by their sizes in Entity Info.
+- **View › Live Quantities…** (LIVEQUANTITIES): counts, areas and volumes in a small window that follows the design;
+  **Edit › Type of new buildings (IFC)…** (IFCNEW wall): what the buildings you draw from now on are in an IFC file.
+- **Edit › Purge unused, materials too** (PURGEALL), one material in place of another (REPLACEMATERIAL Brick > Paint).
 - **File › Import building model (IFC)…** (IFCIN); FBX, 3DS, USDZ and USDA open as other 3D models do; export USDZ (USDZ).
 - **Tools › Scan:** several scans in one design (SCANS, SCANADD), snap to scan points (SCANSNAP), a box or a thin slice of
   the points (SCANBOX, SCANSLICE, SCANALL), check the model against the scan in colours (CHECKSCAN), cut and fill volumes
@@ -650,6 +658,8 @@ Drawn and automatic buildings can be reshaped face by face. A building gets its 
   horizontal faces sits on floors and roofs. **Cut opening** cuts a hole the shape of the component in the wall it
   sits on (windows, doors). **Always face camera** turns the copy (e.g. a person or a tree) towards the view as it
   moves; with **Shadows face sun** its shadow is drawn from the sun's side.
+* A group or component copy has a **tag of its own** (Entity Info, the Tag tool, *Move here*): it hides and locks all that
+  is in it, and the things inside keep their own tags. What is Untagged in it is exported with the group's tag.
 * The **Scene** list shows groups and components with what is in them; right-click for Zoom to, Edit, Explode, Make
   Unique, Lock, Rename.
 * **Merge into one** (Ctrl+J, Edit menu, the 3D view's right-click, or pick several Scene rows and right-click → *Merge
@@ -667,7 +677,7 @@ folds it away. The card widens by itself when a page needs more room (Components
 
 | Panel | |
 |---|---|
-| **Entity Info** | what is selected: name, tag, size, locked, hidden; for a component its definition, glue, cut opening, face camera, and Edit / Explode / Make Unique |
+| **Entity Info** | what is selected: name, tag, size, locked, hidden; its surface, volume, whether it is closed (and why not), materials and the length of lines; for a component its definition, glue, cut opening, face camera, and Edit / Explode / Make Unique |
 | **Shapes** | 23 ready building shapes in three groups: *Basic* (square, rectangle, rounded box, triangle, pentagon, hexagon, octagon, star, plus), *Round and curved* (circle, oval, pill, half and quarter circle, round front, bowed front, round courtyard) and *Building plans* (L, U, T, H, courtyard, stepped). Click a tile and the shape follows the mouse as an outline of the block (Ctrl+click places more), then click the ground; or drag the tile onto the 3D view. *Size* (across the longer side), *Turn* and *Height* (the same value as New height) are set at the top; a search box finds a shape by name. The new building is selected, ready for Scale, Move, Push/Pull or Curve. Every shape's walls face outwards (courtyards too). |
 | **Designs** | the design library: ready buildings, stairs, lifts, pillars, doors, windows, balconies, roofs, wall designs and outdoor things (see *Designs* below) |
 | **Components** | every definition in the model with how many copies; *Place a copy* (glued to faces as it is set), *Select instances*, edit name and settings, *Purge unused* |
@@ -680,7 +690,7 @@ folds it away. The card widens by itself when a page needs more room (Components
 | **Shadows** | sun on/off, time, date, latitude, location |
 | **Scenes** | add, go to, update, rename, reorder, delete |
 | **Display** | axes, ground, edges, points, section cut and plane, rail labels, animations, show everything hidden |
-| **Soften / Smooth** | the angle under which edges are softened, and smooth shading; the short sides of a curved wall meet at less than it, so a curve gets no corner line at every side and one size label (*curve 15.15 m*) |
+| **Soften / Smooth** | the angle under which edges are softened, smooth shading and *Soften coplanar* (no lines between faces in one plane), for what is selected, or for the whole view when nothing is; the short sides of a curved wall meet at less than it, so a curve gets no corner line at every side and one size label (*curve 15.15 m*) |
 | **Model Info** | name, description, units, location, statistics, purge unused |
 
 ## Large Tool Set and Default Tray (SketchUp's layout)
@@ -1045,7 +1055,7 @@ map in **Location on Earth…** (an export asks for it only when there is none y
   system fill this in by themselves, and *Use the UTM zone of the map's middle* helps when the code isn't known.
 * A **SketchUp 2021+ file placed with *Add Location*** puts an unplaced design on Earth when it is imported: SketchUp's
   origin goes to its latitude and longitude, with its ground height.
-* The **sun's latitude** (shadows) follows the place by itself.
+* The **sun's latitude** (shadows) and its north follow the place by themselves.
 
 **Find location on the map** (the button under a selected model, ☰ File → *Find location on the map…*, or type
 `LOCATE`) opens the same window already at work:
@@ -1251,13 +1261,14 @@ single faces). Opening an older `.skp` file before the SDK is there opens the sa
 * Auto 3D model follows the roof as the scan sees it from above; curved roofs (domes, apses) come out as flat faces,
   and very fine detail (statues, railings) is left out or becomes a simple block.
 * Running object snaps look at building footprints and the outline of each model's box, on the ground.
-* Shadows fall on the ground only. Sun times are local solar time (12:00 = sun highest), north is +Y.
+* Shadows fall on the ground only. Sun times are local solar time (12:00 = sun highest). North is +Y until the
+  design has a place on Earth; then it is the Location's, with its Turn.
 * STL, PLY, OFF and 3MF keep colours but not textures; OBJ, GLB/glTF and Collada keep textures. SketchUp files read
   without the SDK come in with colours, not textures.
 * Groups and components: a copy glued to a wall slides along it when it is dragged or nudged (MOVE with typed points is free); cut opening
   cuts building walls only, the shape of the component seen from the face, without reveal faces; components that hold
-  buildings stay upright; a change to one copy reaches the other copies when the edit ends, not during a drag; groups
-  don't have tags of their own. *Always face camera* follows the main 3D view; models cast shadows only as face-camera
+  buildings stay upright; a change to one copy reaches the other copies when the edit ends, not during a drag. A
+  SketchUp file's group tags come in on the things in the groups. *Always face camera* follows the main 3D view; models cast shadows only as face-camera
   copies (up to 20,000 triangles). *Import 3D model…* joins a SketchUp file into one model;
   *Import SKP with its groups and tags…* keeps them apart.
 * SketchUp's 3D Warehouse is Trimble's online service with no way in for other apps: SketchMapper opens it (in your

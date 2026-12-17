@@ -33,6 +33,7 @@ MULTI_TIER_OVERHANG = 0.6
 PARAPET_THICK = 0.2
 RIDGE_SNAP = 0.3
 RIDGED = ("gable", "hip", "pyramid", "mansard", "gambrel", "butterfly", "dutch_gable")  # kinds whose ridge (or valley) can move across
+EDGE_OUT = 0.02  # m: the least a gable end's edge stands out from its wall, so that it can be pulled out again
 HAND_MADE = "Hand-made roof · pick a type to start again from settings (your hand edits will go)"
 
 
@@ -250,6 +251,140 @@ def _cut_into_top(walls: Solid, top: float) -> list:
 def build(spec: RoofSpec, outline: Polygon, eave: float) -> RoofPiece:
     """The roof piece *spec* makes on walls whose top is *outline* at *eave* (raises FaceError, with a sentence the
     user can read, when it can't be made there)."""
+    piece = _built(spec, outline, eave)
+    return _with_ends(piece) if spec.extra.get("ends") else piece
+
+
+# ---- the edge along a gable end (its barge board), pulled out or pushed in on its own with Push/Pull
+def is_gable_edge(solid: Solid, f: int) -> bool:
+    """Whether face *f* is the upright edge of the slopes at a gable end: a band whose slanting sides run in
+    pairs, there and back (an eave's fascia is level; the wall's triangle has no such pairs)."""
+    if abs(float(solid.normal(f)[2])) > 1e-3:
+        return False
+    P = np.asarray(solid.loop_points(f), float)
+    e = np.roll(P, -1, axis=0) - P
+    flat, up = np.hypot(e[:, 0], e[:, 1]), np.abs(e[:, 2])
+    slant = (flat > 0.02) & (up > 0.02 * np.maximum(flat, 1.0))
+    if not slant.any():
+        return False
+    way = e[slant] / np.linalg.norm(e[slant], axis=1)[:, None]
+    return bool(((way @ way.T) < -0.9999).any(axis=1).all())
+
+
+def _gable_edges(solid: Solid, way) -> list:
+    """The gable edges that look along the plan direction *way*."""
+    way = np.asarray(way, float)[:2]
+    return [f for f in range(len(solid.faces))
+            if float(solid.normal(f)[:2] @ way) > 0.999 and is_gable_edge(solid, f)]
+
+
+def with_gable_edge(piece: "RoofPiece", f: int, distance: float) -> "RoofPiece":
+    """*piece* with the edge *f* of one gable end pulled out *distance* (in, when negative); its walls, the wall's
+    triangle and the other end stay. A roof made from settings stays one: how far each end was pulled is kept in
+    ``spec.extra["ends"]`` as [x, y, distance], x and y being the way out in plan."""
+    way = np.asarray(piece.solid.normal(f), float)[:2]
+    way = way / np.linalg.norm(way)
+    distance = float(distance)
+    if not piece.parametric or len(_gable_edges(piece.solid, way)) != 1:
+        return piece.with_solid(piece.solid.push_pull(f, distance))
+    ends = [list(map(float, e)) for e in piece.spec.extra.get("ends") or ()]
+    mine = next((e for e in ends if e[0] * way[0] + e[1] * way[1] > 0.999), None)
+    if mine is None:
+        mine = [float(way[0]), float(way[1]), 0.0]
+        ends.append(mine)
+    room = float(piece.spec.overhang or 0.0) + mine[2] - EDGE_OUT
+    if room > -1e-9 and distance < -room - 1e-9:  # (behind it already: the wall was pulled out past the roof)
+        raise FaceError(f"The roof's edge would go behind the wall: it can go in {max(room, 0.0):.2f} m.")
+    mine[2] += distance
+    spec = replace(piece.spec, extra={**piece.spec.extra, "ends": [e for e in ends if abs(e[2]) > 1e-9]})
+    if not spec.extra["ends"]:
+        spec.extra.pop("ends")
+    return build(spec, piece.outline, piece.eave)
+
+
+def _with_ends(piece: "RoofPiece") -> "RoofPiece":
+    """*piece*, just built, with the ends pulled as its settings say; an end it has no more is left alone."""
+    solid, over = piece.solid, float(piece.spec.overhang or 0.0)
+    stands = over if over > 0 else EDGE_OUT  # (_built)
+    for x, y, d in piece.spec.extra["ends"]:
+        edges = _gable_edges(solid, (x, y))
+        if len(edges) != 1:
+            continue
+        out = over + float(d)  # how far the roof's edge stands out from the gable's wall (less than 0: behind it)
+        out = EDGE_OUT if abs(out) < EDGE_OUT else out
+        if abs(out - stands) > 1e-9:
+            solid = solid.push_pull(edges[0], out - stands)
+    return replace(piece, solid=solid)
+
+
+def _end_moved(F: Polygon, way, at, distance: float) -> Polygon:
+    """Outline *F* with its one side that looks along *way* and passes *at* moved out *distance*, the sides next to it
+    made longer or shorter. Raises FaceError when they do not run straight along *way*."""
+    way, at = np.asarray(way, float)[:2], np.asarray(at, float)[:2]
+    P = np.asarray(orient(F, 1.0).exterior.coords, float)[:-1, :2]
+    on = [i for i in range(len(P)) if abs(float((P[i] - at) @ way)) < 0.01]
+    first = [i for i in on if (i - 1) % len(P) not in on]
+    if len(on) < 2 or len(first) != 1:
+        raise FaceError("That side of the roof is in more than one piece.")
+    run = [(first[0] + k) % len(P) for k in range(len(on))]
+    before, after = (run[0] - 1) % len(P), (run[-1] + 1) % len(P)
+    for i, j in ((before, run[0]), (after, run[-1])):
+        e = P[j] - P[i]
+        if float(e @ way) < 0.9999 * float(np.hypot(*e)) or float(e @ way) + distance < 0.05:
+            raise FaceError("That side of the roof cannot move on its own.")
+    P[run] += distance * way
+    return orient(Polygon(P, [r.coords for r in F.interiors]), 1.0)
+
+
+def with_gable_wall(piece: "RoofPiece", f: int, distance: float, zones=None) -> "RoofPiece":
+    """*piece* when the gable's wall under its upright face *f* is pushed out *distance* (in, when negative): the
+    wall's triangle goes with it, the slopes, the roof's edges and the other end stay where they are. *zones*: the cuts
+    to make in it again. A roof made from settings stays one when it can."""
+    way = np.asarray(piece.solid.normal(f), float)[:2]
+    way = way / np.linalg.norm(way)
+    at = np.asarray(piece.solid.loop_points(f), float)[0]
+    distance = float(distance)
+    F = None
+    try:
+        F = _end_moved(piece.outline, way, at, distance)
+        if not piece.parametric:
+            raise FaceError(HAND_MADE)
+        ends = [list(map(float, e)) for e in piece.spec.extra.get("ends") or ()]
+        mine = next((e for e in ends if e[0] * way[0] + e[1] * way[1] > 0.999), None)
+        if mine is None:
+            mine = [float(way[0]), float(way[1]), 0.0]
+            ends.append(mine)
+        mine[2] -= distance
+        spec = replace(piece.spec, extra={**piece.spec.extra, "ends": [e for e in ends if abs(e[2]) > 1e-9]})
+        if not spec.extra["ends"]:
+            spec.extra.pop("ends")
+        new = build(oriented_spec(spec, piece.outline, F), F, piece.eave)
+        V = np.asarray(piece.solid._strip_collinear().vertices, float)  # its true corners
+        stays = V[np.abs((V[:, :2] - at[:2]) @ way) > EDGE_OUT + 1e-3]
+        far = np.linalg.norm(stays[:, None, :] - np.asarray(new.solid.vertices, float)[None, :, :], axis=2)
+        if not new.solid.is_closed() or (len(stays) and float(far.min(axis=1).max()) > EDGE_OUT + 1e-3):
+            raise FaceError("The rest of the roof would move too.")
+        if zones:
+            from . import wallcut
+
+            new = replace(new, solid=wallcut.recut(new.solid, zones, floor=-math.inf)[0])
+        return new
+    except (FaceError, ValueError):
+        moved = piece.with_solid(piece.solid.push_pull(f, distance))
+        return moved if F is None else replace(moved, outline=F)
+
+
+def _ends_moved(ends, m) -> list:
+    """The pulled ends of a roof moved by the 2x2 plan matrix *m*."""
+    out = []
+    for x, y, d in ends:
+        way = np.linalg.inv(m).T @ np.array([x, y], float)  # as a face's normal goes
+        size = float(np.linalg.norm(way))
+        out.append([float(way[0] / size), float(way[1] / size), float(d) / size])
+    return out
+
+
+def _built(spec: RoofSpec, outline: Polygon, eave: float) -> RoofPiece:
     F = orient(outline, 1.0)
     eave = float(eave)
     if F.is_empty or F.area < 1e-4:
@@ -273,6 +408,13 @@ def build(spec: RoofSpec, outline: Polygon, eave: float) -> RoofPiece:
     if thick <= 0:
         raise FaceError("A roof needs some thickness.")
     O = F if over <= 0 else orient(F.buffer(over, join_style="mitre", mitre_limit=3.0), 1.0)
+    if over <= 0:
+        for x, y, _d in spec.extra.get("ends") or ():  # an end that does not go with its wall has an edge of its own
+            far = max(F.exterior.coords, key=lambda q: q[0] * x + q[1] * y)
+            try:
+                O = _end_moved(O, (x, y), far, EDGE_OUT)
+            except FaceError:
+                pass
     if kind == "flat":
         resolved = replace(spec, pitch=None, rise=None, overhang=over, parapet=parapet)
         solid = _flat(F, O, eave, thick, parapet, spec.extra.get("ring", PARAPET_THICK))
@@ -329,6 +471,8 @@ def _spec_transformed(spec: RoofSpec, F0: Polygon, F1: Polygon, a) -> RoofSpec:
     sxy, sz = math.sqrt(abs(float(np.linalg.det(m)))), abs(float(a[2, 2]))
     if spec.extra.get("addons"):
         spec = replace(spec, extra={**spec.extra, "addons": transform_addons(spec.extra["addons"], a)})
+    if spec.extra.get("ends"):
+        spec = replace(spec, extra={**spec.extra, "ends": _ends_moved(spec.extra["ends"], m)})
     if abs(sxy - 1.0) > 1e-12 or abs(sz - 1.0) > 1e-12:
         sc = lambda v, k: None if v is None else float(v) * k  # noqa: E731
         spec = replace(spec, rise=sc(spec.rise, sz), overhang=sc(spec.overhang, sxy), shift=spec.shift * sxy,

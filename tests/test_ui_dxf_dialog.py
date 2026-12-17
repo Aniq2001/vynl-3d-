@@ -71,8 +71,8 @@ def test_a_drawing_without_units_is_taken_as_metres_and_says_so(qapp, tmp_path):
 
 def test_the_choices_are_what_the_window_shows(qapp, tmp_path):
     dlg = DxfImportDialog(_drawing(tmp_path), height=9.0)
-    assert dlg.height.value() == 9.0
-    dlg.height.setValue(12.5)
+    assert dlg.height_box.value() == 9.0
+    dlg.height_box.setValue(12.5)
     dlg.min_area.setValue(0.5)
     dlg.select_all()
     c = dlg.choices()

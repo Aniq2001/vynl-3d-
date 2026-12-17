@@ -19,7 +19,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
-from .. import cad, face_make, lines3d, loft, mesh_cross, smooth_mesh, units
+from .. import cad, face_make, group_tags, lines3d, loft, mesh_cross, smooth_mesh, soft_look, units
 from ..modeling import line_ray_param
 from .su_keys import parse_segments
 
@@ -519,7 +519,7 @@ class MoreDrawing:
                 if old is not None:  # (kept, not in the view: back at once when it is shown again)
                     ren.RemoveActor(old[1])
                 continue
-            style = dashed.get(m.layer)
+            style = dashed.get(group_tags.tag_of(prj, "model", m.id)) if dashed else None
             key = (tuple(id(p.vertices) for p in m.parts), m.matrix.tobytes(), style, id(ren))
             if old is None or old[0] != key:
                 runs = lines3d.runs_of(m)
@@ -592,6 +592,8 @@ class MoreDrawing:
             if getattr(o, "model_id", None) in soft and len(o.faces):
                 mine.setdefault(o.model_id, []).append((actor, o))
         for mid, rows in mine.items():
+            if not soft_look.of(self.project, "m", mid)["smooth"]:
+                continue  # its lines are hidden, its faces stay flat (Soften / Smooth without Smooth normals)
             base = np.cumsum([0] + [len(o.vertices) for _a, o in rows])
             V = np.vstack([o.vertices for _a, o in rows])
             F = np.vstack([np.asarray(o.faces, np.int64) + k for (_a, o), k in zip(rows, base)])

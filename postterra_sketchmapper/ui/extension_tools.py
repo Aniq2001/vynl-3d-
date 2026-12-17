@@ -18,6 +18,7 @@ from PySide6.QtCore import Qt
 
 from .. import cad
 from .. import curtain as cw
+from .. import dimension_style
 from .. import dimensions as dims
 from .. import pathtools
 from .. import quick_ops as qo
@@ -317,7 +318,7 @@ class ExtensionTools:
             view.addAction(self.show_dims_act)
 
     def _dimension_labels(self) -> list:
-        return [dims.dimension_text(d) for d in getattr(self.project, "dimensions", [])]
+        return [dimension_style.text(self.project, d) for d in getattr(self.project, "dimensions", [])]
 
     def _dimension_lines(self, ds) -> list:
         segs = []
@@ -332,8 +333,12 @@ class ExtensionTools:
         for name in ("dimensions", "dimension_labels", "dimension_labels-labels"):  # pyvista adds "-labels"
             self.plotter.remove_actor(name, render=False)
         ds = getattr(self.project, "dimensions", [])
+        self._draw_styled_dimensions(())  # those with a look of their own (ui/dimension_part.py)
         if ds and self.show_dims_act.isChecked():
             vs = self.view_style
+            if self._draw_styled_dimensions(ds):
+                ds = []
+        if ds and self.show_dims_act.isChecked():
             self.plotter.add_mesh(lines_mesh(self._dimension_lines(ds)), color=vs.label_text, line_width=1.5,
                                   pickable=False, name="dimensions", reset_camera=False, lighting=False)
             self.plotter.add_point_labels(np.array([dims.label_point(d) for d in ds]), self._dimension_labels(),
@@ -464,7 +469,7 @@ class ExtensionTools:
             self.show_dims_act.setChecked(True)  # a new dimension shows them again (and draws them)
         else:
             self.render_dimensions()
-        self.statusBar().showMessage(f"Dimension {dims.dimension_text(prj.dimensions[i])} · type a text now to "
+        self.statusBar().showMessage(f"Dimension {dimension_style.text(prj, prj.dimensions[i])} · type a text now to "
                                      "replace its label (<> keeps the length) · Ctrl+Z to undo")
         return True
 
@@ -491,7 +496,7 @@ class ExtensionTools:
         self.project.set_dimension_text(st["last"], text)
         st["undo"] = len(self.project._undo)
         self.render_dimensions()
-        self.statusBar().showMessage(f"Label: {dims.dimension_text(self.project.dimensions[st['last']])}")
+        self.statusBar().showMessage(f"Label: {dimension_style.text(self.project, self.project.dimensions[st['last']])}")
         return True
 
     def _dimension_near(self, x, y, pixels=10):
@@ -522,7 +527,7 @@ class ExtensionTools:
         i = self._dimension_near(x, y)
         if i is None:
             return False
-        label = dims.dimension_text(self.project.dimensions[i])
+        label = dimension_style.text(self.project, self.project.dimensions[i])
         self.project.remove_dimension(i)
         self.render_dimensions()
         self.statusBar().showMessage(f"Dimension {label} erased (Ctrl+Z to undo)")
@@ -674,19 +679,17 @@ class ExtensionTools:
             self.statusBar().showMessage(str(e) if isinstance(e, ValueError) else
                                          "Type how many copies (10) or the spacing (2.5m)")
             return True
-        from ..project import _rotation_z, _translation
+        from .. import copy_rows
 
+        how = {"path": st["path"], "closed": closed, "turn": st.get("turn", True),
+               **({"count": int(t)} if t.isdigit() else {"spacing": cad.parse_length(t)})}
+        if st.get("row") is not None:  # another path for copies that are there (ui/rows_part.py)
+            return self._px_row_path_given(st["row"], how)
         bids, mids = st["bids"], st["mids"]
-        lo, hi = self._selection_bounds(bids, mids)
-        c = np.array([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2]])
-        transforms = []
-        for p, h in zip(pos, head):
-            a = _translation(*(p - c))
-            if st.get("turn", True):
-                a = _rotation_z(float(h - head[0]), p[:2]) @ a
-            transforms.append(a)
         try:
+            transforms = copy_rows.transforms(self.project, bids, mids, "path", how)
             new_b, new_m = self.project._copy_with(bids, mids, transforms)
+            copy_rows.record(self.project, (new_b, new_m), len(transforms), bids, mids, "path", **how)
         except ValueError as e:
             self.statusBar().showMessage(str(e))
             return True
@@ -1295,7 +1298,7 @@ class ExtensionTools:
             return True
         bids, mids = self._thing_members(*thing)
         tag = prj.current_layer
-        n = qo.tag_items(prj, bids, mids, tag)
+        n = qo.tag_items(prj, bids, mids, tag, getattr(self, "edit_context", None))
         if n:
             self._after_model_change()
             self.statusBar().showMessage(f"{n} put on tag {tag} (Ctrl+Z to undo)")

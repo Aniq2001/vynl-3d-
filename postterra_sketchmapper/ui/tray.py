@@ -22,6 +22,7 @@ from . import motion, store
 from .designs_panel import DesignsPanel
 from .floatpanel import FloatPanel
 from .shapes import ShapesPanel
+from .. import group_tags
 from .sizes_editor import sizes_editor_for
 from .escalator_anim_tools import escalator_anim_widget_for
 from .toolrail import RailBar, ToolRail
@@ -516,7 +517,7 @@ class TrayPanels:
         """Ready building shapes, like Canva's: click a tile then the ground, or drag a tile onto the 3D view."""
         self.shapes_panel = ShapesPanel(getattr(self, "new_h", None))
         self.shapes_panel.chosen.connect(self.start_shape)
-        for box in (self.shapes_panel.size, self.shapes_panel.turn, self.shapes_panel.height):
+        for box in (self.shapes_panel.size_box, self.shapes_panel.turn, self.shapes_panel.height_box):
             box.valueChanged.connect(self._shape_settings_changed)
         lay.addWidget(self.shapes_panel)
 
@@ -718,10 +719,16 @@ class TrayPanels:
                     self._tree_timer.start()
             definition.editingFinished.connect(rename_definition)
             form.addRow("Definition", definition)
-            desc = QtWidgets.QLabel(d.description or "–")
-            desc.setWordWrap(True)
+            desc = QtWidgets.QLineEdit(d.description)
+            desc.setPlaceholderText("What it is, for all its copies")
+            desc.editingFinished.connect(lambda: (prj.update_definition(d.name, description=desc.text()),
+                                                  self._tree_timer.start())
+                                         if prj.definition(d.name) is d and desc.text().strip() != d.description else None)
             form.addRow("Description", desc)
-        form.addRow("Tag", self._tag_combo(*[sorted(s) for s in prj.group_items(g.id)]))
+        tag = self._tag_combo(*[sorted(s) for s in prj.group_items(g.id)])
+        tag.setCurrentText(group_tags.of_group(prj, g))  # its own, not those of the things in it
+        tag.setToolTip("The tag of the whole group: it hides and locks everything in it. What is inside keeps its own tags.")
+        form.addRow("Tag", tag)
         bounds = prj.group_bounds(g.id)
         if bounds is not None:
             e = np.asarray(bounds[1]) - np.asarray(bounds[0])
@@ -2064,13 +2071,13 @@ class TrayPanels:
         self.soft_slider.setValue(int(self.soften_angle))
         self.soft_label = QtWidgets.QLabel(f"{self.soften_angle:.0f}°")
         self.soft_slider.valueChanged.connect(lambda v: self.soft_label.setText(f"{v}°"))
-        self.soft_slider.sliderReleased.connect(lambda: self.set_soften(self.soft_slider.value()))
+        self.soft_slider.sliderReleased.connect(self._soften_changed)
         f.addRow("Angle between normals", self.soft_slider)
         f.addRow("", self.soft_label)
         lay.addLayout(f)
         self.smooth_box = QtWidgets.QCheckBox("Smooth normals")
         self.smooth_box.setToolTip("Shade curved surfaces smoothly where faces meet at less than the angle")
-        self.smooth_box.toggled.connect(lambda on: self.set_soften(self.soft_slider.value(), on))
+        self.smooth_box.toggled.connect(lambda *_: self._soften_changed())
         lay.addWidget(self.smooth_box)
         note = QtWidgets.QLabel("Edges where faces fold by less than the angle are softened (not drawn in Hidden "
                                 "line, Wireframe and X-ray). Smooth normals shades those faces as one curved "
@@ -2078,6 +2085,10 @@ class TrayPanels:
         note.setWordWrap(True)
         note.setProperty("muted", True)
         lay.addWidget(note)
+
+    def _soften_changed(self):
+        """The slider or the box was used: the whole view (what is selected comes first: ui/soften_part.py)."""
+        self.set_soften(self.soft_slider.value(), self.smooth_box.isChecked())
 
     def set_soften(self, angle, smooth=None):
         self.soften_angle = float(angle)

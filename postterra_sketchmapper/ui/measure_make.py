@@ -11,7 +11,7 @@ import functools
 import numpy as np
 from PySide6 import QtGui, QtWidgets
 
-from .. import cad, dimensions as dims, model_report as mr, round_dims as rd, units
+from .. import cad, dimension_style, dimensions as dims, model_report as mr, round_dims as rd, units
 
 MODES = {  # tool mode -> (menu title, the hint in the 3D view)
     "mmradius": ("Radius", "Click a round edge: its radius stays in the model"),
@@ -263,7 +263,7 @@ class MeasureMakeTools:
             self.show_dims_act.setChecked(True)  # a new dimension shows them again (and draws them)
         else:
             self.render_dimensions()
-        self._mm_say(f"{dims.dimension_text(self.project.dimensions[i])}{note} · Ctrl+Z to undo · the Eraser removes it")
+        self._mm_say(f"{dimension_style.text(self.project, self.project.dimensions[i])}{note} · Ctrl+Z to undo · the Eraser removes it")
         return i
 
     # ---- Angle

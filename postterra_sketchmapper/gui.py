@@ -26,6 +26,7 @@ from shapely.geometry import Polygon
 
 from . import _vtk as vtk
 from . import demo_data
+from . import group_tags  # a group's own tag
 from . import handoff  # files from a second start (dropped on the icon) come to this window
 from .qt_env import set_windows_app_id
 from . import warehouse as wh
@@ -35,6 +36,7 @@ from .loaders import POINT_EXTS, SUPPORTED_EXTS, OutlineFile, PointCloud, load_f
 from .modeling import (edge_geometry, edge_runs, hard_corners, line_ray_param, nearest_edge, ray_plane_z, rectangle,
                        shadow_polygon, snap_point, sun_direction)
 from .outlines import ROOF, WALL, OutlineParams, triangulate_polygon
+from .sun_study import sun_turned
 from .pbr_materials import apply_pbr_to_vtk_property, reset_vtk_property_default
 from .project import Project
 from .handles import resize_from_point, rotation_from_point, sticker_handles
@@ -448,11 +450,11 @@ class TextStickerDialog(QtWidgets.QDialog):
         self.setWindowTitle("Text sticker")
         self.text = QtWidgets.QPlainTextEdit("OPEN\nDAILY")
         self.text.setFixedHeight(70)
-        self.font = QtWidgets.QComboBox()
-        self.font.addItems(self.FONTS)
-        self.size = QtWidgets.QSpinBox()
-        self.size.setRange(24, 400)
-        self.size.setValue(160)
+        self.font_box = QtWidgets.QComboBox()
+        self.font_box.addItems(self.FONTS)
+        self.size_box = QtWidgets.QSpinBox()
+        self.size_box.setRange(24, 400)
+        self.size_box.setValue(160)
         self.fg = ColorButton("Text colour", (255, 255, 255))
         self.use_bg = QtWidgets.QCheckBox("Background")
         self.use_bg.setChecked(True)
@@ -464,8 +466,8 @@ class TextStickerDialog(QtWidgets.QDialog):
 
         form = QtWidgets.QFormLayout()
         form.addRow("Text", self.text)
-        form.addRow("Font", self.font)
-        form.addRow("Size (px)", self.size)
+        form.addRow("Font", self.font_box)
+        form.addRow("Size (px)", self.size_box)
         form.addRow(self.fg)
         row = QtWidgets.QHBoxLayout()
         row.addWidget(self.use_bg)
@@ -478,7 +480,7 @@ class TextStickerDialog(QtWidgets.QDialog):
         lay.addLayout(form)
         lay.addWidget(self.preview)
         lay.addWidget(btns)
-        for sig in (self.text.textChanged, self.font.currentIndexChanged, self.size.valueChanged,
+        for sig in (self.text.textChanged, self.font_box.currentIndexChanged, self.size_box.valueChanged,
                     self.fg.changed, self.bg.changed, self.use_bg.toggled):
             sig.connect(self._update)
         self._update()
@@ -486,7 +488,7 @@ class TextStickerDialog(QtWidgets.QDialog):
     def image(self) -> np.ndarray:
         return text_image(self.text.toPlainText() or " ", color=self.fg.rgb,
                           background=self.bg.rgb if self.use_bg.isChecked() else None,
-                          font_size=self.size.value(), font=self.FONTS[self.font.currentText()])
+                          font_size=self.size_box.value(), font=self.FONTS[self.font_box.currentText()])
 
     def name(self) -> str:
         return (self.text.toPlainText().split("\n")[0] or "text")[:24]
@@ -3597,7 +3599,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
                 if b.id in on_hidden_layers:
                     continue
                 block = kept.get(b, self._live_solid(b), soft, lambda b=b: self._outline_polylines([b]))
-                layer = getattr(b, "layer", "0")
+                layer = group_tags.tag_of(self.project, "building", b.id)  # Untagged in a tagged group: the group's
                 if layer not in by_layer:
                     c = self._layer_outline_colour(layer)
                     by_layer[layer] = default if c is None else c
@@ -6788,6 +6790,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             return
         lat, doy, hour = self._sun_params()
         vec, el, _az = sun_direction(lat, doy, hour)
+        vec = sun_turned(self.project, vec)  # a drawing turned on the map: true north, not the sheet's top
         b = np.array(p.bounds)
         center = (b[::2] + b[1::2]) / 2
         size = max(10.0, float(np.max(b[1::2] - b[::2])))

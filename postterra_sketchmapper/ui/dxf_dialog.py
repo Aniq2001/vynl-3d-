@@ -87,13 +87,13 @@ class DxfImportDialog(QtWidgets.QDialog):
         picks.addWidget(all_btn)
         picks.addWidget(none_btn)
 
-        self.height = QtWidgets.QDoubleSpinBox()
-        self.height.setRange(0.5, 1000.0)
-        self.height.setDecimals(1)
-        self.height.setSingleStep(0.5)
-        self.height.setSuffix(" m")
-        self.height.setValue(float(height))
-        self.height.setToolTip("Outlines with a thickness, or drawn as a roof over a base, keep their own height.")
+        self.height_box = QtWidgets.QDoubleSpinBox()
+        self.height_box.setRange(0.5, 1000.0)
+        self.height_box.setDecimals(1)
+        self.height_box.setSingleStep(0.5)
+        self.height_box.setSuffix(" m")
+        self.height_box.setValue(float(height))
+        self.height_box.setToolTip("Outlines with a thickness, or drawn as a roof over a base, keep their own height.")
         self.units = QtWidgets.QComboBox()
         for label, scale in UNITS:
             self.units.addItem(self._auto_label() if scale is None else label, scale)
@@ -105,7 +105,7 @@ class DxfImportDialog(QtWidgets.QDialog):
         self.min_area.setValue(1.0)
         self.min_area.setToolTip("Smaller outlines (symbols, text boxes, hatching) are left out.")
         form = QtWidgets.QFormLayout()
-        form.addRow("Height", self.height)
+        form.addRow("Height", self.height_box)
         form.addRow("Drawing unit", self.units)
         form.addRow("Leave out under", self.min_area)
 
@@ -194,7 +194,7 @@ class DxfImportDialog(QtWidgets.QDialog):
             it.setCheckState(Qt.Checked if self._other_ticks.get(it.data(Qt.UserRole)) else Qt.Unchecked)
         self.layer_list.blockSignals(False)
         self._other_ticks = now
-        self.height.setEnabled(not drawn)
+        self.height_box.setEnabled(not drawn)
         self.min_area.setEnabled(not drawn)
         self.intro.setText(INTRO_DRAWN if drawn else INTRO_BUILDINGS)
         self.refresh()
@@ -218,7 +218,7 @@ class DxfImportDialog(QtWidgets.QDialog):
     def choices(self) -> dict:
         """What Project.import_dxf needs: layers, unit_scale, height, min_area."""
         return {"layers": self.chosen_layers(), "unit_scale": self.unit_scale(),
-                "height": float(self.height.value()), "min_area": float(self.min_area.value())}
+                "height": float(self.height_box.value()), "min_area": float(self.min_area.value())}
 
     def refresh(self):
         """Count the buildings the choices make, and say so under the list and on the button."""

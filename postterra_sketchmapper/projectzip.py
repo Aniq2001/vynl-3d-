@@ -15,6 +15,7 @@ import numpy as np
 
 from . import compact as compacting
 from . import meshcache
+from . import panel_data
 from .groups import ComponentDef, content_signature
 from .loaders import MeshPart, drop_back_twins
 from .project import (DEFAULT_LAYER, ModelObject, Sticker, SurfaceTexture, _building_from_row, _building_row,
@@ -146,6 +147,7 @@ class ZipWriter:
                             **({"face_textures": {str(bid): {fk: self.texture(t) for fk, t in ov.items()}
                                                   for bid, ov in c.get("face_textures", {}).items() if ov}}
                                if c.get("face_textures") else {}),
+                            **({"soft": {k: dict(v) for k, v in c["soft"].items()}} if c.get("soft") else {}),
                             "groups": [dict(r, matrix=np.asarray(r["matrix"], float).tolist())
                                        for r in c.get("groups", [])]}}
 
@@ -227,6 +229,10 @@ class ZipReader:
                    "face_textures": {int(bid): {str(fk): self.texture(t) for fk, t in ov.items()}
                                      for bid, ov in c.get("face_textures", {}).items()},
                    "groups": [dict(r, matrix=np.asarray(r["matrix"], float)) for r in c.get("groups", [])]}
+        soft = c.get("soft") if isinstance(c.get("soft"), dict) else {}
+        soft = {str(k): e for k, v in soft.items() if (e := panel_data.soft_entry(v)) is not None}
+        if soft:
+            content["soft"] = soft  # softened edges inside it (soft_look.py)
         return ComponentDef(
             name=str(d["name"]), description=str(d.get("description", "")), glue=str(d.get("glue", "none")),
             cut_opening=bool(d.get("cut_opening", False)), face_camera=bool(d.get("face_camera", False)),

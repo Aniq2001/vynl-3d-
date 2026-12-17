@@ -736,6 +736,7 @@ class CutTools(LiveBuilding):
             self._hint(msg + " · select, move, rotate or paint it independently · Ctrl+Z takes it back")
             self._cut_say(msg + " (Ctrl+Z to undo)")
             return True
+        roofs_before = {b.id: len(b.roof.solid.faces) for b in self.project.buildings if b.roof is not None}
         try:
             b = self.project.cut_shape(fd["bid"], fd["pos"], fd["normal"], pts, depth, through)
         except ValueError as e:
@@ -745,6 +746,7 @@ class CutTools(LiveBuilding):
         if through or abs(depth) > 1e-9:
             self._last_cut_depth = "through" if through else depth
         self._after_model_change(select=[b.id])
+        self._select_drawn_roof(b, roofs_before)
         if through:
             msg = f"A hole right through the wall ({plan.thickness:.2f} m)"
         elif abs(depth) > 1e-9:

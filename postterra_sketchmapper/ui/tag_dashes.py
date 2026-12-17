@@ -9,6 +9,8 @@ from __future__ import annotations
 import numpy as np
 import pyvista as pv
 
+from .. import group_tags
+
 # the tag's style: (pixels from one dash to the next like it, the parts drawn of each such stretch)
 PATTERNS = {
     "Dashed": (13.0, ((0.0, 0.57),)),
@@ -57,7 +59,7 @@ class TagDashes:
                 if getattr(lay, "dash", "") in PATTERNS}
 
     def _dashed_model(self, m) -> bool:
-        return getattr(m, "layer", "0") in self._dashed_tags()
+        return group_tags.tag_of(self.project, "model", m.id) in self._dashed_tags()
 
     def _draw_tag_dashes(self, blocks):
         """Draw the edges of *blocks* [(style, points, points in each line, RGB 0..1)] as dashes, with those of the
@@ -87,7 +89,7 @@ class TagDashes:
         for m, mesh in self._model_edges(self._dashed_model):
             ends = np.asarray(mesh.lines).reshape(-1, 3)[:, 1:]  # every line of these is two points
             pts = np.asarray(mesh.points, float)
-            out.append((tags[m.layer], (pts[ends[:, 0]], pts[ends[:, 1]]), rgb))
+            out.append((tags[group_tags.tag_of(self.project, "model", m.id)], (pts[ends[:, 0]], pts[ends[:, 1]]), rgb))
         return out
 
     def _make_tag_dashes(self):

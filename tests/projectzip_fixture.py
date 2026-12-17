@@ -8,7 +8,7 @@ from shapely.geometry import box
 
 from postterra_sketchmapper import design_materials as dm
 from postterra_sketchmapper import designs as ds
-from postterra_sketchmapper.project import Project
+from postterra_sketchmapper.project import OLD_COLORS, Project
 
 
 def _picture(h, w, rgb):
@@ -20,6 +20,7 @@ def _picture(h, w, rgb):
 
 def make_fixture() -> Project:
     prj = Project()
+    prj.colors = dict(OLD_COLORS)  # as in the kept file (a new design is white)
     prj.new_scene()
     a = prj.add_building(box(0, 0, 12, 8), 9.0)
     ds.place_in_wall(prj, "door_panel", a.id, (3.0, 0.0, 1.0), (0.0, -1.0, 0.0))

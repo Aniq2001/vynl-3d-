@@ -13,7 +13,7 @@ from postterra_sketchmapper import (cut_list as cl, dimensions as dims, model_re
                                     round_dims as rd)
 from postterra_sketchmapper.csg import box_mesh
 from postterra_sketchmapper.loaders import MeshPart
-from postterra_sketchmapper.project import ModelObject, Project
+from postterra_sketchmapper.project import OLD_COLORS, ModelObject, Project
 from postterra_sketchmapper.roofs import RoofSpec
 
 S2 = math.sqrt(2.0)
@@ -632,6 +632,9 @@ def test_the_report_window(win, tmp_path, qapp):
     d.show_rows()
     assert win._selection() == ([b.id], [])
     d.by.setCurrentIndex(d.by.findData("material"))
+    assert d.table.rowCount() == 4, "white walls and a white roof are one row"
+    win.project.colors = dict(OLD_COLORS)
+    d.refresh()
     assert d.table.rowCount() == 5
     d.copy()
 

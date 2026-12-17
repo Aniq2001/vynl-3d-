@@ -20,6 +20,7 @@ from shapely import affinity, wkt
 from shapely.geometry.polygon import orient
 
 from . import compact as compacting
+from . import animation as anim_engine
 from . import dimensions as dims
 from . import dims_follow
 from . import export as exp
@@ -52,7 +53,8 @@ KNOWN_KEYS = frozenset({
     "version", "source", "title", "description", "up_axis", "bin_layout", "offset", "location", "earth_dz",
     "map_size", "map_terrain", "axes", "outline_params", "buildings", "built_3d", "colors", "textures",
     "building_textures", "building_face_textures", "geotiff_follow_surfaces", "auto_geotiff_follow",
-    "stickers", "layers", "current_layer", "tag_folders", "fog", "annotations", "text_labels", "scenes", "models",
+    "stickers", "layers", "current_layer", "tag_folders", "fog", "annotations", "text_labels", "scenes",
+    "animation_settings", "models",
     "groups", "definitions", "dimensions", "guides", "guide_points", "scan_turn", "attached", "compact", "sheets",
     "survey_points", "contours", "profiles", "rooms",
     "section_planes", "section_plane", "section_fill_enabled", "section_fill_color",
@@ -241,6 +243,16 @@ def _kinds_of(kind: str) -> list:
     return kinds
 
 
+def _scene_from_doc(s: dict) -> dict:
+    """Normalize a scene entry loaded from project.json (backward-compatible include_in_animation default)."""
+    inc = s.get("include_in_animation", True)
+    return {
+        "name": str(s["name"]),
+        "camera": _plain(s.get("camera", {})),
+        "include_in_animation": True if inc is None else bool(inc),
+    }
+
+
 def _plain(value):
     """Camera settings as plain JSON-friendly values (lists and floats)."""
     if isinstance(value, dict):
@@ -386,6 +398,7 @@ def normalize_scene(raw: dict, default_id: str = "") -> dict:
     scene = {
         "name": str(raw.get("name", "Scene") or "Scene"),
         "camera": _plain(raw.get("camera", {})),
+        "include_in_animation": bool(raw.get("include_in_animation", True)),
     }
     sid = str(raw.get("id") or default_id or "").strip()
     if sid:
@@ -948,7 +961,8 @@ class Project(GroupOps):
         self.guides: list[dict] = []  # Tape Measure guide lines {"p": xy, "u": xy, "z"}: undone, never saved
         self.guide_points: list = []  # ... and guide points (xyz arrays)
         self.attached: dict[int, int] = {}  # model id -> the building it was made on (curtain walls, pipes ...)
-        self.scenes: list[dict] = []  # saved views: {"name", "camera": {position, focal_point, up, ...}}
+        self.scenes: list[dict] = []  # saved views: {"name", "camera": {position, focal_point, up, ...}, "include_in_animation"}
+        self.animation_settings: dict = anim_engine.default_animation_settings()  # walkthrough animation settings
         self.sheets: list[dict] = []  # drawing sheets (plain JSON-ready dicts), saved under "sheets"
         self.survey_points: list[dict] = []  # survey point lists (survey/model.py dicts), saved under "survey_points"
         self.contours: list[dict] = []  # contour items (survey/model.py dicts), saved under "contours"
@@ -972,9 +986,10 @@ class Project(GroupOps):
 
     # ------------------------------------------------------------------ undo / redo
     def _side_state(self) -> str:
-        """What the file keeps but undo steps don't count as a change: scenes, fog, guides."""
+        """What the file keeps but undo steps don't count as a change: scenes, animation settings, fog, guides."""
         fog = self.fog if self.fog and self.fog.get("enabled") else {}
-        return json.dumps([self.scenes, fog, [_guide_to_doc(g) for g in self.guides],
+        anim = anim_engine.normalize_animation_settings(getattr(self, "animation_settings", None))
+        return json.dumps([self.scenes, anim, fog, [_guide_to_doc(g) for g in self.guides],
                            [np.asarray(q, float).tolist() for q in self.guide_points]], sort_keys=True, default=str)
 
     def mark_changed(self):
@@ -988,6 +1003,7 @@ class Project(GroupOps):
             if key not in ("rev", "scan_turn"):
                 setattr(out, key, value)
         out.scenes, out._undo, out._redo, out._building_blocks = copy.deepcopy(self.scenes), [], [], {}
+        out.animation_settings = anim_engine.normalize_animation_settings(self.animation_settings)
         out._geotiff_tex_cache, out._geotiff_sample_cache = {}, {}
         return out
 
@@ -1234,6 +1250,7 @@ class Project(GroupOps):
         self.guides, self.guide_points = [], []  # and its guides (a new or opened design has none)
         self.attached = {}
         self.scenes = []
+        self.animation_settings = anim_engine.default_animation_settings()
         self.sheets = []
         self.survey_points = []
         self.contours = []
@@ -1724,6 +1741,7 @@ class Project(GroupOps):
         self,
         camera: dict,
         name: str = "",
+        include_in_animation: bool = True,
         *,
         hidden: dict | None = _SCENE_UNSET,
         tags: dict | None = _SCENE_UNSET,
@@ -1751,6 +1769,7 @@ class Project(GroupOps):
             "id": self._next_scene_id(),
             "name": str(name).strip() or f"Scene {n}",
             "camera": _plain(camera),
+            "include_in_animation": bool(include_in_animation),
             "include_camera": bool(include_camera),
             "include_hidden": bool(include_hidden),
             "include_tags": bool(include_tags),
@@ -5474,6 +5493,9 @@ class Project(GroupOps):
             doc["tag_folders"] = list(self.tag_folders)
         if self.fog:
             doc["fog"] = copy.deepcopy(self.fog)
+        anim_norm = anim_engine.normalize_animation_settings(getattr(self, "animation_settings", None))
+        if anim_norm != anim_engine.default_animation_settings():
+            doc["animation_settings"] = anim_norm
         if self.section_planes:
             doc["section_planes"] = [_copy_section_plane(sp) for sp in self.section_planes]
         if self.section_planes or (not self.section_fill_enabled) or self.section_fill_color != DEFAULT_SECTION_FILL_COLOR:
@@ -5559,6 +5581,7 @@ class Project(GroupOps):
         prj.attached = {int(m): int(b) for m, b in doc.get("attached", [])}
         prj.scenes = [normalize_scene(s, default_id=f"scene-{i + 1}")
                       for i, s in enumerate(doc.get("scenes", [])) if isinstance(s, dict)]
+        prj.animation_settings = anim_engine.normalize_animation_settings(doc.get("animation_settings"))
         sheets = doc.get("sheets")
         prj.sheets = [copy.deepcopy(s) for s in sheets if isinstance(s, dict)] if isinstance(sheets, list) else []
         for key in ("survey_points", "contours", "profiles"):
@@ -5697,6 +5720,7 @@ class Project(GroupOps):
             prj.attached = {int(m): int(b) for m, b in doc.get("attached", [])}
             prj.scenes = [normalize_scene(s, default_id=f"scene-{i + 1}")
                           for i, s in enumerate(doc.get("scenes", [])) if isinstance(s, dict)]
+            prj.animation_settings = anim_engine.normalize_animation_settings(doc.get("animation_settings"))
 
             sheets = doc.get("sheets")  # drawing sheets: anything but a list (e.g. null) is none
             prj.sheets = [copy.deepcopy(s) for s in sheets if isinstance(s, dict)] if isinstance(sheets, list) else []

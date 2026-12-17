@@ -444,10 +444,12 @@ class TrayPanels:
             return base + tuple((lay.name, lay.visible, lay.locked, lay.color) for lay in prj.layers) + (
                 prj.current_layer,)
         if key == "scenes":
-            return base + (getattr(self, "_current_scene", None),) + tuple(
+            anim_sig = tuple(sorted(getattr(prj, "animation_settings", {}).items()))
+            return base + (getattr(self, "_current_scene", None), anim_sig) + tuple(
                 (
                     s.get("id", ""),
                     s["name"],
+                    bool(s.get("include_in_animation", True)),
                     bool(s.get("include_camera", True)),
                     bool(s.get("include_hidden", True)),
                     bool(s.get("include_tags", True)),
@@ -1399,12 +1401,14 @@ class TrayPanels:
 
     # ------------------------------------------------------------------ Scenes
     def _tray_scenes(self, lay):
+        self._filling_scenes = False
         self._scene_props_busy = False
         self.scene_list = QtWidgets.QListWidget()
         self.scene_list.setObjectName("ScenesListWidget")
         self.scene_list.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
         self.scene_list.setMinimumHeight(120)
         self.scene_list.itemDoubleClicked.connect(lambda it: self.go_to_scene(self.scene_list.row(it)))
+        self.scene_list.itemChanged.connect(self._on_scene_include_toggled)
         self.scene_list.currentRowChanged.connect(lambda _row: self._sync_scene_prop_checks())
         lay.addWidget(self.scene_list)
         grid = QtWidgets.QGridLayout()
@@ -1427,6 +1431,8 @@ class TrayPanels:
                 self.scene_update_btn = b
             grid.addWidget(b, i // 2, i % 2)
         lay.addLayout(grid)
+        if hasattr(self, "_build_walkthrough_controls"):
+            self._build_walkthrough_controls(lay)
 
         props_sec = motion.CollapsibleSection("Properties to save", open_=True)
         props_grid = QtWidgets.QGridLayout()
@@ -1486,22 +1492,42 @@ class TrayPanels:
         row = self.scene_list.currentRow()
         if row < 0 and getattr(self, "_current_scene", None) is not None:
             row = int(self._current_scene)
+        self._filling_scenes = True
         self.scene_list.blockSignals(True)
         try:
             self.scene_list.clear()
             for s in self.project.scenes:
-                self.scene_list.addItem(s["name"])
+                it = QtWidgets.QListWidgetItem(s["name"])
+                it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                it.setCheckState(Qt.Checked if bool(s.get("include_in_animation", True)) else Qt.Unchecked)
+                it.setToolTip("Double-click to view · tick to include in walkthrough animation")
+                self.scene_list.addItem(it)
             if self.scene_list.count():
                 self.scene_list.setCurrentRow(min(max(row, 0), self.scene_list.count() - 1))
         finally:
             self.scene_list.blockSignals(False)
+            self._filling_scenes = False
         self._sync_scene_prop_checks()
+        if hasattr(self, "_sync_walkthrough_ui"):
+            self._sync_walkthrough_ui()
+
+    def _on_scene_include_toggled(self, item):
+        if getattr(self, "_filling_scenes", False):
+            return
+        i = self.scene_list.row(item)
+        scenes = self.project.scenes
+        if 0 <= i < len(scenes):
+            scenes[i]["include_in_animation"] = item.checkState() == Qt.Checked
+            if hasattr(self, "_sync_walkthrough_ui"):
+                self._sync_walkthrough_ui()
 
     def _scenes_changed(self):
         self._tray_sig.pop("scenes", None)
         self.refresh()
         if hasattr(self, "_fill_scenes") and hasattr(self, "scene_list") and not self.tray_dock.isVisible():
             self._fill_scenes()
+        if hasattr(self, "_sync_walkthrough_ui"):
+            self._sync_walkthrough_ui()
 
     def _scene_do(self, fn):
         i = self.scene_list.currentRow()

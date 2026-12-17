@@ -51,7 +51,7 @@ PROJECT_VERSION = 3
 KNOWN_KEYS = frozenset({
     "version", "source", "title", "description", "up_axis", "bin_layout", "offset", "location", "earth_dz",
     "map_size", "map_terrain", "axes", "outline_params", "buildings", "built_3d", "colors", "textures",
-    "building_textures", "building_face_textures",
+    "building_textures", "building_face_textures", "geotiff_follow_surfaces", "auto_geotiff_follow",
     "stickers", "layers", "current_layer", "tag_folders", "fog", "annotations", "scenes", "models", "groups",
     "definitions", "dimensions", "guides", "guide_points", "scan_turn", "attached", "compact", "sheets", "survey_points", "contours",
     "profiles", "rooms",
@@ -594,6 +594,10 @@ class Project(GroupOps):
         self.textures: dict[str, SurfaceTexture] = {}  # surface name -> texture, all buildings
         self.building_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> overrides
         self.building_face_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> {face_key: tex}
+        self.geotiff_follow_surfaces: dict[int, set[str]] = {}  # building id -> surfaces auto-following GeoTIFF/map
+        self.auto_geotiff_follow: bool = True  # live-update tracked roofs when buildings or GeoTIFFs change
+        self._geotiff_tex_cache: dict[tuple[int, str], tuple] = {}
+        self._geotiff_sample_cache: dict[tuple[int, tuple], object] = {}
         self.stickers: list[Sticker] = []
         self.annotations: list[dict] = []  # text labels: {"text", "point": [x, y, z]}
         self.dimensions: list[dict] = []  # dimensions that stay in the model (dimensions.py)
@@ -641,6 +645,7 @@ class Project(GroupOps):
             if key not in ("rev", "scan_turn"):
                 setattr(out, key, value)
         out.scenes, out._undo, out._redo, out._building_blocks = copy.deepcopy(self.scenes), [], [], {}
+        out._geotiff_tex_cache, out._geotiff_sample_cache = {}, {}
         return out
 
     def mark_saved(self):
@@ -654,6 +659,8 @@ class Project(GroupOps):
             "textures": dict(self.textures),
             "building_textures": {bid: dict(d) for bid, d in self.building_textures.items()},
             "building_face_textures": {bid: dict(d) for bid, d in self.building_face_textures.items()},
+            "geotiff_follow_surfaces": {bid: set(s) for bid, s in self.geotiff_follow_surfaces.items()},
+            "auto_geotiff_follow": bool(self.auto_geotiff_follow),
             "stickers": [_copy_sticker(st) for st in self.stickers],
             "colors": dict(self.colors),
             "models": [_copy_model(m) for m in self.models],
@@ -684,6 +691,10 @@ class Project(GroupOps):
         self.textures = dict(s["textures"])
         self.building_textures = {bid: dict(d) for bid, d in s["building_textures"].items()}
         self.building_face_textures = {bid: dict(d) for bid, d in s.get("building_face_textures", {}).items()}
+        self.geotiff_follow_surfaces = {int(bid): set(v) for bid, v in s.get("geotiff_follow_surfaces", {}).items() if v}
+        self.auto_geotiff_follow = bool(s.get("auto_geotiff_follow", True))
+        self._geotiff_tex_cache = {}
+        self._geotiff_sample_cache = {}
         self.stickers = [_copy_sticker(st) for st in s["stickers"]]
         self.colors = dict(s["colors"])
         self.models = [_copy_model(m) for m in s.get("models", [])]
@@ -810,6 +821,9 @@ class Project(GroupOps):
         self.textures = {}
         self.building_textures = {}
         self.building_face_textures = {}
+        self.geotiff_follow_surfaces = {}
+        self._geotiff_tex_cache = {}
+        self._geotiff_sample_cache = {}
         self._ground = None
         self._undo.clear()
         self._redo.clear()
@@ -843,6 +857,9 @@ class Project(GroupOps):
         self.textures = {}
         self.building_textures = {}
         self.building_face_textures = {}
+        self.geotiff_follow_surfaces = {}
+        self._geotiff_tex_cache = {}
+        self._geotiff_sample_cache = {}
         self._ground = None
         self._undo.clear()
         self._redo.clear()
@@ -1131,6 +1148,8 @@ class Project(GroupOps):
         self._forget_grouped_buildings()
         self.building_textures = {}
         self.building_face_textures = {}
+        self.geotiff_follow_surfaces = {}
+        self._geotiff_tex_cache = {}
         for st in self.stickers:
             if st.model_id is None:
                 st.building_id = self._building_near(st.center)
@@ -1156,6 +1175,8 @@ class Project(GroupOps):
         self._forget_grouped_buildings()
         self.building_textures = {}
         self.building_face_textures = {}
+        self.geotiff_follow_surfaces = {}
+        self._geotiff_tex_cache = {}
         for bid, (img, w, h) in res.roof_images.items():
             self.building_textures.setdefault(bid, {})["roof"] = SurfaceTexture(img, w, h, "Scan colours")
         for bid, rgb in res.wall_colours.items():
@@ -2471,6 +2492,7 @@ class Project(GroupOps):
                         parts=[ground_part(image, local - middle)], matrix=_translation(middle[0], middle[1], z),
                         layer=self.current_layer, source=str(path.resolve()))
         self.models.append(m)
+        self._refresh_geotiff_textures()
         return m
 
     def import_dxf(self, drawing, layers=None, unit_scale: float | None = None, height: float = 6.0,
@@ -2757,6 +2779,9 @@ class Project(GroupOps):
         for bid in bids:
             self.building_textures.pop(bid, None)
             self.building_face_textures.pop(bid, None)
+            self.geotiff_follow_surfaces.pop(bid, None)
+            for ck in [k for k in self._geotiff_tex_cache if k[0] == bid]:
+                self._geotiff_tex_cache.pop(ck, None)
         owned = set(self._owned_dimensions(bids, mids))
         self.dimensions = [d for i, d in enumerate(self.dimensions) if i not in owned]
         self._tidy_groups()
@@ -3078,6 +3103,7 @@ class Project(GroupOps):
         lb, lm = self.locked_items()
         scale = _scale_of(a)
         moved_buildings = False
+        moved_models = False
         for i, b in enumerate(self.buildings):
             if b.id in base.get("buildings", {}) and b.id not in lb:
                 self.buildings[i] = _transform_building(base["buildings"][b.id], a)
@@ -3085,6 +3111,7 @@ class Project(GroupOps):
         for m in self.models:
             if m.id in base.get("models", {}) and m.id not in lm:
                 m.matrix = a @ base["models"][m.id]
+                moved_models = True
         if base.get("roofs"):  # a roof alone (roof_pose): its walls stay
             from . import roof_alone
 
@@ -3128,6 +3155,8 @@ class Project(GroupOps):
         elif moved_buildings:
             self._rebuild()
         else:
+            if moved_models and self.geotiff_follow_surfaces:
+                self._refresh_geotiff_textures()
             self._refresh_stickers(only=moved)
 
     def _transform_items(self, bids, mids, make, checkpoint: bool, base) -> None:
@@ -3222,6 +3251,8 @@ class Project(GroupOps):
                     self.building_textures[nb.id] = dict(self.building_textures[b.id])
                 if b.id in self.building_face_textures:
                     self.building_face_textures[nb.id] = dict(self.building_face_textures[b.id])
+                if b.id in self.geotiff_follow_surfaces:
+                    self.geotiff_follow_surfaces[nb.id] = set(self.geotiff_follow_surfaces[b.id])
             for m in src_m:
                 nm = ModelObject(id=next_m, name=self._unique_model_name(f"{m.name} copy"), parts=list(m.parts),
                                  matrix=a @ m.matrix, layer=m.layer, source=m.source, color=m.color)
@@ -3290,7 +3321,61 @@ class Project(GroupOps):
         self.building_mesh = self._building_mesh_now()
         self._refresh_stickers()
         dims_follow.follow(self)  # dimensions go with the corners they measure
+        self._refresh_geotiff_textures()
         return self.building_mesh
+
+    def set_geotiff_follow(self, bid: int, surfaces, enabled: bool = True) -> None:
+        """Enable or disable live GeoTIFF texture tracking for *bid*'s *surfaces*."""
+        bid_i = int(bid)
+        surfs = [str(s) for s in surfaces if str(s) in NAME_KINDS]
+        if not surfs:
+            return
+        if enabled:
+            self.geotiff_follow_surfaces.setdefault(bid_i, set()).update(surfs)
+        else:
+            self.clear_geotiff_follow(bid_i, surfs)
+
+    def clear_geotiff_follow(self, bid: int | None = None, surfaces=None) -> None:
+        """Stop live GeoTIFF texture tracking for *bid* (or all buildings) and *surfaces* (or all surfaces)."""
+        if bid is None:
+            if surfaces is None:
+                self.geotiff_follow_surfaces.clear()
+                self._geotiff_tex_cache.clear()
+                return
+            s_set = {str(s) for s in surfaces}
+            for b_id in list(self.geotiff_follow_surfaces):
+                slot = self.geotiff_follow_surfaces[b_id]
+                slot.difference_update(s_set)
+                if not slot:
+                    self.geotiff_follow_surfaces.pop(b_id, None)
+                for s in s_set:
+                    self._geotiff_tex_cache.pop((b_id, s), None)
+            return
+        bid_i = int(bid)
+        if surfaces is None:
+            self.geotiff_follow_surfaces.pop(bid_i, None)
+            for ck in [k for k in self._geotiff_tex_cache if k[0] == bid_i]:
+                self._geotiff_tex_cache.pop(ck, None)
+            return
+        s_set = {str(s) for s in surfaces}
+        slot = self.geotiff_follow_surfaces.get(bid_i)
+        if slot is not None:
+            slot.difference_update(s_set)
+            if not slot:
+                self.geotiff_follow_surfaces.pop(bid_i, None)
+        for s in s_set:
+            self._geotiff_tex_cache.pop((bid_i, s), None)
+
+    def is_geotiff_following(self, bid: int, surface: str = "roof") -> bool:
+        """True when building *bid*'s *surface* is tracked for live GeoTIFF texture following."""
+        return str(surface) in self.geotiff_follow_surfaces.get(int(bid), ())
+
+    def _refresh_geotiff_textures(self, bids=None, *, force: bool = False) -> int:
+        if not self.geotiff_follow_surfaces or (not force and not self.auto_geotiff_follow):
+            return 0
+        from . import map_texture_copy as mtc
+
+        return mtc.refresh_geotiff_textures(self, bids=bids, force=force)
 
     @staticmethod
     def _refit_roof_piece(r, F, eave: float) -> tuple:
@@ -3939,6 +4024,8 @@ class Project(GroupOps):
         slot = self.building_face_textures.setdefault(bid, {})
         for k in keys:
             slot[k] = tex
+        if fk == "roof":
+            self.clear_geotiff_follow(bid, ["roof"])
         if clear_stickers:
             self._clear_stickers_on_faces(bid, keys, extra=extra_stickers)
         return tex
@@ -4078,6 +4165,9 @@ class Project(GroupOps):
             else:
                 for bid in building_ids:
                     self.building_textures.setdefault(int(bid), {})[k] = tex
+        if building_ids is not None:
+            for bid in building_ids:
+                self.clear_geotiff_follow(int(bid), kinds)
         targets = list(self.building_face_textures) if building_ids is None else [int(b) for b in building_ids]
         for bid in targets:
             slot = self.building_face_textures.get(bid)
@@ -4103,6 +4193,11 @@ class Project(GroupOps):
             for bid in targets:
                 self.building_textures.get(bid, {}).pop(k, None)
         self.building_textures = {bid: d for bid, d in self.building_textures.items() if d}
+        if building_ids is None:
+            self.clear_geotiff_follow(None, kinds)
+        else:
+            for bid in building_ids:
+                self.clear_geotiff_follow(int(bid), kinds)
         ftargets = list(self.building_face_textures) if building_ids is None else [int(b) for b in building_ids]
         for bid in ftargets:
             slot = self.building_face_textures.get(bid)
@@ -4505,6 +4600,15 @@ class Project(GroupOps):
             from . import room_ops
 
             doc["rooms"] = room_ops.rooms_to_doc(self.rooms)
+        follow = {
+            str(bid): sorted(surfs)
+            for bid, surfs in sorted(self.geotiff_follow_surfaces.items())
+            if surfs and self.building(bid) is not None
+        }
+        if follow:
+            doc["geotiff_follow_surfaces"] = follow
+        if not self.auto_geotiff_follow:
+            doc["auto_geotiff_follow"] = False
         return doc
 
     @classmethod
@@ -4560,6 +4664,8 @@ class Project(GroupOps):
         from . import room_ops
 
         prj.rooms = room_ops.rooms_from_doc(doc.get("rooms"))
+        prj.geotiff_follow_surfaces = _geotiff_follow_from_doc(doc.get("geotiff_follow_surfaces"))
+        prj.auto_geotiff_follow = bool(doc.get("auto_geotiff_follow", True))
         prj.extra_doc = {k: copy.deepcopy(v) for k, v in doc.items() if k not in KNOWN_KEYS}
         prj.groups = [Group.from_dict(g) for g in doc.get("groups", [])]
         prj._tidy_groups()
@@ -4696,6 +4802,8 @@ class Project(GroupOps):
             from . import room_ops
 
             prj.rooms = room_ops.rooms_from_doc(doc.get("rooms"))
+            prj.geotiff_follow_surfaces = _geotiff_follow_from_doc(doc.get("geotiff_follow_surfaces"))
+            prj.auto_geotiff_follow = bool(doc.get("auto_geotiff_follow", True))
             prj.extra_doc = {k: copy.deepcopy(v) for k, v in doc.items() if k not in KNOWN_KEYS}
 
             prj.groups = [Group.from_dict(g) for g in doc.get("groups", [])]
@@ -4744,6 +4852,23 @@ class Project(GroupOps):
                 else:
                     lay.folder = canon
         self.current_layer = current if self.layer(current) is not None else DEFAULT_LAYER
+
+
+def _geotiff_follow_from_doc(raw) -> dict[int, set[str]]:
+    """Deserialize persisted geotiff_follow_surfaces ({str(bid): [surface, ...]}) cleanly."""
+    out: dict[int, set[str]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for bid_s, surfs in raw.items():
+        try:
+            bid_i = int(bid_s)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(surfs, (list, tuple, set)):
+            clean = {str(s) for s in surfs if str(s) in NAME_KINDS}
+            if clean:
+                out[bid_i] = clean
+    return out
 
 
 def _clean_tag_folders(raw) -> list[str]:

@@ -5914,6 +5914,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         if hasattr(self, "_pp_invalidate"):
             self._pp_invalidate()
         self._components_after_change()  # new things join the open group; other copies of it follow
+        if hasattr(self.project, "_refresh_geotiff_textures"):
+            self.project._refresh_geotiff_textures()
         with one_redraw(self):  # everything below draws the views; once at the end is enough
             self.render_model()
             self.render_stickers()
@@ -5927,6 +5929,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self._model_selection_changed()
             if self.synchronous and hasattr(self, "refresh_outliner"):  # else _refresh_scene_tree does it in a moment
                 self.refresh_outliner()
+        if hasattr(self, "_sync_copied_texture_ui"):
+            self._sync_copied_texture_ui()
         self._show_roof_note()  # a roof that no longer fits its walls says so (ui/roofsel.py)
 
     def _cancel_drawing(self):

@@ -102,6 +102,7 @@ from .ui.rectaxes import RectAxes
 from . import rectdraw
 from .ui.selectmove import SelectMove
 from .ui.more_editing import MoreEditing  # first: it hands on with super() (clicks, typed sizes, Repeat)
+from .ui.more_looks import MoreLooks  # looks, colour by tag, sun study, own shortcut keys, command scripts
 from .ui.more_tools import MoreTools
 from .ui.safe_save import SafeSave  # Ctrl+S, Save as, the backup and the automatic copies
 from .ui.stickertools import StickerTools  # placed stickers: select again, move, grips, Stickers in scene
@@ -488,7 +489,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(MoreEditing, MoreTools, ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(MoreLooks, MoreEditing, MoreTools, ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SafeSave, SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,

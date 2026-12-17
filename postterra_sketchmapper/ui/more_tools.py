@@ -2,7 +2,7 @@
 
 Each group is a window part with one entry point, _install_<group>(self), that adds its actions to the menus that are
 already there and returns (specs, runners): specs a list of (name, "aliases", help, title) and runners {name: f(text)}.
-(MoreEditing stands before MoreTools in the window itself: it has to see clicks and commands first.)
+(MoreLooks and MoreEditing stand before MoreTools in the window itself: they have to see clicks and commands first.)
 MoreTools calls the entry points once the window is built, and gives the names to the command line, its completion
 and HELP. A group that fails to start is left out with a line in the log: the rest of the window still opens."""
 from __future__ import annotations
@@ -17,7 +17,9 @@ from .scan_settings import ScanSettings
 log = logging.getLogger(__name__)
 
 PARTS: tuple = (MoreFiles, ScanSettings, MeasureMakeTools)  # the window parts with an entry point, in menu order
-ENTRY_POINTS: tuple = ("_install_more_files", "_install_scan_settings", "_install_more_measuring", "_install_more_editing")
+ENTRY_POINTS: tuple = (
+    "_install_more_files", "_install_scan_settings", "_install_more_measuring", "_install_more_editing",
+    "_install_more_looks")  # looks last: Shortcut keys lists every menu entry
 
 
 class MoreTools(*PARTS):
@@ -45,11 +47,13 @@ class MoreTools(*PARTS):
 
     def _add_more_command(self, spec, run):
         name, aliases, *_ = spec
+        taken = {n for c in cad.COMMANDS for n in (c.name, *c.aliases)} | set(self._more_runners)
         for word in (name, *aliases.split()):
-            if cad.resolve_command(word) is not None and cad.resolve_command(word).name == word:
+            if word in taken:
                 log.warning("the command %s is there already", word)
                 continue
             self._more_runners[word.lower()] = (name, run)
+        cad.add_command(*spec)
         self._more_specs.append(tuple(spec))
 
     def _em_refresh_completer(self) -> None:
@@ -62,7 +66,11 @@ class MoreTools(*PARTS):
 
     def run_command(self, text) -> bool:
         head, _, rest = str(text).strip().partition(" ")
-        found = getattr(self, "_more_runners", {}).get(head.lower())
+        runners = getattr(self, "_more_runners", {})
+        found = runners.get(head.lower())
+        if found is None:  # the start of a name: MEASURESEL
+            spec = cad.resolve_command(text) or cad.resolve_command(head)
+            found = runners.get(spec.name) if spec is not None and spec.name in cad.EXTRA_COMMANDS else None
         if found is None:
             return super().run_command(text)
         if self.is_presenting:

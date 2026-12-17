@@ -269,7 +269,9 @@ def test_paint_bucket_on_merged_gable_wall_replaces_stickers_on_both_wall_and_ga
 def test_gui_paint_bucket_replaces_stickers_and_updates_actors_and_undo(qapp, monkeypatch):
     from postterra_sketchmapper.gui import MainWindow
 
-    win = MainWindow(synchronous=True)
+    win = MainWindow()
+    win.synchronous = True
+    win._may_close = lambda *a: True
     try:
         prj = win.project
         prj.new_scene()

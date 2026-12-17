@@ -606,6 +606,19 @@ def axis_lock(base, point, tolerance_deg: float = AXIS_LOCK_DEG):
     return (px, py), None
 
 
+EXTRA_COMMANDS: dict[str, CommandSpec] = {}  # those of ui/more_tools.py; each takes the rest of the typed line itself
+
+
+def add_command(name: str, aliases: str, help_text: str, title: str = "") -> CommandSpec:
+    """Add a command that a part of the window brings (the same again when a second window opens)."""
+    EXTRA_COMMANDS[name] = _cmd(name, aliases, help_text, title)
+    return EXTRA_COMMANDS[name]
+
+
+def takes_text(name: str) -> bool:
+    return name in TAKES_TEXT or name in EXTRA_COMMANDS
+
+
 def resolve_command(text: str) -> CommandSpec | None:
     """The command for typed text: an exact name or alias, or a unique name prefix of 3+ letters."""
     word = (text or "").strip().lower()
@@ -614,8 +627,14 @@ def resolve_command(text: str) -> CommandSpec | None:
     for spec in COMMANDS:
         if word == spec.name or word in spec.aliases:
             return spec
-    matches = [spec for spec in COMMANDS if spec.name.startswith(word)] if len(word) >= 3 else []
-    return matches[0] if len(matches) == 1 else None
+    for spec in EXTRA_COMMANDS.values():
+        if word == spec.name or word in spec.aliases:
+            return spec
+    for specs in (COMMANDS, EXTRA_COMMANDS.values()):
+        matches = [spec for spec in specs if spec.name.startswith(word)] if len(word) >= 3 else []
+        if matches:
+            return matches[0] if len(matches) == 1 else None
+    return None
 
 
 def suggestions(prefix: str, limit: int = 6) -> list[CommandSpec]:
@@ -625,7 +644,7 @@ def suggestions(prefix: str, limit: int = 6) -> list[CommandSpec]:
     if not word or limit <= 0:
         return []
     ranked = []
-    for spec in COMMANDS:
+    for spec in (*COMMANDS, *EXTRA_COMMANDS.values()):
         if word == spec.name or word in spec.aliases:
             ranked.append((0, spec.name, spec))
         elif spec.name.startswith(word):

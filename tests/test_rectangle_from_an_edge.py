@@ -71,6 +71,16 @@ def test_a_rectangle_from_the_foot_goes_over_the_ground_with_the_mouse(win):
     assert hi[0] - lo[0] == pytest.approx(5, abs=0.2)
 
 
+def test_a_selected_flat_shape_is_marked_by_its_own_sides_not_a_box(win):
+    scene(win)
+    win._rect_xy((20, -9))
+    win._rect_xy((25, -5))
+    m = win.project.models[-1]
+    win._set_selection(set(), {m.id})
+    z = win.plotter.actors["model_highlight"].GetBounds()[4:]
+    assert z[1] - z[0] < 1e-6
+
+
 def test_a_side_near_the_top_goes_on_it_and_none_goes_past_the_wall(win):
     b = scene(win)
     win._rect_click(*screen(win, (3, 0.027, 1.5)))  # in the middle of the wall

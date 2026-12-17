@@ -16,6 +16,12 @@ Taken over from Antigravity's audits (they stopped at the monthly spending limit
 - Looks and control: ambient occlusion, watermark, saved styles, colour by tag, sun study, own shortcut keys, scripts.
 They come in as new files; the layout of the window stays as it is.
 
+## Done, 2026-12-17, by Aniq's session: Explode works on buildings
+- Ctrl+Shift+G on a building: walls and roof become one solid with loose faces and edges (`Building.exploded`,
+  `loose_faces.py`); Make Whole puts it back. Tests: `tests/test_explode_building.py`.
+- The Eraser has two rules in `ui/erase_edges.py`, keep both: a building that is not exploded loses only the line
+  (`line_erase.py`); an exploded one loses the edge with its faces (`face_pick.without`).
+
 ## Done, 2026-12-16, by Claude: the new SketchUp tools are wired into the window
 Freehand, Arc, Pie, Outliner, Two-Point Perspective, Hidden Objects and the Fog panel are connected in `gui.py`,
 `ui/su_keys.py` and `ui/sketchup_extras.py`. Tests: `tests/test_su_new_tools.py`. Do not wire them in again.

@@ -538,6 +538,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._model_seq = 0  # model actors get names of their own (a kept actor keeps its name)
         self.sticker_actors = {}
         self.hidden_ids = set()  # buildings hidden with the scene tree's tick boxes
+        self.hidden_roof_ids = set()  # roofs hidden independently with the scene tree's tick boxes
         self._tree_busy = False
         self.extra_views = []
         self.view_count_actions = {}
@@ -941,7 +942,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         from . import khubaib as kb
 
         objs = kb.dressed(self.project.model_objects(hidden=set(self.hidden_ids), plain=True,
-                                                     hidden_models=set(self.hidden_models)), self.project, self._outfit())
+                                                     hidden_models=set(self.hidden_models),
+                                                     hidden_roofs=set(self.hidden_roof_ids)), self.project, self._outfit())
         for o in objs:
             mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
             common = dict(name="compare_tmp", reset_camera=False, ambient=0.25, diffuse=0.85, render=False,
@@ -3137,6 +3139,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self._infer_reset(render=False)
         self.points_actor = self.outline_actor = self.highlight_actor = None
         self.hidden_ids = set()
+        self.hidden_roof_ids = set()
         self.model_actors = []
         self.model_objs = []
         self._model_meta = []
@@ -3224,17 +3227,20 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         cam_m = set().union(*[m for _g, _b, m in split]) if split else set()
         hid_b = set(self.hidden_ids) | out_b | set(getattr(self, "_drag_hidden_bids", ()))
         hid_m = set(self.hidden_models) | out_m
+        hid_r = set(self.hidden_roof_ids)
         from . import khubaib as kb
 
         outfit = self._drawn_outfit = self._outfit()  # a festive theme dresses Khubaib in the view, never the design
         self.model_objs = kb.dressed(prj.model_objects(hidden=hid_b | cam_b, plain=self._before,
-                                                       hidden_models=hid_m | cam_m), prj, outfit)
+                                                       hidden_models=hid_m | cam_m,
+                                                       hidden_roofs=hid_r), prj, outfit)
         owners = [None] * len(self.model_objs)
         if split or out_b or out_m:
             all_b, all_m = {b.id for b in prj.buildings}, {m.id for m in prj.models}
         for g, gb, gm in split:
             objs = kb.dressed(prj.model_objects(hidden=hid_b | (all_b - gb), plain=self._before,
-                                                hidden_models=hid_m | (all_m - gm), scan=False), prj, outfit)
+                                                hidden_models=hid_m | (all_m - gm), scan=False,
+                                                hidden_roofs=hid_r), prj, outfit)
             self.model_objs += objs
             owners += [g.id] * len(objs)
         self._facecam, self._facecam_angles = {}, {}
@@ -3311,7 +3317,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             ren.Modified()
         if out_b or out_m:
             faded = kb.dressed(prj.model_objects(hidden=set(self.hidden_ids) | (all_b - out_b), plain=True,
-                                                 hidden_models=set(self.hidden_models) | (all_m - out_m), scan=False),
+                                                 hidden_models=set(self.hidden_models) | (all_m - out_m), scan=False,
+                                                 hidden_roofs=hid_r),
                                prj, outfit)
             for i, o in enumerate(faded):
                 name = f"faded_{i}"
@@ -3492,17 +3499,27 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         sel = set(self._selected_building_ids())
         hb = [b for b in blds if b.id in sel]
         rb = self.selected_roof_building()  # a roof piece selected on its own (ui/roofsel.py): just its lines
+        rb_visible = rb is not None and rb.id not in self.hidden_roof_ids
         if hb and not presenting:  # selected buildings are always shown, even with outlines hidden
-            lines = (self._solid_outline(rb.roof.solid, float(getattr(self, "soften_angle", 20.0))) if rb is not None
-                     else self._outline_polylines(hb))
-            self.highlight_actor = self.plotter.add_mesh(lines_mesh(lines), color=vs.highlight,
-                                                         line_width=5, pickable=False, name="highlight",
-                                                         reset_camera=False, lighting=False)
+            if rb is not None:
+                lines = self._solid_outline(rb.roof.solid, float(getattr(self, "soften_angle", 20.0))) if rb_visible else []
+            else:
+                lines = self._outline_polylines(hb)
+            if lines:
+                self.highlight_actor = self.plotter.add_mesh(lines_mesh(lines), color=vs.highlight,
+                                                             line_width=5, pickable=False, name="highlight",
+                                                             reset_camera=False, lighting=False)
         if getattr(self, "_in_fast_drag", False):
             if "dims" in self.plotter.actors:
                 self.plotter.remove_actor("dims", render=False)
         elif rb is not None and not presenting:
-            self._render_roof_labels(rb)
+            if rb_visible:
+                self._render_roof_labels(rb)
+            else:
+                self.plotter.remove_actor("dims", render=False)
+                if hasattr(self, "_close_size_box"):
+                    self._close_size_box()
+                self._size_boxes = []
         else:
             self._render_dimensions(hb[0] if len(hb) == 1 and not presenting else None)
         self._roof_bar_update()  # the value bar of the roof selected or being edited (ui/rooftools.py)
@@ -4303,6 +4320,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         v.addWidget(tree)
         v.addWidget(note)
         self.right_panel = RightPanel(w, {"sticker": self._build_sticker_box(),
+                                          "roof": self._build_roof_box(),
                                           "building": self._build_building_box(),
                                           "drawing": self._build_drawing_box(),
                                           "sun": self._build_sun_box()})
@@ -4370,14 +4388,66 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self.building_box = g
         return g
 
+    def _build_roof_box(self):
+        """Selected roof: type, width × length, height, pitch / overhang, lock to walls and Delete roof."""
+        g = QtWidgets.QGroupBox("Selected roof")
+        f = QtWidgets.QFormLayout(g)
+        self.ri = {}
+        for key, label in (("type", "Type"), ("size", "Width × length"), ("height", "Height"),
+                           ("pitch", "Pitch"), ("overhang", "Overhang")):
+            self.ri[key] = QtWidgets.QLabel()
+            self.ri[key].setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.ri[key].setWordWrap(True)
+            f.addRow(label, self.ri[key])
+        self.ri_lock = QtWidgets.QCheckBox("Locked / Aligned to walls")
+        self.ri_lock.setToolTip("Locked: fitted on its walls and following them. Free: stays independent when walls change")
+        self.ri_lock.clicked.connect(self._roof_box_lock_toggled)
+        f.addRow(self.ri_lock)
+        b = QtWidgets.QPushButton("Delete roof")
+        b.setToolTip("Delete only the selected roof; keep the building's walls (Delete)")
+        b.clicked.connect(self.delete_selected_roof)
+        f.addRow(b)
+        self.roof_box = g
+        return g
+
+    def _roof_box_lock_toggled(self, checked):
+        rb = self.selected_roof_building()
+        if rb is not None:
+            self.set_roof_lock(rb.id, bool(checked))
+
+    def _fill_roof_box(self, b):
+        from . import roof_alone, roofs
+
+        r = getattr(b, "roof", None)
+        if r is None:
+            return
+        roof_label = roofs.LABELS.get(r.spec.kind, r.spec.kind)
+        bld_name = b.name or f"Building #{b.id}"
+        title = f"{roof_label} roof · {bld_name}"
+        self.roof_box.setTitle(elide(title, 30))
+        self.roof_box.setToolTip(title)
+        size = roof_alone.size_of(r)
+        self.ri["type"].setText(f"{roof_label} roof")
+        self.ri["size"].setText(f"{size['width']:.2f} × {size['length']:.2f} m")
+        self.ri["height"].setText(f"{size['height']:.2f} m")
+        pitch = r.pitch_deg()
+        self.ri["pitch"].setText(f"{pitch:.0f}°" if pitch is not None else "Flat / custom")
+        overhang = r.spec.overhang if r.parametric else None
+        self.ri["overhang"].setText(f"{float(overhang):.2f} m" if overhang is not None else "–")
+        self.ri_lock.blockSignals(True)
+        self.ri_lock.setChecked(bool(r.spec.locked))
+        self.ri_lock.blockSignals(False)
+
     def _refresh_sections(self):
         """Show the right panel's sections for what is selected / active, and fill them in."""
         if not hasattr(self, "right_panel"):
             return
         ids = self._selected_building_ids()
+        rb = self.selected_roof_building() if hasattr(self, "selected_roof_building") else None
         st = self.current_sticker()
         sun = getattr(self, "sun_act", None)
-        names = visible_sections(st is not None, len(ids), self.click_mode, sun is not None and sun.isChecked())
+        names = visible_sections(st is not None, len(ids), self.click_mode, sun is not None and sun.isChecked(),
+                                 roof_selected=rb is not None)
         if st is not None:
             self.s_wrap.blockSignals(True)
             self.s_wrap.setChecked(st.wrap)
@@ -4392,14 +4462,18 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                 k = sticker_wall(walls, st.center, st.normal)
                 where += " · roof" if k == ON_ROOF else (f" · {walls[k].name.lower()}" if k is not None else "")
             self.st_where.setText(where)
-        if ids:
+        if rb is not None:
+            self._fill_roof_box(rb)
+        elif ids:
             self._fill_building_box(ids)
         if names != self.right_panel.shown():
             self.right_panel.show_sections(names)
         self.render_handles()
         self.render_photo_grips()
         n = len(self.project.buildings)
-        self.scene_note.setText(f"{n} building{'s' if n != 1 else ''} · tick = visible · double-click a name to "
+        nr = sum(1 for b in self.project.buildings if getattr(b, "roof", None) is not None)
+        roof_note = f" · {nr} roof{'s' if nr != 1 else ''}" if nr else ""
+        self.scene_note.setText(f"{n} building{'s' if n != 1 else ''}{roof_note} · tick = visible · double-click a name to "
                                 "rename · right-click for more")
 
     def _fill_building_box(self, ids):
@@ -4443,6 +4517,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         return tuple(data) if data else (None, None)
 
     def _refresh_scene_tree(self):
+        if hasattr(self, "_tree_timer"):
+            self._tree_timer.stop()
         if getattr(self, "_show_hidden_objects", False):  # View > Hidden Objects follows every change
             self._supro_render_hidden_ghosts()
             self.plotter.render()
@@ -4453,6 +4529,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         open_groups = {self._tree_key(it)[1] for it in self._tree_items()
                        if self._tree_key(it)[0] == "grp" and it.isExpanded()}
         selected = set(self._selected_building_ids())
+        sel_roof = self.selected_roof_building() if hasattr(self, "selected_roof_building") else None
+        sel_roof_id = sel_roof.id if sel_roof is not None else None
         current_sticker = self.placed_list.currentRow()
         tree.blockSignals(True)
         tree.clear()
@@ -4464,15 +4542,16 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             return c
 
         for row in out["buildings"]:
-            label = row["name"] or f"Building #{row['id']}"
-            it = QtWidgets.QTreeWidgetItem([label,
+            bld_label = row["name"] or f"Building #{row['id']}"
+            it = QtWidgets.QTreeWidgetItem([bld_label,
                                             f"{row['area']:,.0f} m² · {row['height']:.1f} m"])
             it.setData(0, Qt.UserRole, ("building", row["id"]))
             it.setFlags(it.flags() | Qt.ItemIsEditable | Qt.ItemIsUserCheckable)
             it.setCheckState(0, Qt.Unchecked if row["id"] in self.hidden_ids else Qt.Checked)
-            it.setToolTip(0, f"{label}\n#{row['id']} · double-click to rename · untick to hide")
-            for label, value in (("Walls", row["walls"]), ("Roof", row["roof"])):
-                c = QtWidgets.QTreeWidgetItem([f"{label}: {value}", ""])
+            it.setToolTip(0, f"{bld_label}\n#{row['id']} · double-click to rename · untick to hide")
+            parts = (("Walls", row["walls"]),) if row.get("has_roof") else (("Walls", row["walls"]), ("Roof", row["roof"]))
+            for part_label, value in parts:
+                c = QtWidgets.QTreeWidgetItem([f"{part_label}: {value}", ""])
                 c.setData(0, Qt.UserRole, ("part", row["id"]))
                 c.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
                 it.addChild(c)
@@ -4481,7 +4560,21 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                 it.addChild(c)
             tree.addTopLevelItem(it)
             it.setExpanded(row["id"] in expanded)
-            it.setSelected(row["id"] in selected)
+            it.setSelected(row["id"] in selected and row["id"] != sel_roof_id)
+            if row.get("has_roof"):
+                roof_label = row.get("roof_label") or "Roof"
+                sz = row.get("roof_size") or {}
+                detail = f"{sz['width']:.1f} × {sz['length']:.1f} m · {sz['height']:.1f} m" if sz else roof_label
+                if row.get("roof_locked"):
+                    detail += " · locked"
+                rit = QtWidgets.QTreeWidgetItem([f"{roof_label} roof ({bld_label})", detail])
+                rit.setData(0, Qt.UserRole, ("roof", row["id"]))
+                rit.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
+                rit.setCheckState(0, Qt.Unchecked if row["id"] in self.hidden_roof_ids else Qt.Checked)
+                lock_tip = "locked to walls" if row.get("roof_locked") else "free of walls"
+                rit.setToolTip(0, f"{roof_label} roof of {bld_label}\n{lock_tip} · untick to hide roof · right-click for more")
+                tree.addTopLevelItem(rit)
+                rit.setSelected(row["id"] == sel_roof_id)
         self._add_model_tree_items(tree, out)
         if out["other_stickers"]:
             g = QtWidgets.QTreeWidgetItem(["Other stickers", ""])
@@ -4505,6 +4598,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             return
         keys = [self._tree_key(it) for it in self.scene_tree.selectedItems()]
         bids = [k for kind, k in keys if kind == "building"]
+        rids = [k for kind, k in keys if kind == "roof"]
         mids = [k for kind, k in keys if kind == "model"]
         stickers = [k for kind, k in keys if kind == "sticker"]
         gids = [k for kind, k in keys if kind == "grp"]
@@ -4517,6 +4611,15 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                     mids += sorted(m)
             if stickers:
                 self.placed_list.setCurrentRow(stickers[-1])
+            if rids and not bids and not mids and not gids and len(rids) == 1:
+                self.selected_models = set()
+                self._model_selection_changed()
+                self.select_roof(rids[0])
+                return
+            if getattr(self, "selected_roof", None) is not None:
+                self.selected_roof = None
+            if rids:
+                bids = list(dict.fromkeys(bids + rids))
             if bids or mids or not stickers:
                 self.bld_list.clearSelection()
                 for i in range(self.bld_list.count()):
@@ -4525,6 +4628,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                         item.setSelected(True)
                 self.selected_models = set(mids)
                 self._model_selection_changed()
+                self._sync_selected_building_box()
+                self.render_outlines()
         finally:
             self._tree_busy = False
 
@@ -4534,15 +4639,23 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._tree_busy = True
         try:
             selected, current = set(self._selected_building_ids()), self.placed_list.currentRow()
+            rb = self.selected_roof_building() if hasattr(self, "selected_roof_building") else None
+            sel_roof_id = rb.id if rb is not None else None
             self.scene_tree.blockSignals(True)
             for it in self._tree_items():
                 kind, key = self._tree_key(it)
                 if kind == "grp":
                     gb, gm = self.project.group_items(key)
-                    it.setSelected(bool(gb or gm) and gb <= selected and gm <= self.selected_models)
+                    it.setSelected(bool(gb or gm) and gb <= selected and gm <= self.selected_models
+                                   and sel_roof_id is None)
                     continue
-                it.setSelected((kind == "building" and key in selected) or (kind == "sticker" and key == current)
-                               or (kind == "model" and key in self.selected_models))
+                if kind == "roof":
+                    it.setSelected(key == sel_roof_id)
+                elif kind == "building":
+                    it.setSelected(key in selected and key != sel_roof_id)
+                else:
+                    it.setSelected((kind == "sticker" and key == current)
+                                   or (kind == "model" and key in self.selected_models))
             self.scene_tree.blockSignals(False)
             self.scene_tree.viewport().update()
         finally:
@@ -4554,6 +4667,14 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             return self._model_tree_item_changed(item, bid)
         if kind == "grp":
             return self._group_tree_changed(item, bid)
+        if kind == "roof":
+            b = self.project.building(bid)
+            if b is None or b.roof is None:
+                return
+            visible = item.checkState(0) == Qt.Checked
+            if visible == (bid in self.hidden_roof_ids):  # the tick box changed
+                self.set_roof_hidden(bid, not visible)
+            return
         b = self.project.building(bid) if kind == "building" else None
         if b is None:
             return
@@ -4575,9 +4696,22 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self.statusBar().showMessage(f"Building #{bid} {'hidden' if hidden else 'shown'}")
         self._sync_selected_building_box()
 
+    def set_roof_hidden(self, bid, hidden=True):
+        bid = int(bid)
+        (self.hidden_roof_ids.add if hidden else self.hidden_roof_ids.discard)(bid)
+        self.render_model()
+        self.render_outlines()
+        self.render_stickers()
+        self.statusBar().showMessage(f"Roof of Building #{bid} {'hidden' if hidden else 'shown'}")
+        self._sync_selected_building_box()
+        if hasattr(self, "_tree_timer"):
+            self._tree_timer.start()
+
     def show_all_buildings(self):
         self.hidden_ids.clear()
+        self.hidden_roof_ids.clear()
         self.render_model()
+        self.render_outlines()
         self.render_stickers()
 
     def zoom_to_building(self, bid):
@@ -4587,6 +4721,20 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         x0, y0, x1, y1 = b.polygon.bounds
         pad = 0.15 * max(x1 - x0, y1 - y0, b.height, 1.0)
         bounds = (x0 - pad, x1 + pad, y0 - pad, y1 + pad, b.base_z, b.roof_z + pad)
+        for v in self.order:
+            self._fit_view(v, bounds)
+        self.plotter.render()
+
+    def zoom_to_roof(self, bid):
+        b = self.project.building(bid)
+        if b is None or b.roof is None:
+            return
+        V = np.asarray(b.roof.solid.vertices, float)
+        if not len(V):
+            return self.zoom_to_building(bid)
+        lo, hi = V.min(axis=0), V.max(axis=0)
+        pad = 0.2 * max(float(hi[0] - lo[0]), float(hi[1] - lo[1]), float(hi[2] - lo[2]), 1.0)
+        bounds = (lo[0] - pad, hi[0] + pad, lo[1] - pad, hi[1] + pad, lo[2] - pad * 0.5, hi[2] + pad)
         for v in self.order:
             self._fit_view(v, bounds)
         self.plotter.render()
@@ -4614,6 +4762,17 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                 menu.addAction("Rename", lambda: self.scene_tree.editItem(item, 0))
             menu.addSeparator()
             menu.addAction("Delete building", lambda: (self._select_building(bid), self.delete_buildings()))
+        elif kind == "roof":
+            bid = key
+            b = self.project.building(bid)
+            if b is not None and b.roof is not None:
+                menu.addAction("Zoom to roof", lambda: self.zoom_to_roof(bid))
+                menu.addAction("Show roof" if bid in self.hidden_roof_ids else "Hide roof",
+                               lambda: (self.set_roof_hidden(bid, bid not in self.hidden_roof_ids),
+                                        self._tree_timer.start()))
+                self._roof_lock_menu_item(menu, b)
+                menu.addSeparator()
+                menu.addAction("Delete roof", lambda: (self.select_roof(bid), self.delete_selected_roof()))
         elif kind == "model":
             mid = key
             menu.addAction("Zoom to", lambda: (self._select_model(mid), self.zoom_to_selection()))
@@ -4631,7 +4790,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             if 0 <= key < len(self.project.stickers):
                 menu.addAction("Zoom to", lambda: self.zoom_to_items(stickers=[self.project.stickers[key]]))
             menu.addAction("Delete sticker", lambda: (self.placed_list.setCurrentRow(key), self.delete_sticker()))
-        if self.hidden_ids:
+        if self.hidden_ids or self.hidden_roof_ids:
             menu.addSeparator()
             menu.addAction("Show all buildings", lambda: (self.show_all_buildings(), self._tree_timer.start()))
         if not menu.isEmpty():
@@ -4749,6 +4908,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         ids = self._selected_building_ids()
         if not ids:
             return
+        for bid in ids:
+            self.hidden_roof_ids.discard(bid)
         self.project.remove_buildings(ids)  # their stickers go too
         self.placed_list.setCurrentRow(-1)
         self._after_model_change(select=[])
@@ -6506,7 +6667,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             cache_key = (
                 round(float(vec[0]), 4), round(float(vec[1]), 4), round(float(vec[2]), 4),
                 getattr(prj, "_rev", 0), id(prj.building_mesh), len(prj.buildings),
-                frozenset(self.hidden_ids), frozenset(self.hidden_models),
+                frozenset(self.hidden_ids), frozenset(self.hidden_models), frozenset(self.hidden_roof_ids),
                 outfit, len(facecam),
             )
             if cache_key == getattr(self, "_shadow_cache_key", None) and getattr(self, "_shadow_actor", None) is not None:

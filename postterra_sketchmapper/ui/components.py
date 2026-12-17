@@ -898,11 +898,13 @@ class ComponentTools:
         for i in range(tree.topLevelItemCount()):
             it = tree.topLevelItem(i)
             key = self._tree_key(it)
-            if key[0] in ("building", "model"):
+            if key[0] in ("building", "roof", "model"):
                 rows[key] = it
         made = {}
         hidden_b, hidden_m = self.hidden_ids, self.hidden_models
         sel_b, sel_m = set(self._selected_building_ids()), set(self.selected_models)
+        sel_roof = self.selected_roof_building() if hasattr(self, "selected_roof_building") else None
+        sel_roof_id = sel_roof.id if sel_roof is not None else None
         depth = {g.id: len(prj.group_chain(g.id)) for g in prj.groups}
         for g in sorted(prj.groups, key=lambda g: depth[g.id]):
             bids, mids = prj.group_items(g.id)
@@ -925,16 +927,26 @@ class ComponentTools:
             else:
                 parent.addChild(gi)
             made[g.id] = gi
-            for key in [("building", i) for i in g.buildings] + [("model", i) for i in g.models]:
+            keys = []
+            for i in g.buildings:
+                keys.append(("building", i))
+                if ("roof", i) in rows:
+                    keys.append(("roof", i))
+            keys += [("model", i) for i in g.models]
+            for key in keys:
                 it = rows.get(key)
                 if it is None:
                     continue
                 tree.takeTopLevelItem(tree.indexOfTopLevelItem(it))
                 gi.addChild(it)
-                it.setSelected((key[0] == "building" and key[1] in sel_b) or (key[0] == "model"
-                                                                              and key[1] in sel_m))
+                if key[0] == "building":
+                    it.setSelected(key[1] in sel_b and key[1] != sel_roof_id)
+                elif key[0] == "roof":
+                    it.setSelected(key[1] == sel_roof_id)
+                else:
+                    it.setSelected(key[1] in sel_m)
             gi.setExpanded(g.id in expanded or g.id in self.edit_path)
-            gi.setSelected(bool(bids or mids) and bids <= sel_b and mids <= sel_m)
+            gi.setSelected(bool(bids or mids) and bids <= sel_b and mids <= sel_m and sel_roof_id is None)
 
     def _tree_group_selected(self, gids) -> bool:
         """Group rows picked in the scene tree select everything in them."""

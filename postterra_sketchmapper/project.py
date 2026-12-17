@@ -4139,8 +4139,8 @@ class Project(GroupOps):
             return exp.SceneObject(name, v, f, uv=uv, image=tex.image, color=(255, 255, 255))
         return exp.SceneObject(name, V, F, uv=base_uv, image=base_image, color=color)
 
-    def _building_mesh_objects(self, hidden=None, plain: bool = False) -> list:
-        return self._mesh_objects(self.building_mesh, hidden, plain)
+    def _building_mesh_objects(self, hidden=None, plain: bool = False, hidden_roofs=None) -> list:
+        return self._mesh_objects(self.building_mesh, hidden, plain, hidden_roofs=hidden_roofs)
 
     def building_triangles(self, bid: int) -> tuple:
         """(vertices, (n, 3) triangles, kinds) of building *bid* as the model draws it now (wallcut.CutPreview)."""
@@ -4195,10 +4195,13 @@ class Project(GroupOps):
         bm = BuildingMesh(V, F, np.asarray(kinds, np.uint8), np.full(len(F), bid, np.int32), face_keys=fks)
         return self._mesh_objects(bm)
 
-    def _mesh_objects(self, bm, hidden=None, plain: bool = False) -> list:
+    def _mesh_objects(self, bm, hidden=None, plain: bool = False, hidden_roofs=None) -> list:
         base_of = {b.id: b.base_z for b in self.buildings}
         face_base = np.array([base_of.get(int(i), 0.0) for i in bm.building_ids])
         shown = ~np.isin(bm.building_ids, list(hidden)) if hidden else np.ones(len(bm.kinds), bool)
+        parts = getattr(bm, "parts", None)
+        if hidden_roofs and parts is not None:
+            shown = shown & ~((parts == 1) & np.isin(bm.building_ids, list(hidden_roofs)))
         fks = getattr(bm, "face_keys", None)
         face_ov_all = {} if plain else getattr(self, "building_face_textures", {})
         out = []
@@ -4248,15 +4251,17 @@ class Project(GroupOps):
         hb, hm = self.hidden_items()
         return set(hidden or ()) | hb, set(hidden_models or ()) | hm
 
-    def model_objects(self, hidden=None, plain: bool = False, hidden_models=None, scan: bool = True) -> list:
-        """Surfaces to draw or export; *hidden* building ids and *hidden_models* model ids are left out (the
-        viewer's hide boxes), and so is everything on a hidden layer.
+    def model_objects(self, hidden=None, plain: bool = False, hidden_models=None, scan: bool = True,
+                      hidden_roofs=None) -> list:
+        """Surfaces to draw or export; *hidden* building ids, *hidden_models* model ids and *hidden_roofs*
+        building ids whose separate roof piece is hidden are left out (the viewer's hide boxes), and so is
+        everything on a hidden layer.
         *plain*: buildings in their plain wall and roof colours, without surface textures (Present mode's Before),
         models without their paint colour; an imported mesh keeps its own textures.
         *scan*: False leaves out the scan's own mesh (for drawing some of the buildings and models apart)."""
         hidden, hidden_models = self._hidden_sets(hidden, hidden_models)
         if self.building_mesh is not None and len(self.building_mesh.faces):
-            out = self._building_mesh_objects(hidden, plain)
+            out = self._building_mesh_objects(hidden, plain, hidden_roofs=hidden_roofs)
         else:
             out = self._mesh_data_objects(plain) if scan else []
         share = features.enabled("speed")
@@ -4319,7 +4324,9 @@ class Project(GroupOps):
                 self.buildings[i] = replace(b, name=str(name).strip())
 
     def scene_outline(self) -> dict:
-        """What the scene tree shows: every building with its materials and stickers."""
+        """What the scene tree shows: every building with its materials, separate roof piece, and stickers."""
+        from . import roof_alone, roofs
+
         def material(bid, kname):
             b = self.building(bid)
             face_ov = self.building_face_textures.get(bid, {})
@@ -4336,11 +4343,30 @@ class Project(GroupOps):
             tex = self.textures.get(kname)
             return f"{tex.name or 'custom image'} (all buildings)" if tex is not None else "colour"
 
+        def roof_meta(b):
+            r = getattr(b, "roof", None)
+            if r is None:
+                return {"has_roof": False, "roof_kind": None, "roof_label": None,
+                        "roof_locked": False, "roof_size": None}
+            kind = r.spec.kind
+            try:
+                size = roof_alone.size_of(r) if len(r.solid.vertices) else None
+            except Exception:
+                size = None
+            return {
+                "has_roof": True,
+                "roof_kind": kind,
+                "roof_label": roofs.LABELS.get(kind, kind),
+                "roof_locked": bool(r.spec.locked),
+                "roof_size": size,
+            }
+
         ids = {b.id for b in self.buildings}
         mids = {m.id for m in self.models}
         rows = [{"id": b.id, "name": b.name, "label": f"{b.name}  (#{b.id})" if b.name else f"#{b.id}",
                  "area": b.area, "height": b.height, "layer": b.layer,
                  "walls": material(b.id, "walls"), "roof": material(b.id, "roof"),
+                 **roof_meta(b),
                  "stickers": [{"index": i, "name": st.name} for i, st in enumerate(self.stickers)
                               if st.building_id == b.id]}
                 for b in self.buildings]

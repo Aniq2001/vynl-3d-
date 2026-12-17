@@ -6,6 +6,7 @@ import math
 import numpy as np
 import pytest
 import shapely
+import shiboken6
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from shapely.geometry import Polygon, box
@@ -107,7 +108,9 @@ def test_long_names_wrap_so_no_kind_widens_the_panel(qapp):
             widths[kind] = panel.grid.minimumSize().width()
             assert all(panel.tiles[k].name == ds.BY_KEY[k].name for k in panel.shown())
     finally:
-        panel.deleteLater()
+        # gone before the look is cleared: a panel still waiting to be deleted then is read again, after it was freed,
+        # at a later change of look, which crashed the whole run (the app itself never clears its look)
+        shiboken6.delete(panel)
         qapp.setStyleSheet(before)
     assert max(widths.values()) <= 1.1 * widths["Buildings"], widths
 

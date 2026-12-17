@@ -34,6 +34,9 @@ def _no_window_left_open(_postterra_home):
 
     A window left alive (about 1,000 widgets) is restyled again on every change of look, so a full run that kept
     them got slower with every test and stalled at about 90 %.
+
+    Any other widget a test gave to deleteLater() goes too: no event loop runs between tests, and a panel still waiting
+    while the next test cleared the app's look crashed the run at a later change of look.
     """
     from PySide6 import QtCore, QtWidgets
 
@@ -41,15 +44,15 @@ def _no_window_left_open(_postterra_home):
     yield
     app = QtWidgets.QApplication.instance()
     left = [w for w in _main_windows(app) if shiboken6.getCppPointer(w)[0] not in before]
-    if not left:
-        return
     for w in left:
         w._may_close = lambda *a: True
         w.close()  # a window the test closed already: its 3D view is only closed once
-    app.processEvents()  # the windows' queued calls run while the windows still exist
+    if left:
+        app.processEvents()  # the windows' queued calls run while the windows still exist
     for w in left:
         w.deleteLater()
-    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+    if app is not None:
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
 
 
 @pytest.fixture(autouse=True)

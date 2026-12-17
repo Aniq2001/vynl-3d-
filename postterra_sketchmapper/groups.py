@@ -16,6 +16,8 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from . import copy_rows, group_tags, soft_look
+
 GLUE_CHOICES = ("none", "any", "horizontal", "vertical", "sloped")
 GLUE_LABELS = {"none": "None", "any": "Any", "horizontal": "Horizontal", "vertical": "Vertical", "sloped": "Sloped"}
 MAX_DEPTH = 16  # components inside components, at most this deep
@@ -49,6 +51,7 @@ class Group:
     models: list = field(default_factory=list)
     matrix: np.ndarray = field(default_factory=lambda: np.eye(4))  # its axes, in world coordinates
     locked: bool = False
+    tag: str = ""  # its tag (a layer's name): it hides and locks all in the group; "" is Untagged
     glue_axis: tuple = (0.0, 0.0, 1.0)  # in its own axes: the side that touches the face it is glued to
 
     def __post_init__(self):
@@ -67,7 +70,7 @@ class Group:
         return {"id": self.id, "name": self.name, "definition": self.definition, "parent": self.parent,
                 "buildings": list(self.buildings), "models": list(self.models),
                 "matrix": np.asarray(self.matrix, float).tolist(), "locked": self.locked,
-                "glue_axis": list(self.glue_axis)}
+                "glue_axis": list(self.glue_axis), **({"tag": self.tag} if self.tag else {})}
 
     @classmethod
     def from_dict(cls, d) -> "Group":
@@ -75,7 +78,7 @@ class Group:
                    parent=None if d.get("parent") is None else int(d["parent"]),
                    buildings=[int(i) for i in d.get("buildings", [])], models=[int(i) for i in d.get("models", [])],
                    matrix=np.asarray(d.get("matrix", np.eye(4)), float), locked=bool(d.get("locked", False)),
-                   glue_axis=tuple(d.get("glue_axis", (0.0, 0.0, 1.0))))
+                   glue_axis=tuple(d.get("glue_axis", (0.0, 0.0, 1.0))), tag=str(d.get("tag") or ""))
 
 
 def _r(a, digits=4) -> bytes:
@@ -113,6 +116,8 @@ def content_signature(content: dict) -> str:
     for g in content.get("groups", []):
         h.update(repr({k: v for k, v in g.items() if k != "matrix"}).encode())
         h.update(_r(g["matrix"]))
+    if content.get("soft"):  # softened edges of its own (soft_look.py)
+        h.update(repr(sorted((k, sorted(v.items())) for k, v in content["soft"].items())).encode())
     h.update(repr((content.get("top_buildings"), content.get("top_models"))).encode())
     return h.hexdigest()[:16]
 
@@ -457,6 +462,7 @@ class GroupOps:
 
     def _explode(self, g: Group) -> tuple:
         parent = self.group(g.parent)
+        group_tags.hand_down(self, g)
         kids = self.children(g.id)
         for c in kids:
             c.parent = g.parent
@@ -913,6 +919,7 @@ class GroupOps:
             self.building_textures.pop(bid, None)
             self.building_face_textures.pop(bid, None)
         self.groups = [x for x in self.groups if x.id not in inner]
+        soft_look.forget(self, bids, mids)
         g.buildings, g.models = [], []
         self._prune_links()  # the content comes back with new ids
 
@@ -951,7 +958,7 @@ class GroupOps:
                             "parent": None if c.parent == top else c.parent,
                             "buildings": [] if ref else list(c.buildings), "models": [] if ref else list(c.models),
                             "matrix": inv @ c.matrix, "locked": c.locked, "glue_axis": list(c.glue_axis),
-                            "ref": ref})
+                            "ref": ref, **({"tag": c.tag} if c.tag else {})})
             if not ref:
                 inc_b |= set(c.buildings)
                 inc_m |= set(c.models)
@@ -966,7 +973,9 @@ class GroupOps:
                 c, n = _transform_sticker_frame(inv, st.center, st.normal)
                 stickers.append(replace(st, center=c, normal=n, width=st.width * scale, height=st.height * scale,
                                         decal=None))
-        return {"top_buildings": list(top_b), "top_models": list(top_m), "buildings": buildings,
+        soft = soft_look.packed(self, inc_b, inc_m)
+        return {**({"soft": soft} if soft else {}),
+                "top_buildings": list(top_b), "top_models": list(top_m), "buildings": buildings,
                 "models": models, "stickers": stickers, "groups": records,
                 "textures": {bid: dict(self.building_textures[bid]) for bid in inc_b
                              if bid in self.building_textures},
@@ -998,7 +1007,9 @@ class GroupOps:
                                            matrix=a @ m.matrix, layer=m.layer, source=m.source, color=m.color))
             mmap[m.id] = next_m
             next_m += 1
-        for lay in {b.layer for b in content.get("buildings", [])} | {m.layer for m in content.get("models", [])}:
+        soft_look.unpacked(self, content.get("soft") or {}, bmap, mmap)
+        for lay in ({b.layer for b in content.get("buildings", [])} | {m.layer for m in content.get("models", [])}
+                    | {r["tag"] for r in content.get("groups", []) if r.get("tag")}):
             if self.layer(lay) is None:
                 self.layers.append(Layer(lay, self._next_layer_color()))
         for st in content.get("stickers", []):
@@ -1015,7 +1026,7 @@ class GroupOps:
                        buildings=[bmap[i] for i in r.get("buildings", []) if i in bmap],
                        models=[mmap[i] for i in r.get("models", []) if i in mmap],
                        matrix=a @ np.asarray(r["matrix"], float), locked=bool(r.get("locked", False)),
-                       glue_axis=tuple(r.get("glue_axis", (0.0, 0.0, 1.0))))
+                       glue_axis=tuple(r.get("glue_axis", (0.0, 0.0, 1.0))), tag=str(r.get("tag") or ""))
             self.groups.append(ng)
             gmap[r["id"]] = ng.id
             if r.get("ref"):
@@ -1027,6 +1038,7 @@ class GroupOps:
     def _tidy_groups(self):
         """Drop deleted items from the groups, then groups left empty, and dangling parents."""
         if not self.groups:
+            copy_rows.tidy(self)
             return
         bset, mset = {b.id for b in self.buildings}, {m.id for m in self.models}
         for g in self.groups:
@@ -1042,6 +1054,7 @@ class GroupOps:
             if len(keep) == len(self.groups):
                 break
             self.groups = keep
+        copy_rows.tidy(self)  # rows of copies (copy_rows.py) know their groups by number
 
     def _forget_grouped_buildings(self):
         """The buildings were replaced (new outlines): the old groups' buildings are gone, and so are the links of

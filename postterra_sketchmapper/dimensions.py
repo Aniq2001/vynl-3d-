@@ -29,7 +29,14 @@ def make_dimension(a, b, offset, owner=None, text: str = "") -> dict:
 
 
 def copy_dimension(d: dict) -> dict:
-    return make_dimension(d["a"], d["b"], d["offset"], d.get("owner"), d.get("text", ""))
+    out = make_dimension(d["a"], d["b"], d["offset"], d.get("owner"), d.get("text", ""))
+    if isinstance(d.get("style"), dict) and d["style"]:  # how it looks, when it has a look of its own
+        from .dimension_style import clean
+
+        style = clean(d["style"])
+        if style:
+            out["style"] = style
+    return out
 
 
 def offset_towards(a, b, p) -> np.ndarray:

@@ -26,6 +26,7 @@ from shapely.geometry import Polygon
 
 from . import _vtk as vtk
 from . import demo_data
+from . import group_tags  # a group's own tag
 from . import handoff  # files from a second start (dropped on the icon) come to this window
 from .qt_env import set_windows_app_id
 from . import warehouse as wh
@@ -35,6 +36,7 @@ from .loaders import POINT_EXTS, SUPPORTED_EXTS, OutlineFile, PointCloud, load_f
 from .modeling import (edge_geometry, edge_runs, hard_corners, line_ray_param, nearest_edge, ray_plane_z, rectangle,
                        shadow_polygon, snap_point, sun_direction)
 from .outlines import ROOF, WALL, OutlineParams, triangulate_polygon
+from .sun_study import sun_turned
 from .pbr_materials import apply_pbr_to_vtk_property, reset_vtk_property_default
 from .project import Project
 from .handles import resize_from_point, rotation_from_point, sticker_handles
@@ -3593,7 +3595,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
                 if b.id in on_hidden_layers:
                     continue
                 block = kept.get(b, self._live_solid(b), soft, lambda b=b: self._outline_polylines([b]))
-                layer = getattr(b, "layer", "0")
+                layer = group_tags.tag_of(self.project, "building", b.id)  # Untagged in a tagged group: the group's
                 if layer not in by_layer:
                     c = self._layer_outline_colour(layer)
                     by_layer[layer] = default if c is None else c
@@ -6777,6 +6779,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             return
         lat, doy, hour = self._sun_params()
         vec, el, _az = sun_direction(lat, doy, hour)
+        vec = sun_turned(self.project, vec)  # a drawing turned on the map: true north, not the sheet's top
         b = np.array(p.bounds)
         center = (b[::2] + b[1::2]) / 2
         size = max(10.0, float(np.max(b[1::2] - b[::2])))

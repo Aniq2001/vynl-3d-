@@ -17,6 +17,7 @@ from dataclasses import replace
 import numpy as np
 
 from .loaders import MeshPart
+from . import group_tags
 from .modeling import arc_steps
 
 PART_NAME = "3D lines"
@@ -581,7 +582,7 @@ def dxf_rows(prj, ids=None, offset=(0.0, 0.0, 0.0)) -> list:
     for m in line_models(prj, ids):
         if m.id in hidden:
             continue
-        layer = _dxf_layer(m.layer)
+        layer = _dxf_layer(group_tags.tag_of(prj, "model", m.id))
         for P, closed in runs_of(m):
             P = P + off
             if len(P) == 2:

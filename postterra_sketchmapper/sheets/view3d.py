@@ -176,6 +176,11 @@ def hidden_for(prj, saved: dict | None):
             for x in things:
                 if x.layer in tags:
                     (out.discard if tags[x.layer] else out.add)(x.id)
+        for g in prj.groups:  # a group's own tag hides what is in it, or leaves it to the things' own tags
+            if g.tag and g.tag in tags and not tags[g.tag]:
+                b, m = prj.group_items(g.id)
+                hb |= b
+                hm |= m
     roofs = set()
     if isinstance(hid, dict):
         hb |= set(hid.get("buildings") or ())

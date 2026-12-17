@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from . import export_nodes as en
+from . import group_tags
 
 KINDS = {"polyface": "Polyface meshes", "3dface": "3D faces"}
 MAX_FACES = 30_000  # in one polyface mesh: AutoCAD counts its corners with 15 bits
@@ -58,7 +59,7 @@ def _colour(piece) -> tuple:
 
 def _tag_of(prj, node) -> str:
     if node.key[0] in ("building", "model"):
-        return getattr(node.item, "layer", "0") or "0"
+        return group_tags.tag_of(prj, node.key[0], node.item.id) or "0"
     return {"room": "Rooms", "sticker": "Stickers", "scan": "Scan"}[node.key[0]]
 
 
@@ -137,7 +138,7 @@ def export_faces(prj, path, kind: str = "polyface") -> dict:
     n_lines = 0
     for m in lines:
         rgb = next((tuple(p.color) for p in m.parts if p.color is not None), (40, 40, 40))
-        attribs = look(m.layer, rgb)
+        attribs = look(group_tags.tag_of(prj, "model", m.id), rgb)
         for pts, closed in lines3d.runs_of(m):
             pts = (np.asarray(pts, float) + off).tolist()
             n_lines += 1

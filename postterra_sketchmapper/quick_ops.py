@@ -13,6 +13,8 @@ import math
 
 import numpy as np
 
+from . import group_tags
+
 ALL = ("building", "model")
 
 
@@ -60,20 +62,28 @@ def tag_of(prj, kind: str, iid: int) -> str:
     thing = prj.building(int(iid)) if kind == "building" else prj.model(int(iid))
     if thing is None:
         raise ValueError(f"There is no such {kind}.")
-    return thing.layer
+    return group_tags.tag_of(prj, kind, int(iid))
 
 
 def same_tag(prj, kind: str, iid: int) -> tuple[set, set]:
     """(building ids, model ids) on the thing's tag."""
     tag = tag_of(prj, kind, iid)
-    return {b.id for b in prj.buildings if b.layer == tag}, {m.id for m in prj.models if m.layer == tag}
+    of_b, of_m = group_tags.shown(prj)
+    return {i for i, t in of_b.items() if t == tag}, {i for i, t in of_m.items() if t == tag}
 
 
-def tag_items(prj, bids, mids, tag: str) -> int:
-    """Put buildings and models on *tag* (one undo step); things on locked tags stay. How many moved."""
+def tag_items(prj, bids, mids, tag: str, context=None) -> int:
+    """Put buildings and models on *tag* (one undo step); things on locked tags stay. How many moved. A whole group gets
+    the tag itself (group_tags.py; *context*: the group that is open)."""
     locked_b, locked_m = prj.locked_items()
     bids = {int(i) for i in bids} - locked_b
     mids = {int(i) for i in mids} - locked_m
+    whole = prj.selected_groups(bids, mids, context) if prj.groups and (bids or mids) else []
+    if whole:
+        there = {i for g in whole if group_tags.of_group(prj, prj.group(g)) == tag for i in prj.group_items(g)[0]}, \
+            {i for g in whole if group_tags.of_group(prj, prj.group(g)) == tag for i in prj.group_items(g)[1]}
+        bids, mids = bids - there[0], mids - there[1]
+        return group_tags.put(prj, bids, mids, tag, context) if bids or mids else 0
     bids = {b.id for b in prj.buildings if b.id in bids and b.layer != tag}
     mids = {m.id for m in prj.models if m.id in mids and m.layer != tag}
     if not bids and not mids:
@@ -132,6 +142,7 @@ def purge_unused(prj) -> dict:
     used_defs = prj.used_definitions()
     gone_defs = [d.name for d in prj.definitions if d.name not in used_defs]
     used_tags = {b.layer for b in prj.buildings} | {m.layer for m in prj.models} | {"0", prj.current_layer}
+    used_tags |= group_tags.used(prj)
     gone_tags = [lay.name for lay in prj.layers if lay.name not in used_tags]
     if gone_defs or gone_tags:
         prj.checkpoint()

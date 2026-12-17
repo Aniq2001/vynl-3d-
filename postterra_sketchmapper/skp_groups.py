@@ -141,7 +141,7 @@ class _Writer:
         for g in self.children.get(gid, ()):
             d = self.group(g)
             if d is not None:
-                rows.append((bool(g.definition), d, g.name, back @ np.asarray(g.matrix, float), "0"))
+                rows.append((bool(g.definition), d, g.name, back @ np.asarray(g.matrix, float), g.tag or "0"))
         return rows
 
     def group(self, g):

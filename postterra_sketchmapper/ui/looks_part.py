@@ -21,7 +21,7 @@ from PySide6.QtCore import Qt
 from vtkmodules.util.numpy_support import numpy_to_vtk
 from vtkmodules.vtkRenderingCore import vtkProperty
 
-from .. import saved_looks, soft_shading, view_mark
+from .. import group_tags, saved_looks, soft_shading, view_mark
 from . import graphics, store
 from .redraw import one_redraw
 
@@ -235,8 +235,9 @@ class LooksPart:
 
         prj = self.project
         colours = {lay.name: np.array(tuple(lay.color)[:3], np.uint8) for lay in prj.layers}
-        of_b = {b.id: colours.get(b.layer) for b in prj.buildings}
-        of_m = {m.id: colours.get(m.layer) for m in prj.models}
+        tag_b, tag_m = group_tags.shown(prj)
+        of_b = {i: colours.get(t) for i, t in tag_b.items()}
+        of_m = {i: colours.get(t) for i, t in tag_m.items()}
         for actor, o in zip(self.model_actors, self.model_objs):
             cells = None
             if getattr(o, "model_id", None) is not None:

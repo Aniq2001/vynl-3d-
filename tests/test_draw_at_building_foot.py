@@ -78,3 +78,22 @@ def test_a_roof_edge_far_above_the_ground_does_not_pull_a_point_on_the_ground(wi
     g = win._ground_point(x, y)
     p = win._cad_point_at(x, y)
     assert g is None or np.linalg.norm(np.asarray(p[:2]) - g[:2]) < 0.5
+
+
+def test_nothing_shows_under_a_new_block(win):
+    """The ground is drawn right at the buildings' feet, behind what lies on it."""
+    scene(win, 0.12)
+    win.project.add_building(box(40, 0, 45, 5), 3.0)
+    win._after_model_change(select=[])
+    low = min(b.base_z for b in win.project.buildings)
+    for name in ("ground", "grid"):
+        z = win.plotter.actors[name].GetBounds()[4:]
+        assert low - 0.002 <= z[0] <= z[1] <= low
+
+
+def test_a_new_block_goes_down_to_the_lower_building_it_touches(win):
+    prj = win.project
+    prj.add_building(box(0, 0, 10, 10), 5.0, base_z=-0.4)
+    assert prj._foot_z(box(10, 0, 14, 4), 0.0) == -0.4  # touching: down to its foot
+    assert prj._foot_z(box(12, 0, 14, 4), 0.0) == 0.0  # apart: its own ground
+    assert prj._foot_z(box(10, 0, 14, 4), 5.0) == 5.0  # a floor up: not pulled down to the street

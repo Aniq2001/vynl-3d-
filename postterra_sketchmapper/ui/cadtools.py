@@ -18,6 +18,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from .. import cad
+from .. import group_tags
 from ..cad import CadInputError
 from ..other_models import EXTS as OWN_EXTS
 from ..other_models import IFC_EXTS, NO_UNIT
@@ -1602,8 +1603,8 @@ class CadTools:
 
     def layer_items(self, name):
         """(building ids, model ids) on the layer *name*."""
-        prj = self.project
-        return ([b.id for b in prj.buildings if b.layer == name], [m.id for m in prj.models if m.layer == name])
+        bids, mids = group_tags.on_tag(self.project, name)  # with what is in the groups on it
+        return sorted(bids), sorted(mids)
 
     def zoom_to_layer(self, name) -> bool:
         """Zoom to everything on the layer (hidden or not); says so when it is empty."""
@@ -2564,7 +2565,7 @@ class CadTools:
         if not name or not (bids or mids):
             self.statusBar().showMessage("Select buildings or models first")
             return
-        self.project.move_to_layer(bids, mids, name)
+        group_tags.put(self.project, bids, mids, name, getattr(self, "edit_context", None))  # a whole group: its own tag
         self._layers_changed(f"{len(bids) + len(mids)} object(s) moved to layer {name}")
         self._sync_model_box()
 

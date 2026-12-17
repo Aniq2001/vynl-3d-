@@ -2132,7 +2132,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
 
             prj = self.project
             d["_last_ray"] = (o, ray, snap)
-            t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
+            t = self._level_t(d, o, ray, snap)  # snapped to what the cursor points at (ui/level_snap_tools.py)
             bid = d["ids"][0]
             s0 = prj.view_solid(bid, base=d["base"])
             limit = self._sketch_face_push_limit(d, s0)
@@ -2145,6 +2145,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                         d["t"] = limit
                         d["sign"] = -1.0
                         d["limited"] = True
+                        d["_lvl_note"] = None  # clamped: not level with what was pointed at
                         self._live_show(bid, v, f, k, solid=s)
                         return f"Offset limited to {limit:.2f} m (carved through)"
                     if d.get("push_dir") is not None:
@@ -2161,6 +2162,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                     d["t"] = limit
                     d["sign"] = -1.0
                     d["limited"] = True
+                    d["_lvl_note"] = None  # clamped: not level with what was pointed at
                     self._live_show(bid, *solid_mesh(s), solid=s)
                     return f"Offset limited to {limit:.2f} m (carved through)"
             d["limited"] = False

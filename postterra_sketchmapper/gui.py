@@ -79,6 +79,8 @@ from .ui.scalegrips import ScaleGrips
 from .ui.photo_grips import PhotoGrips, is_only_photo_grounds, is_photo_ground
 from .ui.inference_tools import InferenceTools
 from .ui.pinpoint_tools import PinpointTools
+from .ui.level_snap_tools import LevelSnapTools
+from .level_snap import with_level_note
 from .ui.turntools import TurnTools
 from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other tools don't cover
 from .ui.arc3 import ThreePointArc  # SketchUp's 3 Point Arc
@@ -483,7 +485,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, LevelSnapTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SafeSave, SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
@@ -6395,6 +6397,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             return self._sticker_drag_update(x, y)
         if d["kind"] == "section":
             return self._section_drag_to(x, y)
+        d["_xy"] = (x, y)  # where the mouse is: what it points at gives a line drag its level (ui/level_snap_tools.py)
         o, ray = self._display_ray(x, y)
         step = self._snap_step()
 
@@ -6431,7 +6434,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             elif d["kind"] in ("face", "edge"):
                 msg = self._face_drag_update(d, o, ray, snap)
                 if d["kind"] == "face":  # it drew that one building itself; the change is made at the release
-                    self.statusBar().showMessage(msg)
+                    self.statusBar().showMessage(with_level_note(msg, d.get("_lvl_note")))
                     return
             elif d["kind"] in SHAPE_KINDS:  # a shape drawn on a face, moved or turned there (ui/freerect.py): it
                 self.statusBar().showMessage(self._shape_drag_update(d, o, ray, snap))  # drew that building itself
@@ -6491,6 +6494,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         finally:
             if defer_active:
                 prj._defer_rebuild = None
+        msg = with_level_note(msg, d.get("_lvl_note"))  # "level with ..." / "flush with ..." (ui/level_snap_tools.py)
         if defer_active:
             mat = drag_transform_matrix(prj, d)
             if mat is not None and gpu_sess.apply(mat):
@@ -6594,6 +6598,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self._infer_lock = None
             self._infer_result = None
             self._infer_clear(render=True)
+        if hasattr(self, "_level_end"):  # the level snap's dotted line and dot (ui/level_snap_tools.py)
+            self._level_end()
         if d is None:
             return
         if d["kind"] == "photo_grip":  # direct corner/side/rotate handle on a ground photo (ui/photo_grips.py)

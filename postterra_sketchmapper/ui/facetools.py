@@ -1074,7 +1074,7 @@ class FaceTools:
     def _face_drag_update(self, d, o, ray, snap):
         prj = self.project
         d["_last_ray"] = (o, ray, snap)
-        t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
+        t = self._level_t(d, o, ray, snap, magnet=not d.get("roofedge"))  # what the cursor points at gives the level
         if d.get("roofedge"):
             return self._roof_edge_update(d, t)
         if d.get("roofpush"):  # a free roof pushed or pulled alone (ui/roofobject.py)

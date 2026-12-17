@@ -62,7 +62,8 @@ COMMANDS = (
     ("weldlines", "weld joinlines", "Join the selected 3D lines into one curve.", "Join Lines into a Curve"),
     ("breakcurve", "explodecurve", "Break the selected curves into separate straight lines.", "Break into Pieces"),
     ("dividecurve", "divideline", "Cut the selected 3D lines into equal parts: DIVIDECURVE 4.", "Divide a Line"),
-    ("arccentre", "arccenter findcentre findcenter", "A guide point in the middle of the selected arcs and circles.",
+    ("arccentre", "findcentre findcenter",  # (ARCCENTER is the Arc tool)
+     "A guide point in the middle of the selected arcs and circles.",
      "Find the Middle of an Arc"),
     ("meetlines", "extendlines trimlines", "Extend or trim two selected 3D lines to where they cross (MEETLINES "
                                            "EXTEND: cut nothing off).", "Extend or Trim to the Crossing"),

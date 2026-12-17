@@ -35,6 +35,14 @@ def test_each_group_started_and_its_commands_are_new(win):
         assert callable(getattr(win, name))
 
 
+def test_no_group_takes_a_word_the_command_line_answers_itself(win):
+    """ARCCENTER stopped starting the Arc tool when "Find the Middle of an Arc" claimed it too (2026-12-17)."""
+    from postterra_sketchmapper.ui.script_parts import WHOLE
+
+    assert not WHOLE & set(win._more_runners)
+    assert win._more_runners["findcenter"][0] == "arccentre"  # the American spelling still finds an arc's middle
+
+
 def test_no_key_is_on_two_commands(win):
     keys = {}
     for a in (a for a in win.findChildren(QtGui.QAction) if a.isEnabled()):

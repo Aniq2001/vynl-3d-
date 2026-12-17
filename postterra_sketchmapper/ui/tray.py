@@ -596,7 +596,8 @@ class TrayPanels:
                 lvl = next((s.name for s in prj.storeys if _st_mod.building_on_storey(b, s)), None)
                 if lvl is not None:
                     form.addRow("Level", QtWidgets.QLabel(lvl))
-            shape = "Faces (shaped)" if b.solid is not None else "Block"
+            shape = ("Exploded: loose faces and edges" if b.exploded else
+                     "Faces (shaped)" if b.solid is not None else "Block")
             if b.roof is not None:  # a roof piece of its own (roofs.py)
                 from ..roofs import LABELS
 
@@ -605,6 +606,16 @@ class TrayPanels:
             if b.roof is not None and hasattr(self, "_entity_roof_lock_row"):  # free or locked (ui/roofobject.py)
                 self._entity_roof_lock_row(form, b)
             self._entity_hidden_row(form, bids, mids)
+            row = QtWidgets.QHBoxLayout()
+            for text, act in (("Explode", self.explode_act), ("Make Whole", self.whole_act)):
+                if act.isEnabled():
+                    btn = QtWidgets.QPushButton(text)
+                    btn.setToolTip(act.toolTip())
+                    btn.setEnabled(b.id not in prj.locked_items()[0])
+                    btn.clicked.connect(act.trigger)
+                    row.addWidget(btn)
+            row.addStretch(1)
+            box.addLayout(row)
         elif len(mids) == 1 and not bids:
             m = prj.model(mids[0])
             title.setText("Model")

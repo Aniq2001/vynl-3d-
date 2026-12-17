@@ -18,6 +18,8 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from ..groups import GLUE_CHOICES, GLUE_LABELS
+from ..loose_faces import can_explode
+from ..solid_ops import _OneStep
 
 COMPONENT_TYPES = ("Undefined", "Part", "Assembly", "Product")
 FADED_OPACITY = 0.18  # the rest of the model while a group is open
@@ -277,9 +279,12 @@ class ComponentTools:
                                              toolTip="Stop editing inside the open group")
         self.close_group_act.triggered.connect(lambda: self.close_group())
         self.explode_act = QtGui.QAction("Explode", self, shortcut=QtGui.QKeySequence("Ctrl+Shift+G"),
-                                         toolTip="Take the selected group or component apart, or split an "
-                                                 "imported model into its parts")
+                                         toolTip="Take the selected group or component apart, a building into "
+                                                 "loose faces and edges, or an imported model into its parts")
         self.explode_act.triggered.connect(lambda: self.explode_selected())
+        self.whole_act = QtGui.QAction("Make Whole", self,
+                                       toolTip="An exploded building is one thing to click again (its shape stays)")
+        self.whole_act.triggered.connect(lambda: self.make_whole_selected())
         self.merge_act = QtGui.QAction("Merge into one", self, shortcut=QtGui.QKeySequence("Ctrl+J"),
                                        toolTip="Merge the selected models, groups and components into one model "
                                                "(buildings among them go into one group with it)")
@@ -297,7 +302,8 @@ class ComponentTools:
         if edit is not None:
             edit.addSeparator()
             for act in (self.make_group_act, self.make_component_act, self.edit_group_act, self.close_group_act,
-                        self.explode_act, self.merge_act, self.make_unique_act, self.select_instances_act,
+                        self.explode_act, self.whole_act, self.merge_act, self.make_unique_act,
+                        self.select_instances_act,
                         self.lock_act):
                 edit.addAction(act)
         for act in (self.make_group_act, self.make_component_act, self.explode_act, self.merge_act):
@@ -735,8 +741,8 @@ class ComponentTools:
         self.make_component_dialog()
 
     def _cmd_explode(self):
-        if not self.selected_group_ids() and not self._explodable_models():
-            yield from self._select_step("groups, components or models")
+        if not self.selected_group_ids() and not self._explodable_models() and not self._explodable_buildings():
+            yield from self._select_step("groups, components, buildings or models")
         self.explode_selected()
 
     # ------------------------------------------------------------------ other commands
@@ -752,13 +758,43 @@ class ComponentTools:
         return [mid for mid in sorted(mids) if mid in by_id and owners.get(mid) == self.edit_context
                 and sum(1 for p in by_id[mid].parts if len(p.faces)) > 1]
 
+    def _loose_buildings(self, fits) -> list:
+        """Selected buildings that *fits* and that are loose where you are editing (not inside a selected group)."""
+        prj = self.project
+        owners = prj._owner_maps()[0] if prj.groups else {}
+        return [bid for bid in sorted(self._selection()[0]) if owners.get(bid) == self.edit_context
+                and fits(prj.building(bid))]
+
+    def _explodable_buildings(self) -> list:
+        return self._loose_buildings(can_explode)
+
+    def make_whole_selected(self) -> bool:
+        """The selected exploded buildings are one thing to click again (one undo step)."""
+        bids = self._loose_buildings(lambda b: b is not None and b.exploded)
+        if not bids:
+            self._hint("Select an exploded building to make it whole")
+            return False
+        try:
+            with _OneStep(self.project):
+                for bid in bids:
+                    self.project.make_building_whole(bid)
+        except ValueError as e:
+            self._hint(str(e))
+            return False
+        self._after_model_change()
+        self._set_selection(set(bids), set())
+        self.statusBar().showMessage("Whole again: a click takes all of it (Ctrl+Z to undo)")
+        return True
+
     def explode_selected(self) -> bool:
-        """Take the selected groups and components apart, and split the selected models into their parts."""
+        """Take the selected groups and components apart, the selected buildings into loose faces and edges, and the
+        selected models into their parts."""
         prj = self.project
         ids = self.selected_group_ids()
         models = self._explodable_models()
-        if not ids and not models:
-            self._hint("Select a group, a component or a model made of several parts to explode")
+        whole = self._explodable_buildings()
+        if not ids and not models and not whole:
+            self._hint("Select a group, a component, a building or a model made of several parts to explode")
             return False
         bids, mids, done, problem = [], [], [], None
         try:
@@ -772,6 +808,14 @@ class ComponentTools:
                 parts = prj.explode_model(mid)
                 mids += parts
                 done.append(f"'{name}' into {len(parts)} models")
+            if whole:
+                with _OneStep(prj):
+                    for bid in whole:
+                        prj.explode_building(bid)
+                        bids.append(bid)
+                n = len(whole)
+                done.append(f"{n} building{'s' if n > 1 else ''}: a click takes one face or edge now, "
+                            "the Eraser one edge")
         except ValueError as e:
             problem = str(e)
         if not done:
@@ -868,7 +912,8 @@ class ComponentTools:
         self.make_component_act.setEnabled(has)
         self.edit_group_act.setEnabled(g is not None)
         self.close_group_act.setEnabled(bool(self.edit_path))
-        self.explode_act.setEnabled(bool(ids) or bool(self._explodable_models()))
+        self.explode_act.setEnabled(bool(ids) or bool(self._explodable_models()) or bool(self._explodable_buildings()))
+        self.whole_act.setEnabled(bool(self._loose_buildings(lambda b: b is not None and b.exploded)))
         self.merge_act.setEnabled(self._can_merge())
         self.make_unique_act.setEnabled(g is not None and g.is_component
                                         and len(self.project.instances(g.definition)) > 1)

@@ -443,6 +443,8 @@ def _building_row(b: Building) -> dict:
         row["roof"] = b.roof.to_dict()
     if getattr(b, "storey_id", None) is not None:
         row["storey_id"] = int(b.storey_id)
+    if b.exploded:
+        row["exploded"] = True
     return row
 
 
@@ -454,7 +456,7 @@ def _building_from_row(b: dict) -> Building:
                     top_z=b.get("top_z"), name=b.get("name", ""), layer=str(b.get("layer", DEFAULT_LAYER)),
                     solid=Solid.from_dict(b["solid"]) if b.get("solid") else None,
                     roof=RoofPiece.from_dict(b["roof"]) if b.get("roof") else None,  # as saved, never rebuilt
-                    storey_id=int(sid) if sid is not None else None)
+                    storey_id=int(sid) if sid is not None else None, exploded=bool(b.get("exploded")))
 
 
 def _similarity(m) -> bool:
@@ -4066,6 +4068,18 @@ class Project(GroupOps):
         if any(self.definition(g.definition) is not None and self.definition(g.definition).cut_opening
                for g in self.groups) and self.building_mesh is not None:
             self._rebuild()
+
+    def explode_building(self, bid: int) -> Building:
+        """Take a building apart into loose faces and edges, as SketchUp's Explode (loose_faces.py). One undo step."""
+        from . import loose_faces
+
+        return loose_faces.explode(self, bid)
+
+    def make_building_whole(self, bid: int) -> Building:
+        """An exploded building is one thing again (loose_faces.py). One undo step."""
+        from . import loose_faces
+
+        return loose_faces.whole_again(self, bid)
 
     def explode_model(self, mid) -> list:
         """Take an imported model apart (one undo step): each part becomes a model of its own, in the same place,

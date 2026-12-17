@@ -50,6 +50,7 @@ class Building:
     # roofs.RoofPiece: a roof of its own sitting on the walls (polygon, solid, roof_z stay the walls; roof_z its eaves)
     roof: object = None
     storey_id: int | None = None  # optional Storey.id this building belongs to (storeys.py)
+    exploded: bool = False  # taken apart (loose_faces.py): a click takes one face or edge of it, not all of it
 
     @property
     def height(self) -> float:

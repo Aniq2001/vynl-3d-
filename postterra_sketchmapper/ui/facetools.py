@@ -97,14 +97,9 @@ def line_point_on_face(poly, prev, q, tol: float, step: float = 0.0, lock_deg: f
     return None, None
 
 
-def solid_edge_lines(s: Solid, soft_deg: float = 20.0, lift: float = 0.0) -> list:
-    """The lines SketchUp draws on a shaped building: every edge where its faces fold by the Soften angle or more,
-    and the lines drawn across one flat face (between two parts of a wall), but not the soft folds of a curved or
-    many-sided wall. Joined into polylines, on the edges (1:1: the 3D view draws a line in front of the faces it lies
-    on), or lifted *lift* off the faces (never down into the ground)."""
-    if not len(s.faces):
-        return []
-    normals = np.array([s.normal(f) for f in range(len(s.faces))])
+def drawn_edges(s: Solid, soft_deg: float = 20.0) -> list:
+    """The edges (a, b) of *s* that are drawn as lines (:func:`solid_edge_lines`)."""
+    normals = s.normals()
     cos_soft, cos_flat = math.cos(math.radians(float(soft_deg))), math.cos(math.radians(0.5))
     keep = []
     marks = s.marks or {}  # the Eraser's Ctrl (soft: not drawn) and Alt (hard: drawn) on single lines
@@ -119,6 +114,18 @@ def solid_edge_lines(s: Solid, soft_deg: float = 20.0, lift: float = 0.0) -> lis
             if cos_soft < c < cos_flat:
                 continue  # a soft fold: one surface
         keep.append((a, b))
+    return keep
+
+
+def solid_edge_lines(s: Solid, soft_deg: float = 20.0, lift: float = 0.0) -> list:
+    """The lines SketchUp draws on a shaped building: every edge where its faces fold by the Soften angle or more,
+    and the lines drawn across one flat face (between two parts of a wall), but not the soft folds of a curved or
+    many-sided wall. Joined into polylines, on the edges (1:1: the 3D view draws a line in front of the faces it lies
+    on), or lifted *lift* off the faces (never down into the ground)."""
+    if not len(s.faces):
+        return []
+    normals = s.normals()
+    keep = drawn_edges(s, soft_deg)
     vn = np.zeros_like(s.vertices)
     for f, face in enumerate(s.faces):
         for loop in face:

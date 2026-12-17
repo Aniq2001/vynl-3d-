@@ -1,7 +1,8 @@
 """Faces and edges chosen one by one in the window (the work itself is in face_pick.py).
 
 In Select a click still takes the whole object; a double click takes the one face under the mouse with its edges and a
-triple click the whole object again. With Tools › Faces and Edges › Select Faces and Edges on, one click takes one
+triple click the whole object again. On an exploded building (loose_faces.py) one click takes one face or edge, as
+in SketchUp. With Tools › Faces and Edges › Select Faces and Edges on, one click takes one
 face or edge, Ctrl and Shift add or take out, and a selection box takes the faces in it. What is chosen can then be
 deleted, moved (Move tool), pushed together (Push/Pull), painted together (Paint Bucket) and copied."""
 from __future__ import annotations
@@ -287,7 +288,7 @@ class FaceSelect:
         self._fs_inside = True
         try:
             done = None
-            if self._fs_on:
+            if self._fs_on or self._fs_apart(x, y):
                 done = self._fs_pick(x, y, n, ctrl, held)
             elif n == 2 and not ctrl and not held:
                 done = self._fs_double(x, y)
@@ -301,6 +302,14 @@ class FaceSelect:
         if n == 3 and done and self._has_selection():
             self.statusBar().showMessage("The whole object is selected · a double click takes one face")
         return done
+
+    def _fs_apart(self, x, y) -> bool:
+        """Is the thing under the mouse an exploded building (loose_faces.py)? One click takes one face or edge."""
+        if not any(b.exploded for b in self.project.buildings) or self._in_plan(x, y):
+            return False
+        hit = self._model_hit(x, y) or {}
+        b = self.project.building(hit["bid"]) if hit.get("mid") is None and hit.get("bid") is not None else None
+        return b is not None and b.exploded and self._loose(b.id)
 
     def _fs_double(self, x, y):
         """The second click of a double click: the face under the mouse with its edges. None: the click does what it
@@ -526,8 +535,8 @@ class FaceSelect:
                         raise ValueError("That is the whole roof: select the roof and press Delete.")
                     gone.append(part[1])
                 elif what["open"] and prj.building(part[1]).roof is not None:
-                    raise ValueError("A building with a roof piece has to stay closed. Make into a Model, then Make "
-                                     "Editable (Tools › Faces and Edges): after that any face can go.")
+                    raise ValueError("A building with a roof piece has to stay closed. Explode it first (Ctrl+Shift+G): "
+                                     "after that any face can go.")
                 else:
                     self._fs_edit(part, lambda _s, out=out: out)
                 for k in total:

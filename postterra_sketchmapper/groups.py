@@ -97,6 +97,8 @@ def content_signature(content: dict) -> str:
         if b.solid is not None:
             h.update(_r(b.solid.vertices))
             h.update(repr(b.solid.faces).encode())
+        if b.exploded:
+            h.update(b"exploded")
         if getattr(b, "roof", None) is not None:  # its roof piece (roofs.py): settings and faces
             h.update(repr(sorted(b.roof.spec.to_dict().items())).encode())
             h.update(_r(b.roof.solid.vertices))

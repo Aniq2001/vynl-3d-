@@ -9,6 +9,7 @@ import numpy as np
 from .solid import FaceError, Solid, _newell, _pairs
 
 FLAT = 1e-3  # m: an opening whose rim is this flat can be closed with one face
+SMALL = 0.25  # a shape on a face with less than this much of the whole surface goes as one when its foot is erased
 
 
 def edges_of_faces(s: Solid, faces) -> set:
@@ -229,25 +230,80 @@ def _sits_on_a_plane(s: Solid, group) -> bool:
     return any(abs((s.vertices[v] - P[0]) @ m) > FLAT for f in group for loop in s.faces[f] for v in loop)
 
 
+def _standing_on(s: Solid, e, near) -> tuple:
+    """What stands on (or is pushed into) a face and meets it along edge *e*: (the face it stands on or None, the faces
+    of the shape, the holes {(face, loop)} that close when it goes). A hole right through has one on both sides."""
+    holes = {(min(a, b), max(a, b)): (f, k) for f, face in enumerate(s.faces) for k, loop in enumerate(face) if k
+             for a, b in _pairs(loop)}
+    if e not in holes:
+        return None, set(), set()
+    home, k = holes[e]
+    foot = {(min(a, b), max(a, b)) for a, b in _pairs(s.faces[home][k])}
+    shape, closes = {g for i in foot for g in near[i] if g != home}, {(home, k)}
+    todo = sorted(shape)
+    for f in todo:  # grows while it runs: over every edge but back down onto the face it stands on
+        for i in edges_of_faces(s, [f]):
+            if i in holes and holes[i][0] != f:
+                closes.add(holes[i])
+                continue
+            for g in near[i]:
+                if g not in shape:
+                    shape.add(g)
+                    todo.append(g)
+    return home, shape, {(f, k) for f, k in closes if f not in shape}
+
+
+def _without_shapes(s: Solid, shapes, closes, faces, edges) -> tuple:
+    """:func:`without` for whole shapes and the holes they leave, then for the other *faces* and *edges*."""
+    kept = [f for f in range(len(s.faces)) if f not in shapes]
+    rows = [[loop for k, loop in enumerate(s.faces[f]) if (f, k) not in closes] for f in kept]
+    used = sorted({i for face in rows for loop in face for i in loop})
+    v = {old: new for new, old in enumerate(used)}
+    out = Solid(s.vertices[used], [[[v[i] for i in loop] for loop in face] for face in rows])
+    number = {old: new for new, old in enumerate(kept)}
+    rest = {number[f] for f in faces if f in number}
+    lines = {(v[a], v[b]) for a, b in edges if a in v and b in v} & set(out._edge_faces())
+    what = {"faces": 0, "closed": 0, "joined": 0, "open": 0}
+    if rest or lines:
+        out, what = without(out, rest, lines)
+    else:
+        out = out._strip_collinear()
+    what["faces"] += len(shapes)
+    what["closed"] += len(closes)
+    return out, what
+
+
 def without(s: Solid, faces, edges=()) -> tuple:
     """Solid *s* with the faces and edges deleted: (the new solid or None when nothing is left, what happened:
     {"faces", "closed", "joined", "open"}).
 
     A whole recess or bump that is deleted closes up flat; any other face leaves an opening. An edge between two
-    faces on one plane goes and they become one; another edge takes its two faces with it. The edges round a deleted
-    face only go with it."""
+    faces on one plane goes and they become one; the edge where a smaller shape meets the face it stands on or is
+    pushed into takes that shape, and the face closes; another edge takes its two faces with it. The edges round a
+    deleted face only go with it."""
     faces = {int(f) for f in faces}
     loose = set(edges) - edges_of_faces(s, faces)
     n = s.normals()
     near = s._edge_faces()
-    joined, pairs = 0, set()
+    small = SMALL * sum(s.area(f) for f in range(len(s.faces))) if loose else 0.0
+    joined, pairs, shapes, closes, feet = 0, set(), set(), set(), set()
     for e in loose:
         fs = near.get(e, [])
         if len(fs) == 2 and fs[0] != fs[1] and n[fs[0]] @ n[fs[1]] > 0.99999:
             pairs.add((min(fs), max(fs)))
             joined += 1
-        else:
+            continue
+        home, shape, holes = _standing_on(s, e, near)
+        if home is None:
             faces |= set(fs)
+        elif sum(s.area(f) for f in shape) < small:
+            shapes |= shape
+            closes |= holes
+            feet.add(e)
+        else:  # the house itself on its step: only the wall on that line
+            faces |= set(fs) - {home}
+    if closes:
+        return _without_shapes(s, shapes, closes, faces, loose - feet)
     what = {"faces": len(faces), "closed": 0, "joined": joined, "open": 0}
     if len(faces) == len(s.faces):
         return None, what

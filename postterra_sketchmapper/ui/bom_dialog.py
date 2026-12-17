@@ -37,7 +37,7 @@ def _available_aframe_keys() -> set[str]:
 
 def add_menu_entry(menu: QtWidgets.QMenu, win) -> QtGui.QAction:
     """Add 'Framing & BOM Calculator…' to *menu* (for gui.py File/Tools menu)."""
-    act = menu.addAction("Framing & BOM Calculator…")
+    act = menu.addAction("Framing && BOM Calculator…")
     act.triggered.connect(lambda *_: open_bom_dialog(win))
     return act
 

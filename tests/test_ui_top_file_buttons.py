@@ -39,10 +39,13 @@ def test_they_stand_between_the_files_name_and_the_views(win, qapp):
     for _ in range(5):
         qapp.processEvents()
     top = win.top_bar
-    assert len(top.file_btns) == 5 and top.height() == BAR_H == 44
+    assert len(top.file_btns) == 7 and top.height() == BAR_H == 44
     x = lambda w: w.mapTo(win, w.rect().topLeft()).x()  # noqa: E731
     last = top.file_btns["Import 3D model"]
-    assert x(top.menu_btn) < x(top.file_btns["New model"]) < x(last) < x(win.view_bar_widget)
+    assert x(top.menu_btn) < x(top.file_btns["New model"]) < x(last) < x(top.file_btns["Put an aerial photo"])
+    assert x(top.file_btns["Put an aerial photo"]) < x(win.view_bar_widget)
     tips = [b.toolTip() for b in top.file_btns.values()]
     assert tips == ["New model  (Ctrl+N)", "Open project  (Ctrl+O)", "Save project  (Ctrl+S)",
-                    "Save as  (Ctrl+Shift+S)", "Import 3D model  (Ctrl+I)"]
+                    "Save as  (Ctrl+Shift+S)", "Import 3D model  (Ctrl+I)",
+                    "TIFF / GeoTIFF Photo Studio (Cut & Enhance)",
+                    "Put an aerial photo or GeoTIFF map under the design"]

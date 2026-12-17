@@ -780,7 +780,10 @@ class LabelPick:
             form.addRow("Up", QtWidgets.QLabel(f"{d[2]:.2f} m"))
         elif kind == "dimension":
             dm = prj.dimensions[i]
-            form.addRow("Length", QtWidgets.QLabel(f"{dims.length(dm):.3f} m"))
+            if dm.get("kind") == "angle":  # (its length would be the chord between the two sides)
+                form.addRow("Angle", QtWidgets.QLabel(dims.dimension_text(dm)))
+            else:
+                form.addRow("Length", QtWidgets.QLabel(f"{dims.length(dm):.3f} m"))
             form.addRow("Label", QtWidgets.QLabel(dims.dimension_text(dm)))
         elif kind == "guide":
             g = prj.guides[i]

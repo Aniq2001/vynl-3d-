@@ -3,6 +3,14 @@
 Read this first, and write your line here before you edit. One writer per file at a time.
 Auto-sync commits every 5 minutes and live update ships each commit to installed copies, so every save must leave the app working.
 
+## Being built now, 2026-12-17, by Claude: what is still missing from SketchUp, SketchCraft and IngeTrazo
+Taken over from Antigravity's audits (they stopped at the monthly spending limit). Please do not start these again:
+- Files: IFC export, FBX export, a web page of the model, the section cut as SVG/DXF, SVG import.
+- Editing: Cut, Paste in Place, repeat the last command, swap a component, ellipse, smooth curve, round or cut one corner.
+- Measuring: report to CSV, radius / diameter / angle dimensions, volume, cut list and cutting plan, 3D-print check.
+- Looks and control: ambient occlusion, watermark, saved styles, colour by tag, sun study, own shortcut keys, scripts.
+They come in as new files; the layout of the window stays as it is.
+
 ## Done, 2026-12-16, by Claude: the new SketchUp tools are wired into the window
 Freehand, Arc, Pie, Outliner, Two-Point Perspective, Hidden Objects and the Fog panel are connected in `gui.py`,
 `ui/su_keys.py` and `ui/sketchup_extras.py`. Tests: `tests/test_su_new_tools.py`. Do not wire them in again.

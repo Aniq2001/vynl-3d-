@@ -262,6 +262,8 @@ class TurnTools:
         mod_held = bool(QtWidgets.QApplication.keyboardModifiers() & (Qt.ShiftModifier | Qt.AltModifier))
         if not (on_edge_or_vertex or not on_selected or mod_held):
             return None
+        if on_selected and not mod_held and self._begin_shape_drag(x, y, hit) is not None:
+            return None  # inside a shape drawn on a face: that shape turns there, as before (ui/freerect.py)
         return {
             "turn": "fold_axis",
             "pivot": pt.copy(),

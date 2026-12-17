@@ -1035,14 +1035,21 @@ class FaceTools:
         from ..project import _solid_of
 
         note = ""
-        if d.get("gaps"):
+        pointed = d.get("_lvl_kind") == "point"  # a point pointed at wins over the gap stop (ui/level_snap_tools.py)
+        closed = False
+        if d.get("gaps") and not pointed:
             gap, other = d["gaps"][0]
             if abs(t - gap) <= max(ROOF_EDGE_SNAP, 0.05 * gap):
-                t, note = gap, f" · meets {self._block_name(other)}: the gap is closed"
+                t, note, closed = gap, f" · meets {self._block_name(other)}: the gap is closed", True
             elif 0 < t < gap:
                 note = f" · {gap - t:.2f} m more to {self._block_name(other)}"
             elif t > gap:
                 note = f" · {t - gap:.2f} m into {self._block_name(other)}"
+        if not pointed and not closed and hasattr(self, "_level_magnet"):  # then the magnet (a parallel face near)
+            m = self._level_magnet(d, t)
+            if m is not None:
+                t, note = m[0], ""
+                d["_lvl_kind"], d["_lvl_note"] = "magnet", self._flush_note(m[1])
         bid = d["ids"][0]
         s0 = _solid_of(d["base"]["buildings"][bid])
         s = self.project.roof_edge_pulled(s0, d["pos"], t, soft=d.get("soft"))
@@ -1076,7 +1083,11 @@ class FaceTools:
     def _face_drag_update(self, d, o, ray, snap):
         prj = self.project
         d["_last_ray"] = (o, ray, snap)
-        t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
+        level_t = getattr(self, "_level_t", None)  # what the cursor points at gives the level (level_snap_tools)
+        if d["kind"] == "edge":  # an edge or a corner has its own snap (ui/edge_drags.py)
+            level_t = None
+        t = (level_t(d, o, ray, snap, magnet=not d.get("roofedge")) if level_t is not None
+             else snap(line_ray_param(d["pos"], d["dir"], o, ray)))
         if d.get("roofedge"):
             return self._roof_edge_update(d, t)
         if d.get("roofpush"):  # a free roof pushed or pulled alone (ui/roofobject.py)

@@ -82,6 +82,8 @@ from .ui.scalegrips import ScaleGrips
 from .ui.photo_grips import PhotoGrips, is_only_photo_grounds, is_photo_ground
 from .ui.inference_tools import InferenceTools
 from .ui.pinpoint_tools import PinpointTools
+from .ui.level_snap_tools import LevelSnapTools
+from .level_snap import with_level_note
 from .ui.turntools import TurnTools
 from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other tools don't cover
 from .ui.arc3 import ThreePointArc  # SketchUp's 3 Point Arc
@@ -500,7 +502,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, FaceEditing, SketchControls, MoreTools, ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, FaceEditing, SketchControls, MoreTools, ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, LevelSnapTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SafeSave, SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
@@ -3170,6 +3172,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
                 self._drag = None
                 self._press_pos = None
                 self._clear_lock_line()
+                if hasattr(self, "_level_end"):
+                    self._level_end()  # the level snap's dotted line and dot (ui/level_snap_tools.py)
             if hasattr(self, "_infer_clear"):
                 self._infer_lock = None
                 self._infer_result = None
@@ -6481,6 +6485,9 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             return self._sticker_drag_update(x, y)
         if d["kind"] == "section":
             return self._section_drag_to(x, y)
+        d["_xy"] = (x, y)  # where the mouse is: what it points at gives a line drag its level (ui/level_snap_tools.py)
+        if d.get("kind") == "move" and "_lvl_scene0" not in d and hasattr(self, "_level_start"):
+            self._level_start(d)  # before anything moves (ui/level_snap_tools.py)
         o, ray = self._display_ray(x, y)
         step = self._snap_step()
 
@@ -6502,11 +6509,12 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             prj._defer_rebuild = gpu_sess
         try:
             if d["kind"] == "roof":
-                h = max(0.5, snap(d["h0"] + line_ray_param(d["pos"], d["dir"], o, ray)))
+                t = self._level_t(d, o, ray, lambda v: snap(d["h0"] + v) - d["h0"])  # level snap (level_snap_tools)
+                h = max(0.5, d["h0"] + t)
                 prj.set_building_height(d["ids"][0], h, checkpoint=False)
                 msg = f"Height {h:.2f} m"
             elif d["kind"] == "wall":
-                t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
+                t = self._level_t(d, o, ray, snap)  # what the cursor points at gives the level (level_snap_tools)
                 prj.push_pull_wall(d["ids"][0], d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
                 d["t"] = t  # how far: a double click on another face repeats it
                 if t:
@@ -6517,7 +6525,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             elif d["kind"] in ("face", "edge"):
                 msg = self._face_drag_update(d, o, ray, snap)
                 if d["kind"] == "face":  # it drew that one building itself; the change is made at the release
-                    self.statusBar().showMessage(msg)
+                    self.statusBar().showMessage(with_level_note(msg, d.get("_lvl_note")))
                     return
             elif d["kind"] in SHAPE_KINDS:  # a shape drawn on a face, moved or turned there (ui/freerect.py): it
                 self.statusBar().showMessage(self._shape_drag_update(d, o, ray, snap))  # drew that building itself
@@ -6577,6 +6585,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         finally:
             if defer_active:
                 prj._defer_rebuild = None
+        msg = with_level_note(msg, d.get("_lvl_note"))  # "level with ..." / "flush with ..." (ui/level_snap_tools.py)
         if defer_active:
             mat = drag_transform_matrix(prj, d)
             if mat is not None and gpu_sess.apply(mat):
@@ -6680,6 +6689,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             self._infer_lock = None
             self._infer_result = None
             self._infer_clear(render=True)
+        if hasattr(self, "_level_end"):  # the level snap's dotted line and dot (ui/level_snap_tools.py)
+            self._level_end()
         if d is None:
             return
         if d["kind"] == "photo_grip":  # direct corner/side/rotate handle on a ground photo (ui/photo_grips.py)

@@ -3407,7 +3407,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         prj = self.project
         points_visible = self.points_actor is not None and self.show_points.isChecked()
         if not self.show_ground.isChecked() or points_visible:
-            for name in ("ground", "grid", "draw_axes_red", "draw_axes_green"):
+            for name in ("ground", "grid", "draw_axes_red", "draw_axes_green", "draw_axes_blue"):
                 self.plotter.remove_actor(name, render=False)
             self._ground_key = None
             if render:
@@ -3430,7 +3430,14 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         vs = self.view_style
         mapped = self.map_on_ground()  # the map's photo lies on the ground: the grid's lines would show through it
         axes = getattr(prj, "axes", None)  # turned drawing axes turn the grid (ui/rectaxes.py)
-        key = (cx, cy, size, z, vs.ground, vs.grid, mapped, None if not axes else (axes["angle"], *axes["origin"]))
+        axes_key = None if not axes else (
+            float(axes.get("angle", 0.0)),
+            tuple(float(c) for c in axes.get("origin", (0.0, 0.0))),
+            tuple(float(c) for c in axes.get("x_axis", ())),
+            tuple(float(c) for c in axes.get("y_axis", ())),
+            tuple(float(c) for c in axes.get("z_axis", ())),
+        )
+        key = (cx, cy, size, z, vs.ground, vs.grid, mapped, axes_key)
         same = key == getattr(self, "_ground_key", None)
         if same and "ground" in self.plotter.actors and (mapped or "grid" in self.plotter.actors):
             if render:
@@ -6025,6 +6032,10 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self._clear_axis_guide()
         if hasattr(self, "_infer_reset"):
             self._infer_reset(render=False)
+        if hasattr(self, "_clear_axes_3d_preview"):
+            self._clear_axes_3d_preview()
+        if hasattr(self, "_fold_rot_cancel"):
+            self._fold_rot_cancel(revert=True)
         if hasattr(self, "_pg_clear"):
             self._pg_clear(render=False)
         if hasattr(self, "_pp_clear"):

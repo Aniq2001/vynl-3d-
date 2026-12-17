@@ -744,6 +744,79 @@ class SketchUpExtras:
                                      "(Ctrl+Z to undo)")
         return True
 
+    # ------------------------------------------------------------------ Intersect Faces & Reverse / Orient Faces
+    def intersect_faces_selection(self, scope: str = "model") -> bool:
+        """Non-destructively intersect faces of selected buildings with the model or with the selection."""
+        bids, mids = self._selection()
+        if not bids:
+            self.statusBar().showMessage("Select at least one building to intersect faces")
+            return False
+        try:
+            res = self.project.intersect_faces(bids, scope=scope)
+        except ValueError as e:
+            self.statusBar().showMessage(str(e))
+            return False
+        if not res["modified"]:
+            self.statusBar().showMessage(f"No intersecting faces found ({scope})")
+            return False
+        self._after_model_change(select=list(bids))
+        self._set_selection(set(bids), set(mids))
+        msg = (f"Intersect Faces ({scope}): split {len(res['modified'])} building(s), "
+               f"+{res['faces_added']} face(s) · Ctrl+Z to undo")
+        if hasattr(self, "cmd_bar"):
+            self.cmd_bar.log(msg)
+        self.statusBar().showMessage(msg)
+        return True
+
+    def reverse_faces_selection(self, hit=None, all_faces: bool = False) -> bool:
+        """Reverse the picked face (when right-clicking a single building face) or all faces of selected buildings."""
+        bids, mids = self._selection()
+        if not bids:
+            self.statusBar().showMessage("Select a building to reverse faces")
+            return False
+        try:
+            hit_pt = None if hit is None else (hit.get("pos") if hit.get("pos") is not None else hit.get("point"))
+            if (not all_faces and hit is not None and len(bids) == 1
+                    and hit.get("bid") == bids[0] and hit_pt is not None):
+                self.project.reverse_face(
+                    bids[0],
+                    point=hit_pt,
+                    normal=hit.get("normal"),
+                    roof_part=bool(hit.get("roof")),
+                )
+                msg = "Reversed face normal · Ctrl+Z to undo"
+            else:
+                self.project.reverse_faces(bids)
+                msg = f"Reversed faces on {len(bids)} building(s) · Ctrl+Z to undo"
+        except ValueError as e:
+            self.statusBar().showMessage(str(e))
+            return False
+        self._after_model_change(select=list(bids))
+        self._set_selection(set(bids), set(mids))
+        if hasattr(self, "cmd_bar"):
+            self.cmd_bar.log(msg)
+        self.statusBar().showMessage(msg)
+        return True
+
+    def orient_faces_selection(self) -> bool:
+        """Consistently orient all faces of selected buildings outward."""
+        bids, mids = self._selection()
+        if not bids:
+            self.statusBar().showMessage("Select at least one building to orient faces")
+            return False
+        try:
+            self.project.orient_faces(bids)
+        except ValueError as e:
+            self.statusBar().showMessage(str(e))
+            return False
+        self._after_model_change(select=list(bids))
+        self._set_selection(set(bids), set(mids))
+        msg = f"Oriented faces outward on {len(bids)} building(s) · Ctrl+Z to undo"
+        if hasattr(self, "cmd_bar"):
+            self.cmd_bar.log(msg)
+        self.statusBar().showMessage(msg)
+        return True
+
     def _selection_bounds(self, bids, mids):
         lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
         for i in bids:
@@ -1015,6 +1088,12 @@ class SketchUpExtras:
             flip.addAction("Red Direction", lambda: self.flip_selection("x"))
             flip.addAction("Green Direction", lambda: self.flip_selection("y"))
             flip.addAction("Blue Direction", lambda: self.flip_selection("z"))
+            if bids:
+                intersect = menu.addMenu("Intersect Faces")
+                intersect.addAction("With Model", lambda: self.intersect_faces_selection("model"))
+                intersect.addAction("With Selection", lambda: self.intersect_faces_selection("selection"))
+                menu.addAction("Reverse Faces", lambda h=hit: self.reverse_faces_selection(h))
+                menu.addAction("Orient Faces", self.orient_faces_selection)
             menu.addAction(self.zoom_selection_act)
             if hasattr(self, "_ext_context_items"):  # Select same material / tag, Show only (ui/extension_tools.py)
                 self._ext_context_items(menu)
@@ -1056,6 +1135,12 @@ class SketchUpExtras:
         if bids or mids:
             menu.addAction(self.select_none_act)
         menu.addAction(self.zoom_extents_act)
+        if hasattr(self, "align_view") and hasattr(self, "reset_axes"):
+            axes_menu = menu.addMenu("Axes")
+            axes_menu.addAction("Place 3D Axes", lambda: self.set_mode("axes3d"))
+            axes_menu.addAction("Align View", self.align_view)
+            reset_act = axes_menu.addAction("Reset Axes", self.reset_axes)
+            reset_act.setEnabled(bool(self.axes_turned()))
         menu.addMenu(self._standard_views_menu(menu))
         menu.addAction(self.parallel_act)
         menu.addAction(self.perspective_act)

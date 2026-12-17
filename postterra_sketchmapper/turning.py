@@ -52,11 +52,23 @@ def rotation(angle_deg, axis, centre) -> np.ndarray:
 
 
 def drag_angle(axis, centre, start, now) -> float:
-    """Degrees turned round *axis* through *centre* from point *start* to point *now* (both in the plane square to
-    the axis), in (-180, 180]."""
-    i, j = {"x": (1, 2), "y": (2, 0), "z": (0, 1)}[_axis(axis)]
-    c, p, q = np.asarray(centre, float), np.asarray(start, float), np.asarray(now, float)
-    a = math.degrees(math.atan2(q[j] - c[j], q[i] - c[i]) - math.atan2(p[j] - c[j], p[i] - c[i]))
+    """Degrees turned round *axis* ("x", "y", "z", or any 3D direction vector) through *centre* from *start* to *now*
+    (both in the plane square to the axis), in (-180, 180]."""
+    c, p, q = np.asarray(centre, float)[:3], np.asarray(start, float)[:3], np.asarray(now, float)[:3]
+    if isinstance(axis, str):
+        i, j = {"x": (1, 2), "y": (2, 0), "z": (0, 1)}[_axis(axis)]
+        a = math.degrees(math.atan2(q[j] - c[j], q[i] - c[i]) - math.atan2(p[j] - c[j], p[i] - c[i]))
+        return (a + 180.0) % 360.0 - 180.0
+    u = np.asarray(axis, float).ravel()[:3]
+    un = float(np.linalg.norm(u))
+    if un < 1e-12:
+        raise ValueError("Rotation axis cannot be zero")
+    u = u / un
+    vp = (p - c) - u * float(np.dot(p - c, u))
+    vq = (q - c) - u * float(np.dot(q - c, u))
+    if float(np.linalg.norm(vp)) < 1e-12 or float(np.linalg.norm(vq)) < 1e-12:
+        return 0.0
+    a = math.degrees(math.atan2(float(np.dot(u, np.cross(vp, vq))), float(np.dot(vp, vq))))
     return (a + 180.0) % 360.0 - 180.0
 
 
@@ -86,6 +98,95 @@ def turn_items(prj, bids, mids, angle_deg, axis="z", centre=None, checkpoint: bo
     c = None if centre is None else np.ravel(np.asarray(centre, float))[:3]
     prj._transform_items(b_ids, m_ids, lambda pose: rotation(angle, axis, items_middle(prj, pose) if c is None else c),
                          checkpoint, base)
+
+
+def _fold_building(b, a: np.ndarray):
+    """Rotate a Building's 3D solid (and roof solid if any) under arbitrary 3D rotation *a*."""
+    from dataclasses import replace
+
+    from shapely.geometry import MultiPoint
+    from shapely.geometry.polygon import orient
+
+    from .project import _solid_of
+
+    s1 = _solid_of(b).transformed(a)
+    poly = s1.footprint()
+    if poly.is_empty or poly.area < 1e-6:
+        hull = MultiPoint([(float(x), float(y)) for x, y in s1.vertices[:, :2]]).convex_hull
+        if hull.geom_type == "Polygon" and hull.area >= 1e-6:
+            poly = orient(hull, 1.0)
+        else:
+            poly = b.polygon
+    base_z, roof_z, top_z = s1.heights()
+    new_roof = b.roof
+    if new_roof is not None and new_roof.solid is not None:
+        rs = new_roof.solid.transformed(a)
+        new_roof = new_roof.with_solid(rs)
+        top_z = max(top_z, float(rs.vertices[:, 2].max()))
+    return replace(b, polygon=poly, base_z=base_z, roof_z=roof_z, top_z=top_z, solid=s1, roof=new_roof)
+
+
+def fold_items(prj, bids, mids, angle_deg, axis_vec, pivot, checkpoint: bool = True, base=None):
+    """Rotate/fold selected buildings and models by *angle_deg* around an arbitrary 3D *axis_vec* through *pivot*.
+
+    Used by SketchUp's Rotate (Q) click-drag custom 3D fold axis workflow (roof folds, awnings, tilted wings).
+    Supports both imported 3D models (via 4×4 matrix) and building/roof solids (via ``Solid.transformed``).
+    """
+    from .project import _transform_sticker_frame
+
+    angle = _angle(angle_deg)
+    u = np.asarray(axis_vec, float).ravel()[:3]
+    un = float(np.linalg.norm(u))
+    if not math.isfinite(un) or un < 1e-9:
+        raise ValueError("Custom fold axis cannot be zero")
+    u = u / un
+    c = np.asarray(pivot, float).ravel()[:3]
+    b_ids, m_ids = prj._selection(bids, mids)
+    b_ids, m_ids = prj._unlocked(b_ids, m_ids)
+    if not b_ids and not m_ids:
+        return
+    pose = base if base is not None else prj.item_pose(b_ids, m_ids)
+    a = rotation(angle, u, c)
+    if checkpoint:
+        prj.checkpoint()
+
+    # Pure vertical axis: reuse standard vertical-preserving transform directly
+    if abs(float(u[2])) >= 1.0 - 1e-6:
+        prj._apply_transform(pose, a)
+        return
+
+    lb, lm = prj.locked_items()
+    moved_buildings = False
+    for i, b in enumerate(prj.buildings):
+        if b.id in pose.get("buildings", {}) and b.id not in lb:
+            prj.buildings[i] = _fold_building(pose["buildings"][b.id], a)
+            moved_buildings = True
+    for m in prj.models:
+        if m.id in pose.get("models", {}) and m.id not in lm:
+            m.matrix = a @ pose["models"][m.id]
+    for gid, matrix in pose.get("groups", {}).items():
+        g = prj.group(gid)
+        if g is not None and not g.locked:
+            g.matrix = a @ matrix
+    moved = set()
+    for i, (sc, sn) in pose.get("stickers", {}).items():
+        if i >= len(prj.stickers):
+            continue
+        st = prj.stickers[i]
+        if (st.building_id is not None and st.building_id in lb) or (st.model_id is not None and st.model_id in lm):
+            continue
+        st.center, st.normal = _transform_sticker_frame(a, sc, sn)
+        moved.add(i)
+    for i, d0 in pose.get("dimensions", {}).items():
+        o = d0.get("owner")
+        if i < len(prj.dimensions) and o and o[1] not in (lb if o[0] == "b" else lm):
+            prj.dimensions[i] = dims.transformed(d0, a)
+    if pose.get("labels"):
+        move_labels(prj, pose, a, lb, lm)
+    if moved_buildings:
+        prj._rebuild()
+    else:
+        prj._refresh_stickers(only=moved)
 
 
 # ---------------------------------------------------------------------------------------------- dimensions

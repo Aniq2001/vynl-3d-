@@ -2486,6 +2486,181 @@ class Project(GroupOps):
         the edge from *a* to *b* of the building's walls (the Eraser with Ctrl / Alt). A block becomes faces."""
         return self._face_edit(bid, lambda s: s.marked(a, b, kind), checkpoint)
 
+    # ------------------------------------------------------------------ Intersect Faces & Reverse / Orient Faces
+    def intersect_faces(self, bids, scope: str = "model", checkpoint: bool = True) -> dict:
+        """Non-destructively imprint intersection lines onto faces of *bids* from overlapping buildings/roofs/models.
+
+        *scope* is ``"model"`` (intersect against every other building, roof, and imported 3D model in the project)
+        or ``"selection"`` (intersect only against other buildings/roofs within *bids*). Neither target nor cutter
+        solids are deleted; full undo/redo is supported.
+        """
+        from .solid import intersect_faces as _intersect_solid
+
+        scope = str(scope or "model").lower()
+        if scope not in ("model", "selection"):
+            raise ValueError(f"Unknown intersect_faces scope {scope!r}; expected 'model' or 'selection'.")
+        seen: set[int] = set()
+        target_ids: list[int] = []
+        for raw in (bids or ()):
+            i = int(raw)
+            if i not in seen and self.building(i) is not None:
+                seen.add(i)
+                target_ids.append(i)
+        if not target_ids:
+            raise ValueError("Select at least one building to intersect faces.")
+
+        pool_buildings = list(self.buildings) if scope == "model" else [self.building(i) for i in target_ids]
+        pool_buildings = [b for b in pool_buildings if b is not None]
+        wall_solids = {b.id: _solid_of(b) for b in pool_buildings}
+        roof_solids = {b.id: b.roof.solid for b in pool_buildings if b.roof is not None and b.roof.solid is not None}
+        model_meshes = [m.world_mesh() for m in self.models] if scope == "model" else []
+
+        updates: dict[int, tuple[Solid | None, Solid | None, int]] = {}
+        for bid in target_ids:
+            b = self.building(bid)
+            if b is None:
+                continue
+            w_cur = wall_solids[bid]
+            w_cutters = [s for oid, s in wall_solids.items() if oid != bid]
+            w_cutters.extend(roof_solids.values())
+            w_cutters.extend(model_meshes)
+            w_new = _intersect_solid(w_cur, w_cutters)
+            w_changed = (len(w_new.faces) != len(w_cur.faces) or len(w_new.vertices) != len(w_cur.vertices))
+
+            r_new = None
+            r_changed = False
+            if bid in roof_solids:
+                r_cur = roof_solids[bid]
+                r_cutters = list(wall_solids.values())
+                r_cutters.extend(s for oid, s in roof_solids.items() if oid != bid)
+                r_cutters.extend(model_meshes)
+                r_new = _intersect_solid(r_cur, r_cutters)
+                r_changed = (len(r_new.faces) != len(r_cur.faces) or len(r_new.vertices) != len(r_cur.vertices))
+
+            if w_changed or r_changed:
+                added = (len(w_new.faces) - len(w_cur.faces) if w_changed else 0) + (
+                    len(r_new.faces) - len(roof_solids[bid].faces) if r_changed else 0
+                )
+                updates[bid] = (w_new if w_changed else None, r_new if r_changed else None, max(0, added))
+
+        if not updates:
+            return {"modified": [], "faces_added": 0, "scope": scope}
+        if checkpoint:
+            self.checkpoint()
+        total_added = 0
+        modified: list[int] = []
+        for idx, b in enumerate(self.buildings):
+            if b.id not in updates:
+                continue
+            w_new, r_new, added = updates[b.id]
+            nb = b
+            if w_new is not None:
+                if w_new.zones is None and b.solid is not None and b.solid.zones:
+                    w_new = w_new.with_zones(b.solid.zones)
+                nb = replace(nb, solid=w_new)
+            if r_new is not None and nb.roof is not None:
+                nb = replace(nb, roof=nb.roof.with_solid(r_new))
+            self.buildings[idx] = nb
+            modified.append(b.id)
+            total_added += added
+        self._rebuild()
+        return {"modified": modified, "faces_added": total_added, "scope": scope}
+
+    def reverse_face(self, bid: int, point=None, normal=None, face: int | None = None,
+                     checkpoint: bool = True, roof_part: bool = False) -> Building:
+        """Flip the winding / outward normal of a single picked face on building *bid* (with undo/redo)."""
+        b = self.building(int(bid))
+        if b is None:
+            raise ValueError(f"There is no building #{bid}.")
+        idx = self.buildings.index(b)
+        use_roof = bool(roof_part and b.roof is not None and b.roof.solid is not None)
+        s = b.roof.solid if use_roof else _solid_of(b)
+        if face is not None:
+            fi = int(face)
+        else:
+            if point is None:
+                raise FaceError("Provide a face index or a 3D point on the face to reverse.")
+            p = np.asarray(point, float)[:3]
+            fi = s.face_at(p, normal, tol=0.05)
+            if fi is None:
+                fi = s.face_at(p, None, tol=0.05)
+            if fi is None:
+                raise FaceError("Click directly on a face of the building to reverse it.")
+        new_s = s.reverse_face(fi)
+        if checkpoint:
+            self.checkpoint()
+        if use_roof:
+            nb = replace(b, roof=b.roof.with_solid(new_s))
+        else:
+            if new_s.zones is None and b.solid is not None and b.solid.zones:
+                new_s = new_s.with_zones(b.solid.zones)
+            nb = replace(b, solid=new_s)
+        self.buildings[idx] = nb
+        self._rebuild()
+        return nb
+
+    def reverse_faces(self, bids, faces=None, checkpoint: bool = True) -> list[int]:
+        """Flip the winding / normals of *faces* (or all faces if None) on every building in *bids*."""
+        seen: set[int] = set()
+        target_ids: list[int] = []
+        for raw in (bids or ()):
+            i = int(raw)
+            if i not in seen and self.building(i) is not None:
+                seen.add(i)
+                target_ids.append(i)
+        if not target_ids:
+            raise ValueError("Select at least one building to reverse faces.")
+        prepared = []
+        for bid in target_ids:
+            b = self.building(bid)
+            s = _solid_of(b).reverse_faces(faces)
+            if s.zones is None and b.solid is not None and b.solid.zones:
+                s = s.with_zones(b.solid.zones)
+            new_roof = b.roof.with_solid(b.roof.solid.reverse_faces()) if (
+                faces is None and b.roof is not None and b.roof.solid is not None
+            ) else b.roof
+            prepared.append((bid, s, new_roof))
+        if checkpoint:
+            self.checkpoint()
+        by_id = {bid: (s, r) for bid, s, r in prepared}
+        for idx, b in enumerate(self.buildings):
+            if b.id in by_id:
+                s, r = by_id[b.id]
+                self.buildings[idx] = replace(b, solid=s, roof=r)
+        self._rebuild()
+        return target_ids
+
+    def orient_faces(self, bids, checkpoint: bool = True) -> list[int]:
+        """Consistently orient all faces of each building in *bids* outward (so exterior faces face out cleanly)."""
+        seen: set[int] = set()
+        target_ids: list[int] = []
+        for raw in (bids or ()):
+            i = int(raw)
+            if i not in seen and self.building(i) is not None:
+                seen.add(i)
+                target_ids.append(i)
+        if not target_ids:
+            raise ValueError("Select at least one building to orient faces.")
+        prepared = []
+        for bid in target_ids:
+            b = self.building(bid)
+            s = _solid_of(b).orient_faces()
+            if s.zones is None and b.solid is not None and b.solid.zones:
+                s = s.with_zones(b.solid.zones)
+            new_roof = b.roof.with_solid(b.roof.solid.orient_faces()) if (
+                b.roof is not None and b.roof.solid is not None
+            ) else b.roof
+            prepared.append((bid, s, new_roof))
+        if checkpoint:
+            self.checkpoint()
+        by_id = {bid: (s, r) for bid, s, r in prepared}
+        for idx, b in enumerate(self.buildings):
+            if b.id in by_id:
+                s, r = by_id[b.id]
+                self.buildings[idx] = replace(b, solid=s, roof=r)
+        self._rebuild()
+        return target_ids
+
     def erase_face_edge(self, bid: int, a, b, *, roof_part: bool = False, checkpoint: bool = True) -> bool:
         """Erase an interior coplanar split edge *(a, b)* on building *bid* (or its roof piece when *roof_part*
         is True) and heal the two coplanar faces back into one surface. Returns True when an edge was erased."""
@@ -5262,8 +5437,7 @@ class Project(GroupOps):
             "earth_dz": self.earth_dz,
             **({"map_size": float(self.map_size)} if self.map_size > 0 else {}),
             **({"map_terrain": True} if self.map_terrain else {}),
-            **({"axes": {"angle": float(self.axes["angle"]), "origin": [float(c) for c in self.axes["origin"]]}}
-               if self.axes else {}),
+            **({"axes": _axes_to_doc(self.axes)} if self.axes and _axes_to_doc(self.axes) is not None else {}),
             "outline_params": asdict(self.outline_params),
             "buildings": [_building_row(b) for b in self.buildings],
             "built_3d": self.building_mesh is not None,
@@ -5600,17 +5774,94 @@ def _clean_tag_folders(raw) -> list[str]:
     return out
 
 
+def _axes_frame_3d(origin, x_axis, y_axis=None, z_axis=None):
+    """Build a right-handed 3D orthonormal axes dict or None if identity/invalid."""
+    o = np.asarray(origin, float).ravel()
+    if o.size == 2:
+        o = np.array([o[0], o[1], 0.0], float)
+    elif o.size >= 3:
+        o = o[:3].astype(float)
+    else:
+        return None
+    if not np.all(np.isfinite(o)):
+        return None
+    x = np.asarray(x_axis, float).ravel()
+    if x.size < 3 or not np.all(np.isfinite(x[:3])):
+        return None
+    x = x[:3].astype(float)
+    nx = float(np.linalg.norm(x))
+    if nx < 1e-9:
+        return None
+    x = x / nx
+    y = None
+    if y_axis is not None:
+        yv = np.asarray(y_axis, float).ravel()
+        if yv.size >= 3 and np.all(np.isfinite(yv[:3])):
+            yp = yv[:3] - float(np.dot(yv[:3], x)) * x
+            ny = float(np.linalg.norm(yp))
+            if ny > 1e-9:
+                y = yp / ny
+    if y is None and z_axis is not None:
+        zv = np.asarray(z_axis, float).ravel()
+        if zv.size >= 3 and np.all(np.isfinite(zv[:3])):
+            yp = np.cross(zv[:3], x)
+            ny = float(np.linalg.norm(yp))
+            if ny > 1e-9:
+                y = yp / ny
+    if y is None:
+        ref = np.array([0.0, 0.0, 1.0]) if abs(x[2]) < 0.99 else np.array([0.0, 1.0, 0.0])
+        y = np.cross(ref, x)
+        y = y / float(np.linalg.norm(y))
+    z = np.cross(x, y)
+    nz = float(np.linalg.norm(z))
+    if nz < 1e-9:
+        return None
+    z = z / nz
+    y = np.cross(z, x)
+    y = y / float(np.linalg.norm(y))
+    if (np.allclose(o, (0.0, 0.0, 0.0), atol=1e-9)
+            and np.allclose(x, (1.0, 0.0, 0.0), atol=1e-9)
+            and np.allclose(y, (0.0, 1.0, 0.0), atol=1e-9)
+            and np.allclose(z, (0.0, 0.0, 1.0), atol=1e-9)):
+        return None
+    ang = math.degrees(math.atan2(float(x[1]), float(x[0]))) if math.hypot(x[0], x[1]) > 1e-9 else 0.0
+    ang = (ang + 180.0) % 360.0 - 180.0
+    if abs(ang) < 1e-9:
+        ang = 0.0
+    return {
+        "angle": float(ang),
+        "origin": [float(o[0]), float(o[1]), float(o[2])],
+        "x_axis": [float(x[0]), float(x[1]), float(x[2])],
+        "y_axis": [float(y[0]), float(y[1]), float(y[2])],
+        "z_axis": [float(z[0]), float(z[1]), float(z[2])],
+    }
+
+
+def _axes_to_doc(value):
+    """Serialize Project.axes (2D legacy or full 3D orthonormal frame) to a JSON-friendly dict."""
+    return _axes_from(value)
+
+
 def _axes_from(value):
-    """Turned drawing axes read from a project file: {"angle", "origin"} or None (anything odd is left out)."""
+    """Turned drawing axes read from a project file: full 3D orthonormal frame dict or None.
+    Backward-compatible with legacy 2D {"angle", "origin": [x, y]} files."""
     if not isinstance(value, dict):
         return None
+    raw_origin = value.get("origin", (0.0, 0.0, 0.0))
+    if "x_axis" in value:
+        try:
+            return _axes_frame_3d(raw_origin, value["x_axis"], value.get("y_axis"), value.get("z_axis"))
+        except (TypeError, ValueError):
+            return None
     try:
         angle = float(value.get("angle", 0.0))
-        origin = [float(c) for c in value.get("origin", (0.0, 0.0))][:2]
+        origin = [float(c) for c in raw_origin]
     except (TypeError, ValueError):
         return None
-    if len(origin) != 2 or not all(math.isfinite(c) for c in (angle, *origin)):
+    if len(origin) not in (2, 3) or not all(math.isfinite(c) for c in (angle, *origin)):
         return None
-    if abs(angle) < 1e-9 and not any(abs(c) > 1e-9 for c in origin):
-        return None
-    return {"angle": (angle + 180.0) % 360.0 - 180.0, "origin": origin}
+    if len(origin) == 2:
+        origin.append(0.0)
+    rad = math.radians(angle)
+    c, s = math.cos(rad), math.sin(rad)
+    return _axes_frame_3d(origin, (c, s, 0.0), (-s, c, 0.0), (0.0, 0.0, 1.0))

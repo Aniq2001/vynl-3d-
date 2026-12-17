@@ -49,6 +49,7 @@ class Building:
     solid: object = None  # solid.Solid when it is more than a block (shaped roof, SketchUp-style face edits)
     # roofs.RoofPiece: a roof of its own sitting on the walls (polygon, solid, roof_z stay the walls; roof_z its eaves)
     roof: object = None
+    storey_id: int | None = None  # optional Storey.id this building belongs to (storeys.py)
 
     @property
     def height(self) -> float:

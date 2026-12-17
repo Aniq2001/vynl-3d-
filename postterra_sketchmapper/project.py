@@ -25,11 +25,14 @@ from . import dims_follow
 from . import export as exp
 from . import features
 from . import mapphoto
+from . import storeys as st_mod
+from . import units as units_mod
 from .geo import GeoFrame, Location
 from .groups import ComponentDef, Group, GroupOps, content_signature
 from .loaders import MODEL_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
 from .modeling import bend_edge, edge_geometry, push_pull_polygon, rotate_xy
 from .solid import ROOF_EDGE_THICKNESS, FaceError, Solid, _polygons
+from .storeys import Storey
 from .outlines import (FLOOR, ROOF, WALL, Building, BuildingMesh, GroundModel, OutlineParams, extrude_buildings,
                        outlines_from_mesh, outlines_from_points)
 from .wrap import wrap_decal
@@ -54,7 +57,7 @@ KNOWN_KEYS = frozenset({
     "building_textures", "building_face_textures",
     "stickers", "layers", "current_layer", "tag_folders", "fog", "annotations", "scenes", "models", "groups",
     "definitions", "dimensions", "guides", "guide_points", "scan_turn", "attached", "compact", "sheets", "survey_points", "contours",
-    "profiles", "rooms",
+    "profiles", "rooms", "display_unit", "storeys", "active_storey_id",
 })
 DEFAULT_LAYER = "0"
 LAYER_DASHES = ("Default", "Dashed", "Dotted", "Dash-Dot", "Long Dash")
@@ -257,16 +260,20 @@ def _building_row(b: Building) -> dict:
            "name": b.name, "layer": b.layer, "solid": None if b.solid is None else b.solid.to_dict()}
     if b.roof is not None:  # only then: files with no roof pieces stay as they were
         row["roof"] = b.roof.to_dict()
+    if getattr(b, "storey_id", None) is not None:
+        row["storey_id"] = int(b.storey_id)
     return row
 
 
 def _building_from_row(b: dict) -> Building:
     from .roofs import RoofPiece
 
+    sid = b.get("storey_id")
     return Building(polygon=wkt.loads(b["wkt"]), base_z=b["base_z"], roof_z=b["roof_z"], id=b["id"],
                     top_z=b.get("top_z"), name=b.get("name", ""), layer=str(b.get("layer", DEFAULT_LAYER)),
                     solid=Solid.from_dict(b["solid"]) if b.get("solid") else None,
-                    roof=RoofPiece.from_dict(b["roof"]) if b.get("roof") else None)  # as saved, never rebuilt
+                    roof=RoofPiece.from_dict(b["roof"]) if b.get("roof") else None,  # as saved, never rebuilt
+                    storey_id=int(sid) if sid is not None else None)
 
 
 def _similarity(m) -> bool:
@@ -595,6 +602,9 @@ class Project(GroupOps):
         self.contours: list[dict] = []  # contour items (survey/model.py dicts), saved under "contours"
         self.profiles: list[dict] = []  # long profiles (survey/model.py dicts), saved under "profiles"
         self.rooms: list = []  # rooms.Room (frozen), saved under "rooms" (room_ops.py)
+        self.display_unit: str = units_mod.DEFAULT_UNIT  # display unit mode (units.py): m, cm, mm, ft_in, ft
+        self.storeys: list[Storey] = []  # multi-storey levels (storeys.py), empty by default
+        self.active_storey_id: int | None = None  # active working storey id, or None
         self.extra_doc: dict = {}  # top-level keys of an opened file this copy does not know, written back as they were
         self.colors = dict(DEFAULT_COLORS)
         self.outline_params = OutlineParams()
@@ -613,10 +623,11 @@ class Project(GroupOps):
 
     # ------------------------------------------------------------------ undo / redo
     def _side_state(self) -> str:
-        """What the file keeps but undo steps don't count as a change: scenes, fog, guides."""
+        """What the file keeps but undo steps don't count as a change: scenes, fog, guides, display unit."""
         fog = self.fog if self.fog and self.fog.get("enabled") else {}
         return json.dumps([self.scenes, fog, [_guide_to_doc(g) for g in self.guides],
-                           [np.asarray(q, float).tolist() for q in self.guide_points]], sort_keys=True, default=str)
+                           [np.asarray(q, float).tolist() for q in self.guide_points],
+                           self.display_unit, self.active_storey_id], sort_keys=True, default=str)
 
     def mark_changed(self):
         """Count the project as changed, without an undo step."""
@@ -662,6 +673,9 @@ class Project(GroupOps):
             "contours": copy.deepcopy(self.contours) if self.contours else [],
             "profiles": copy.deepcopy(self.profiles) if self.profiles else [],
             "rooms": list(self.rooms),
+            "display_unit": self.display_unit,
+            "storeys": [replace(st) for st in self.storeys],
+            "active_storey_id": self.active_storey_id,
             "scan_turn": getattr(self.data, "turned", None),  # Turn the scan (turning.py): the matrix, not the points
             "rev": self._rev,
         }
@@ -693,6 +707,9 @@ class Project(GroupOps):
         self.contours = copy.deepcopy(s["contours"]) if s.get("contours") else []
         self.profiles = copy.deepcopy(s["profiles"]) if s.get("profiles") else []
         self.rooms = list(s.get("rooms", []))
+        self.display_unit = units_mod.normalize_unit(s.get("display_unit", self.display_unit))
+        self.storeys = [replace(st) for st in s.get("storeys", [])]
+        self.active_storey_id = s.get("active_storey_id")
         self._put_scan_turn(s.get("scan_turn"))
         self._rev = s.get("rev", self._rev)
         self._dims_seen = None  # these dimensions fit these buildings
@@ -855,6 +872,9 @@ class Project(GroupOps):
         self.contours = []
         self.profiles = []
         self.rooms = []
+        self.display_unit = units_mod.DEFAULT_UNIT
+        self.storeys = []
+        self.active_storey_id = None
         self.extra_doc = {}
         self._dims_seen = None
         self.file_path = None  # a new design: Save asks for its name
@@ -1050,8 +1070,8 @@ class Project(GroupOps):
         self.scenes.append(scene)
         return scene
 
-    def ground_z(self, xy=None) -> float:
-        """Ground height for new buildings: the scanned terrain if there is a point cloud."""
+    def base_ground_z(self, xy=None) -> float:
+        """True base ground height (terrain / lowest building / mesh), ignoring any active working storey."""
         if self.is_point_cloud:
             if self._ground is None:
                 p, pts, cls = self.outline_params, self.data.points, self.data.classification
@@ -1064,6 +1084,255 @@ class Project(GroupOps):
         if self.is_mesh:
             return float(self.data.combined()[0][:, 2].min())
         return 0.0
+
+    def ground_z(self, xy=None) -> float:
+        """Working drawing height for new buildings: active storey elevation when set, else base ground."""
+        active = self.active_storey()
+        if active is not None:
+            return float(active.elevation)
+        return self.base_ground_z(xy)
+
+    # ------------------------------------------------------------------ display units & multi-storey levels
+    def set_display_unit(self, unit: str) -> str:
+        """Set the model display unit mode ('m', 'cm', 'mm', 'ft_in', 'ft')."""
+        norm = units_mod.normalize_unit(unit)
+        self.display_unit = norm
+        self.mark_changed()
+        return norm
+
+    def storey(self, sid: int | None) -> Storey | None:
+        if sid is None:
+            return None
+        target = int(sid)
+        return next((st for st in self.storeys if st.id == target), None)
+
+    def _need_storey(self, sid: int) -> Storey:
+        st = self.storey(sid)
+        if st is None:
+            raise ValueError(f"Unknown storey id {sid!r}")
+        return st
+
+    def active_storey(self) -> Storey | None:
+        return self.storey(self.active_storey_id)
+
+    def init_default_storeys(self, height: float = st_mod.DEFAULT_STOREY_HEIGHT, *,
+                             checkpoint: bool = True) -> list[Storey]:
+        """Ensure at least Ground Floor (0.0 m, h=3.0 m) exists and is active."""
+        if self.storeys:
+            if self.active_storey() is None:
+                self.active_storey_id = self.storeys[0].id
+            return list(self.storeys)
+        h = float(height)
+        if not math.isfinite(h) or h <= 0:
+            raise ValueError("Storey height must be greater than 0.")
+        if checkpoint:
+            self.checkpoint()
+        gf = Storey(id=1, name="Ground Floor", elevation=0.0, height=h, visible=True, locked=False)
+        self.storeys = [gf]
+        self.active_storey_id = gf.id
+        return list(self.storeys)
+
+    def add_storey(self, name: str | None = None, height: float = st_mod.DEFAULT_STOREY_HEIGHT,
+                   elevation: float | None = None, *, checkpoint: bool = True) -> Storey:
+        """Add a storey level (elevation defaults to top of highest existing storey, or 0.0 m)."""
+        h = float(height)
+        if not math.isfinite(h) or h <= 0:
+            raise ValueError("Storey height must be greater than 0.")
+        elev = st_mod.next_storey_elevation(self.storeys) if elevation is None else float(elevation)
+        if not math.isfinite(elev):
+            raise ValueError("Storey elevation must be a finite number.")
+        label = str(name or "").strip() or st_mod.next_storey_name(self.storeys)
+        if checkpoint:
+            self.checkpoint()
+        st = Storey(id=st_mod.next_storey_id(self.storeys), name=label, elevation=elev, height=h,
+                    visible=True, locked=False)
+        self.storeys = st_mod.sorted_storeys([*self.storeys, st])
+        if self.active_storey_id is None:
+            self.active_storey_id = st.id
+        return st
+
+    def remove_storey(self, sid: int, *, checkpoint: bool = True) -> Storey:
+        """Remove a storey level (buildings stay, detached from the removed storey_id)."""
+        target = self._need_storey(sid)
+        if checkpoint:
+            self.checkpoint()
+        self.storeys = [st for st in self.storeys if st.id != target.id]
+        self.buildings = [replace(b, storey_id=None) if getattr(b, "storey_id", None) == target.id else b
+                          for b in self.buildings]
+        if self.active_storey_id == target.id:
+            self.active_storey_id = self.storeys[0].id if self.storeys else None
+        return target
+
+    def set_active_storey(self, sid: int | None) -> Storey | None:
+        """Set the active working storey (or None to return to base ground elevation)."""
+        if sid is None:
+            self.active_storey_id = None
+            self.mark_changed()
+            return None
+        st = self._need_storey(sid)
+        self.active_storey_id = st.id
+        self.mark_changed()
+        return st
+
+    def set_storey_visible(self, sid: int, visible: bool, *, checkpoint: bool = True) -> Storey:
+        """Show or hide a storey level."""
+        st = self._need_storey(sid)
+        want = bool(visible)
+        if st.visible != want:
+            if checkpoint:
+                self.checkpoint()
+            updated = replace(st, visible=want)
+            self.storeys = [updated if s.id == st.id else s for s in self.storeys]
+            return updated
+        return st
+
+    def set_storey_locked(self, sid: int, locked: bool, *, checkpoint: bool = True) -> Storey:
+        """Lock or unlock a storey level."""
+        st = self._need_storey(sid)
+        want = bool(locked)
+        if st.locked != want:
+            if checkpoint:
+                self.checkpoint()
+            updated = replace(st, locked=want)
+            self.storeys = [updated if s.id == st.id else s for s in self.storeys]
+            return updated
+        return st
+
+    def solo_storey(self, sid: int, *, checkpoint: bool = True) -> Storey:
+        """Show only storey *sid* and hide all other storeys (one undo step)."""
+        target = self._need_storey(sid)
+        if checkpoint:
+            self.checkpoint()
+        self.storeys = [replace(s, visible=(s.id == target.id)) for s in self.storeys]
+        return self._need_storey(target.id)
+
+    def show_all_storeys(self, *, checkpoint: bool = True) -> None:
+        """Make every storey visible (one undo step)."""
+        if any(not s.visible for s in self.storeys):
+            if checkpoint:
+                self.checkpoint()
+            self.storeys = [replace(s, visible=True) for s in self.storeys]
+
+    def storey_buildings(self, sid: int) -> list[Building]:
+        """Buildings assigned to storey *sid* or whose base_z sits on that level."""
+        st = self._need_storey(sid)
+        return [b for b in self.buildings if st_mod.building_on_storey(b, st)]
+
+    def storey_rooms(self, sid: int) -> list:
+        """Rooms whose base_z sits on storey *sid*."""
+        st = self._need_storey(sid)
+        return [r for r in self.rooms if st_mod.room_on_storey(r, st)]
+
+    def _level_footprint(self, sid: int):
+        """Union of building and room outer footprints on storey *sid*."""
+        from . import rectpoly as rp
+
+        polys = [b.polygon for b in self.storey_buildings(sid)]
+        for r in self.storey_rooms(sid):
+            try:
+                pts = r.to_world(rp.offset(list(r.outline), r.thickness / 2.0))
+                polys.append(shapely.Polygon(pts))
+            except Exception:
+                continue
+        return st_mod.footprint_polygon(polys) if polys else None
+
+    def add_floor_slab(self, sid: int, footprint_or_from_level=None,
+                       thickness: float = st_mod.DEFAULT_SLAB_THICKNESS, *,
+                       name: str | None = None, top_at_elevation: bool = True,
+                       checkpoint: bool = True) -> Building:
+        """Create a structural floor/roof slab at storey *sid*'s Z elevation.
+
+        *footprint_or_from_level* may be a Shapely Polygon/MultiPolygon, a sequence of (x, y) points,
+        another storey id (int) to derive the slab footprint from, or None to derive from *sid*
+        (falling back to the storey immediately below *sid*).
+        """
+        st = self._need_storey(sid)
+        t = float(thickness)
+        if not math.isfinite(t) or t <= 0:
+            raise ValueError("Slab thickness must be greater than 0.")
+        poly = None
+        if footprint_or_from_level is None:
+            poly = self._level_footprint(st.id)
+            if poly is None:
+                below = [s for s in st_mod.sorted_storeys(self.storeys)
+                         if s.id != st.id and s.elevation < st.elevation + 1e-6]
+                for prev in reversed(below):
+                    poly = self._level_footprint(prev.id)
+                    if poly is not None:
+                        break
+        elif isinstance(footprint_or_from_level, (int, np.integer)) and not isinstance(footprint_or_from_level, bool):
+            poly = self._level_footprint(int(footprint_or_from_level))
+        else:
+            poly = st_mod.footprint_polygon(footprint_or_from_level)
+        if poly is None or poly.is_empty or poly.area <= 0:
+            raise ValueError("No valid footprint available for this level's floor slab.")
+        base_z = float(st.elevation - t) if top_at_elevation else float(st.elevation)
+        roof_z = base_z + t
+        if checkpoint:
+            self.checkpoint()
+        slab = Building(
+            polygon=orient(poly, 1.0),
+            base_z=base_z,
+            roof_z=roof_z,
+            id=max((x.id for x in self.buildings), default=0) + 1,
+            name=str(name or "").strip() or f"{st.name} Slab",
+            layer=self.current_layer,
+            storey_id=st.id,
+        )
+        self.buildings.append(slab)
+        self._rebuild()
+        return slab
+
+    def duplicate_storey_up(self, sid: int, name: str | None = None, *,
+                            checkpoint: bool = True) -> Storey:
+        """Copy all buildings and rooms on storey *sid* up by storey.height onto a new upper storey
+        in one undo step. Returns the newly created upper Storey."""
+        from . import rooms as rm
+
+        src = self._need_storey(sid)
+        dz = float(src.height)
+        new_elev = float(src.elevation + dz)
+        src_b = self.storey_buildings(src.id)
+        src_r = self.storey_rooms(src.id)
+        src_bids = {b.id for b in src_b}
+        src_st = [s for s in self.stickers if s.building_id is not None and s.building_id in src_bids]
+        if checkpoint:
+            self.checkpoint()
+        label = str(name or "").strip() or st_mod.next_storey_name(self.storeys)
+        dst = Storey(
+            id=st_mod.next_storey_id(self.storeys),
+            name=label,
+            elevation=new_elev,
+            height=src.height,
+            visible=True,
+            locked=False,
+        )
+        self.storeys = st_mod.sorted_storeys([*self.storeys, dst])
+        self.active_storey_id = dst.id
+        a = _translation(0.0, 0.0, dz)
+        next_b = max((b.id for b in self.buildings), default=0) + 1
+        bmap: dict[int, int] = {}
+        for b in src_b:
+            nb = replace(_transform_building(b, a), id=next_b, storey_id=dst.id)
+            next_b += 1
+            self.buildings.append(nb)
+            bmap[b.id] = nb.id
+            if b.id in self.building_textures:
+                self.building_textures[nb.id] = dict(self.building_textures[b.id])
+            if b.id in self.building_face_textures:
+                self.building_face_textures[nb.id] = dict(self.building_face_textures[b.id])
+        for st_item in src_st:
+            c, n = _transform_sticker_frame(a, st_item.center, st_item.normal)
+            self.stickers.append(replace(st_item, center=c, normal=n,
+                                         building_id=bmap.get(st_item.building_id), decal=None))
+        if src_r:
+            next_r = rm.next_id(self.rooms)
+            for r in src_r:
+                self.rooms.append(replace(r, id=next_r, base_z=float(r.base_z) + dz))
+                next_r += 1
+        if src_b:
+            self._rebuild()
+        return dst
 
     # ------------------------------------------------------------------ outlines
     def extract_outlines(self, params: OutlineParams | None = None, mesh_method: str = "footprint",
@@ -1184,16 +1453,20 @@ class Project(GroupOps):
         st.building_id, st.model_id = self._owner_at(st.center)
 
     # ------------------------------------------------------------------ modelling tools
-    def add_building(self, polygon, height: float, base_z: float | None = None, checkpoint: bool = True):
-        """Draw a new building (footprint + height); it stands on the ground unless *base_z* is given."""
+    def add_building(self, polygon, height: float, base_z: float | None = None, checkpoint: bool = True,
+                     storey_id: int | None = None):
+        """Draw a new building (footprint + height); it stands on the active storey or ground unless *base_z* is given."""
         if polygon.is_empty or polygon.area <= 0:
             raise ValueError("A building needs a footprint with some area.")
         if checkpoint:
             self.checkpoint()
         c = polygon.representative_point()
+        active = self.active_storey()
         base = self.ground_z((c.x, c.y)) if base_z is None else float(base_z)
+        sid = storey_id if storey_id is not None else (active.id if base_z is None and active is not None else None)
         b = Building(polygon=shapely.geometry.polygon.orient(polygon, 1.0), base_z=base, roof_z=base + float(height),
-                     id=max((x.id for x in self.buildings), default=0) + 1, layer=self.current_layer)
+                     id=max((x.id for x in self.buildings), default=0) + 1, layer=self.current_layer,
+                     storey_id=sid)
         self.buildings.append(b)
         self._rebuild()
         return b
@@ -2903,12 +3176,21 @@ class Project(GroupOps):
         return ({b.id for b in self.buildings if b.layer in names}, {m.id for m in self.models if m.layer in names})
 
     def hidden_items(self) -> tuple:
-        """(building ids, model ids) on hidden layers."""
-        return self._layer_flag_items(lambda lay: not lay.visible)
+        """(building ids, model ids) on hidden layers or hidden storeys."""
+        hb, hm = self._layer_flag_items(lambda lay: not lay.visible)
+        if self.storeys:
+            for st in self.storeys:
+                if not st.visible:
+                    hb = hb | {b.id for b in self.storey_buildings(st.id)}
+        return hb, hm
 
     def locked_items(self) -> tuple:
-        """(building ids, model ids) on locked layers or inside locked groups."""
+        """(building ids, model ids) on locked layers, locked storeys, or inside locked groups."""
         lb, lm = self._layer_flag_items(lambda lay: lay.locked)
+        if self.storeys:
+            for st in self.storeys:
+                if st.locked:
+                    lb = lb | {b.id for b in self.storey_buildings(st.id)}
         if any(g.locked for g in self.groups):
             gb, gm = self.locked_group_items()
             lb, lm = lb | gb, lm | gm
@@ -4248,6 +4530,12 @@ class Project(GroupOps):
             from . import room_ops
 
             doc["rooms"] = room_ops.rooms_to_doc(self.rooms)
+        if self.display_unit != units_mod.DEFAULT_UNIT:
+            doc["display_unit"] = self.display_unit
+        if self.storeys:
+            doc["storeys"] = st_mod.storeys_to_doc(self.storeys)
+        if self.active_storey_id is not None and self.storey(self.active_storey_id) is not None:
+            doc["active_storey_id"] = int(self.active_storey_id)
         return doc
 
     @classmethod
@@ -4303,7 +4591,16 @@ class Project(GroupOps):
         from . import room_ops
 
         prj.rooms = room_ops.rooms_from_doc(doc.get("rooms"))
+        prj.display_unit = units_mod.normalize_unit(doc.get("display_unit"))
+        raw_storeys = doc.get("storeys")
+        prj.storeys = st_mod.storeys_from_doc(raw_storeys) if isinstance(raw_storeys, list) else []
+        raw_active = doc.get("active_storey_id")
+        prj.active_storey_id = (int(raw_active) if isinstance(raw_active, (int, float))
+                                and not isinstance(raw_active, bool)
+                                and prj.storey(int(raw_active)) is not None else None)
         prj.extra_doc = {k: copy.deepcopy(v) for k, v in doc.items() if k not in KNOWN_KEYS}
+        if "storeys" in doc and not isinstance(raw_storeys, list):
+            prj.extra_doc["storeys"] = copy.deepcopy(raw_storeys)
         prj.groups = [Group.from_dict(g) for g in doc.get("groups", [])]
         prj._tidy_groups()
         if prj.building_mesh is not None and prj.groups:
@@ -4439,7 +4736,16 @@ class Project(GroupOps):
             from . import room_ops
 
             prj.rooms = room_ops.rooms_from_doc(doc.get("rooms"))
+            prj.display_unit = units_mod.normalize_unit(doc.get("display_unit"))
+            raw_storeys = doc.get("storeys")
+            prj.storeys = st_mod.storeys_from_doc(raw_storeys) if isinstance(raw_storeys, list) else []
+            raw_active = doc.get("active_storey_id")
+            prj.active_storey_id = (int(raw_active) if isinstance(raw_active, (int, float))
+                                    and not isinstance(raw_active, bool)
+                                    and prj.storey(int(raw_active)) is not None else None)
             prj.extra_doc = {k: copy.deepcopy(v) for k, v in doc.items() if k not in KNOWN_KEYS}
+            if "storeys" in doc and not isinstance(raw_storeys, list):
+                prj.extra_doc["storeys"] = copy.deepcopy(raw_storeys)
 
             prj.groups = [Group.from_dict(g) for g in doc.get("groups", [])]
             prj.definitions = [reader.definition(d) for d in doc.get("definitions", [])]

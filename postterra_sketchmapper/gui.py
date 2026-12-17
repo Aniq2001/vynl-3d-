@@ -3353,7 +3353,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         step = 5.0
         cx, cy = round(cx / step) * step, round(cy / step) * step
         size = np.ceil(size / (2 * step)) * 2 * step
-        z = prj.ground_z() - 0.02
+        z = prj.base_ground_z() - 0.02
         vs = self.view_style
         mapped = self.map_on_ground()  # the map's photo lies on the ground: the grid's lines would show through it
         axes = getattr(prj, "axes", None)  # turned drawing axes turn the grid (ui/rectaxes.py)
@@ -3505,7 +3505,10 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._size_boxes = []
         if b is None:
             return
+        from . import units as _units
+
         ring = np.asarray(b.polygon.exterior.coords)[:, :2]
+        unit = getattr(self.project, "display_unit", "m")
         pts, labels = [], []
         side = np.linalg.norm(ring[1:] - ring[:-1], axis=1)
         for run in edge_runs(ring, float(getattr(self, "soften_angle", 20.0))):  # a curve: one label, not one a side
@@ -3514,12 +3517,13 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             at = (p + q) / 2 if len(run) % 2 else p
             pts.append([*at, b.roof_z + 0.4])
             length = float(side[run].sum())
-            labels.append(f"{length:.2f} m" if len(run) == 1 else
-                          f"around {length:.2f} m" if len(run) == len(side) else f"curve {length:.2f} m")
+            fl = _units.format_length(length, unit=unit)
+            labels.append(fl if len(run) == 1 else
+                          f"around {fl}" if len(run) == len(side) else f"curve {fl}")
             self._size_boxes.append(SizeBox(np.array(pts[-1]), "side" if len(run) == 1 else "curve", int(run[0]),
                                             length, labels[-1]))
         pts.append([*ring[0], (b.base_z + b.roof_z) / 2])
-        labels.append(f"height {b.height:.2f} m")
+        labels.append(f"height {_units.format_length(b.height, unit=unit)}")
         self._size_boxes.append(SizeBox(np.array(pts[-1]), "height", -1, float(b.height), labels[-1]))
         vs = self.view_style
         self.plotter.add_point_labels(np.array(pts), labels, name="dims", font_size=13, text_color=vs.label_text,
@@ -3530,7 +3534,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         key = id(st)
         if key in self.sticker_actors:
             self.plotter.remove_actor(self.sticker_actors.pop(key), render=False)
-        if st.decal is None or len(st.decal.faces) == 0 or st.building_id in self.hidden_ids:
+        hid_b = set(self.hidden_ids) | set(self.project.hidden_items()[0])
+        if st.decal is None or len(st.decal.faces) == 0 or st.building_id in hid_b:
             return
         mesh = poly_mesh(st.decal.vertices, st.decal.faces, st.decal.uv)
         actor = self.plotter.add_mesh(mesh, texture=make_texture(st.image, False), color="white",
@@ -3774,7 +3779,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             return QtGui.QColor(c).getRgbF()[:3]
 
         props = []
-        ground = float(self.project.ground_z())
+        ground = float(self.project.base_ground_z())
         z0 = max([b.base_z for b in blds] + [ground])
         zlow = min([b.base_z for b in blds] + [ground])
         # the light grid, 1 / 5 / 10 m apart depending on how big the scene is
@@ -3963,8 +3968,9 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         if not plans:
             return
         prj = self.project
-        blds = [b for b in prj.buildings if b.id not in self.hidden_ids]
-        stickers = [s for s in prj.stickers if s.building_id not in self.hidden_ids]
+        hid_b = set(self.hidden_ids) | set(prj.hidden_items()[0])
+        blds = [b for b in prj.buildings if b.id not in hid_b]
+        stickers = [s for s in prj.stickers if s.building_id not in hid_b]
         selected = set(self._selected_building_ids())
         for v in plans:
             mpp = self._plan_mpp(v)

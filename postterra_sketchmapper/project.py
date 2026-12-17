@@ -31,6 +31,7 @@ from . import lines3d
 from . import mapphoto
 from . import pbr_materials as pbr_mat
 from . import scans
+from . import realism as realism_mod
 from . import storeys as st_mod
 from . import units as units_mod
 from .geo import GeoFrame, Location
@@ -68,7 +69,7 @@ KNOWN_KEYS = frozenset({
     "display_unit", "storeys", "active_storey_id",
     "pbr_overrides", "scene_lights", "lighting_preset",
     "section_planes", "section_plane", "section_fill_enabled", "section_fill_color",
-    "ifc_types", "ifc_seed", "report_prices", "more_scans", "soft_models", "materials",
+    "ifc_types", "ifc_seed", "report_prices", "more_scans", "soft_models", "materials", "realism",
 })
 DEFAULT_SECTION_FILL_COLOR = "#262b33"
 DEFAULT_LAYER = "0"
@@ -970,6 +971,7 @@ class Project(GroupOps):
         self.scan_main: dict = dict(scans.MAIN)  # how the main scan shows
         self.scan_clouds: dict[int, PointCloud] = {}
         self.ifc_seed = ""  # the design's own number: the same thing keeps its GUID in every IFC file
+        self.realism: dict = {}  # sky picture, edge look, shadows, matched photos (realism.py); never changed in place
         self.pbr_overrides: dict[str, dict] = {}  # surface/building/face/model key -> PBRProperties dict
         self.scene_lights: list[scene_lighting.SceneLight] = []  # architectural 3D light fixtures
         self.lighting_preset: str = scene_lighting.DEFAULT_LIGHTING_PRESET  # Daylight / Golden Hour / Evening Dusk / Night Interior
@@ -1059,6 +1061,7 @@ class Project(GroupOps):
             "ifc_types": dict(self.ifc_types),
             "soft_models": dict(self.soft_models),
             "materials": list(self.materials),
+            "realism": self.realism,
             "models": [_copy_model(m) for m in self.models],
             "layers": [replace(lay) for lay in self.layers],
             "current_layer": self.current_layer,
@@ -1092,6 +1095,7 @@ class Project(GroupOps):
         self.ifc_types = dict(s.get("ifc_types", {}))
         self.soft_models = dict(s.get("soft_models", {}))
         self.materials = list(s.get("materials", []))
+        self.realism = s.get("realism") or {}
         self.buildings = [replace(b) for b in s["buildings"]]
         self.building_mesh = s["building_mesh"]
         self.textures = dict(s["textures"])
@@ -1294,6 +1298,7 @@ class Project(GroupOps):
         self.more_scans, self.scan_main, self.scan_clouds = [], dict(scans.MAIN), {}
         self.soft_models = {}
         self.materials = []
+        self.realism = {}
         self.compact = None
         self.models = []
         self.groups = []
@@ -5951,7 +5956,9 @@ class Project(GroupOps):
         return {"buildings": rows, "models": models, "other_stickers": others}
 
     def scene_objects(self) -> list:
-        return self.model_objects() + self.sticker_objects()
+        from . import see_through
+
+        return see_through.with_opacity(self.model_objects() + self.sticker_objects())
 
     # ------------------------------------------------------------------ export
     def export_3d(self, path, georeferenced: bool = False):
@@ -6104,6 +6111,8 @@ class Project(GroupOps):
         more = scans.to_doc(self)  # only when there is more than one scan
         if more:
             doc["more_scans"] = more
+        if self.realism:
+            doc["realism"] = copy.deepcopy(self.realism)
         if self.pbr_overrides:
             doc["pbr_overrides"] = copy.deepcopy(self.pbr_overrides)
         if self.scene_lights:
@@ -6187,6 +6196,7 @@ class Project(GroupOps):
         prj.soft_models = _soft_from_doc(doc.get("soft_models"))
         prj.report_prices = _prices_from_doc(doc.get("report_prices"))
         scans.from_doc(prj, doc.get("more_scans"), read=False)
+        prj.realism = realism_mod.clean(doc.get("realism"))
         prj.pbr_overrides = _pbr_overrides_from_doc(doc.get("pbr_overrides"))
         prj.scene_lights = _scene_lights_from_doc(doc.get("scene_lights"))
         prj.lighting_preset = scene_lighting.normalize_lighting_preset(doc.get("lighting_preset"))
@@ -6348,6 +6358,7 @@ class Project(GroupOps):
             prj.soft_models = _soft_from_doc(doc.get("soft_models"))
             prj.report_prices = _prices_from_doc(doc.get("report_prices"))
             scans.from_doc(prj, doc.get("more_scans"), path)
+            prj.realism = realism_mod.clean(doc.get("realism"))
             prj.pbr_overrides = _pbr_overrides_from_doc(doc.get("pbr_overrides"))
             prj.scene_lights = _scene_lights_from_doc(doc.get("scene_lights"))
             prj.lighting_preset = scene_lighting.normalize_lighting_preset(doc.get("lighting_preset"))

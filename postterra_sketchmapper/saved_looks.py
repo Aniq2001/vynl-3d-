@@ -65,7 +65,7 @@ def clean_look(raw) -> dict:
             "fog": _fog(raw.get("fog")), "shadows": raw.get("shadows") is True,
             "soft_shading": {"on": shade.get("on") is True,
                              "strength": clean_strength(shade.get("strength", DEFAULT_STRENGTH))},
-            "mark": clean_mark(raw.get("mark"))}
+            "mark": clean_mark(raw.get("mark")), "lines": edge_looks.clean_edges(raw.get("lines"))}
 
 
 def _ready(**parts) -> dict:

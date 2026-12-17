@@ -294,7 +294,7 @@ class LooksPart:
             "colours": self._ml_colours or {}, "lighting": self.project.lighting_preset, "fog": self.fog_settings(),
             "shadows": self.sun_on.isChecked(),
             "soft_shading": {"on": self._ml_shade_want, "strength": self._ml_shade_strength},
-            "mark": self._ml_mark.mark})
+            "mark": self._ml_mark.mark, "lines": self.edge_look()})
 
     def put_look(self, look) -> str:
         """Draw the view this way. Returns what could not be done ("" when all was)."""
@@ -321,6 +321,8 @@ class LooksPart:
                 self._ml_mark.clear()
                 left = f"The watermark is left out: {e}"
             self._sync_view_props()
+            if look["lines"] != now["lines"]:
+                self.set_edge_look(**look["lines"])
             shade = look["soft_shading"]
             if shade != now["soft_shading"]:
                 self.show_soft_shading(shade["on"], shade["strength"])

@@ -14,17 +14,19 @@ from .. import cad
 from .measure_make import MeasureMakeTools
 from .more_files import MoreFiles
 from .more_materials import MoreMaterials
+from .more_realism import MoreRealism
 from .more_sheets import MoreSheets
 from .scan_tools import ScanTools
 from .scan_settings import ScanSettings
 
 log = logging.getLogger(__name__)
 
-PARTS: tuple = (MoreFiles, ScanSettings, MeasureMakeTools, MoreMaterials, ScanTools, MoreSheets)  # the window parts with an entry point, in menu order
+PARTS: tuple = (MoreFiles, ScanSettings, MeasureMakeTools, MoreMaterials, ScanTools, MoreSheets,
+                MoreRealism)  # the window parts with an entry point, in menu order
 ENTRY_POINTS: tuple = (
     "_install_more_files", "_install_scan_settings", "_install_more_measuring", "_install_more_editing", "_install_more_drawing",
     "_install_more_materials",
-    "_install_more_scan", "_install_more_sheets", "_install_more_looks")  # looks last: Shortcut keys lists every menu entry
+    "_install_more_scan", "_install_more_sheets", "_install_more_realism", "_install_more_looks")  # looks last: Shortcut keys lists every menu entry
 
 
 class MoreTools(*PARTS):

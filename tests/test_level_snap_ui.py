@@ -398,3 +398,37 @@ def test_slide_flush_rotated_pair(win, monkeypatch):
     want = np.asarray(rot_poly := [rot((x + 6.5, y + 0.3)) for x, y in [(0, 0), (4, 0), (4, 4), (0, 4)]])
     for p in want:
         assert np.min(np.linalg.norm(got - p, axis=1)) < 1e-6
+
+
+# =========================================================================== review of the whole suite
+def test_dragged_face_corners_are_not_targets(win):
+    _b1, _b2, _o, d = _east_push(win)
+    ends = win._level_session(d, d["dir"])["scene"].endpoints
+    for corner in [(10, 0, 0), (10, 6, 0), (10, 6, 6), (10, 0, 6)]:
+        assert not any(np.allclose(p, corner) for p in ends)
+    assert any(np.allclose(p, (0, 0, 6)) for p in ends)  # the rest of B1 still counts
+
+
+def test_a_target_not_under_the_cursor_is_ignored(win, monkeypatch):
+    from postterra_sketchmapper.pinpoint3d import PinpointHit
+
+    _b1, _b2, _o, d = _east_push(win)
+    far = PinpointHit(np.array([10.5, 0.0, 4.0]), "endpoint", "Endpoint", "#22c55e", 1.0, ("b", 2))
+    monkeypatch.setattr("postterra_sketchmapper.pinpoint3d.find_pinpoint_3d", lambda *a, **k: far)
+    monkeypatch.setattr(win, "_pick", lambda *a, **k: None)
+    _drag(win, d, 1.3)  # the cursor is on the face pulled 1.3 m out, nowhere near (10.5, 0, 4) on the screen
+    assert d["t"] == pytest.approx(1.3, abs=1e-9)
+
+
+def test_a_target_behind_the_dragged_face_is_ignored(win, monkeypatch):
+    from postterra_sketchmapper.pinpoint3d import PinpointHit
+
+    _b1, _b2, _o, d = _east_push(win)
+    on_face = np.array([11.3, 3.0, 3.0])  # where the cursor is: on the face pulled 1.3 m out
+    behind = on_face + 5.0 * D  # straight behind it along the view
+    hit = PinpointHit(behind, "on_edge", "On Edge", "#ef4444", 0.0, ("b", 2))
+    monkeypatch.setattr("postterra_sketchmapper.pinpoint3d.find_pinpoint_3d", lambda *a, **k: hit)
+    monkeypatch.setattr(win, "_pick", lambda *a, **k: None)
+    d["t"] = 1.3  # the face is drawn 1.3 m out already (the last mouse move put it there)
+    _drag(win, d, 1.3)
+    assert d["t"] == pytest.approx(1.3, abs=1e-9)

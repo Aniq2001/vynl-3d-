@@ -248,6 +248,38 @@ def flush_slide(delta_xy, line_dir, moving_walls, walls, tol_for, reach: float =
     return None if best is None else (best[1], best[2])
 
 
+def ray_hits_polygon(o, ray, ring) -> float | None:
+    """How far (metres) along the ray from *o* it goes through the flat polygon *ring* (N, 3), or None."""
+    from shapely.geometry import Point, Polygon
+
+    from .solid import face_axes
+
+    ring = np.asarray(ring, float).reshape(-1, 3)
+    r = _unit(ray)
+    if r is None or len(ring) < 3:
+        return None
+    n = np.cross(ring[1] - ring[0], ring[2] - ring[0])
+    for i in range(2, len(ring)):  # a normal from the first corners that do not line up
+        if np.linalg.norm(n) > 1e-12:
+            break
+        n = np.cross(ring[i] - ring[0], ring[(i + 1) % len(ring)] - ring[0])
+    n = _unit(n)
+    if n is None:
+        return None
+    denom = float(np.dot(n, r))
+    if abs(denom) < 1e-9:
+        return None
+    s = float(np.dot(ring[0] - np.asarray(o, float), n)) / denom
+    if s <= 0:
+        return None
+    q = np.asarray(o, float) + s * r
+    u, v = face_axes(n)
+    poly = Polygon(np.column_stack([(ring - ring[0]) @ u, (ring - ring[0]) @ v]))
+    if not poly.is_valid:
+        poly = poly.buffer(0)
+    return s if poly.buffer(1e-9).contains(Point(float((q - ring[0]) @ u), float((q - ring[0]) @ v))) else None
+
+
 def with_level_note(msg: str, note: str | None) -> str:
     """*msg* with the snap's note before its typing hint (`` · type ...``), else at its end."""
     if not note:

@@ -27,6 +27,7 @@ from ..level_snap import (
     level_along,
     magnet_level,
     near_faces,
+    ray_hits_polygon,
     solid_faces,
 )
 from ..modeling import line_ray_param
@@ -162,6 +163,8 @@ class LevelSnapTools:
                 others = [ff for ff in own if ff.key[-1] != f]
                 sess["faces"] = near_faces(others + self._level_scene_faces({bid} | hb, hm), sess["moving"],
                                            direction)
+                # the dragged face never snaps to itself: its own corners (and the edges from them) are left out
+                sess["scene"] = crossing_scene(scene, direction, drop_points=s0.loop_points(f, 0))
         return sess
 
     def _level_roof_side(self, d, direction, sess, hb, hm) -> dict:
@@ -351,16 +354,58 @@ class LevelSnapTools:
             dpr = max(1.0, w_phys / w_log) if w_log > 0 and w_phys > 0 else 1.0
         except Exception:
             pass
+        px_tol = 11.0 * dpr
         res = find_pinpoint_3d(o, ray, sess["scene"], world_to_screen=projector, cursor_xy=(float(x), float(y)),
-                               hit_point=None if picked is None else picked[2], px_tol=11.0 * dpr, allow_face=False)
-        if res is not None and res.kind != "on_face":
+                               hit_point=None if picked is None else picked[2], px_tol=px_tol, allow_face=False)
+        if res is not None and self._level_behind_moving(res.point, o, ray, d, sess, direction, t_raw):
+            res = None  # hidden behind the dragged face (or the moving items) where they are now
+        if res is not None and res.kind != "on_face" and self._level_near_cursor(res.point, x, y, px_tol + 1.0, ren):
             return LevelTarget(np.asarray(res.point, float), res.kind, res.label, self._level_owner(res.owner_key))
+        if picked is not None and not self._level_near_cursor(picked[2], x, y, 3.0, ren):
+            picked = None  # not under the cursor after all (the view the drag measures in says otherwise)
         if picked is not None:
             actor, cell, p, n = picked
             t_now = float(d.get("t", 0.0) or 0.0)  # the dragged face is drawn where the last move put it
             if accept_face_hit(p, n, pos, direction, t_now):
                 return LevelTarget(np.asarray(p, float), "on_face", "On Face", owners(actor, cell))
         return None
+
+    @staticmethod
+    def _level_behind_moving(p, o, ray, d, sess, direction, t_raw: float = 0.0) -> bool:
+        """Is *p* behind the dragged face / moving items, seen along the ray: where they are drawn now, or where the
+        mouse is taking them (*t_raw* along the drag)?"""
+        moving = sess.get("moving") or []
+        if not moving:
+            return False
+        u = np.asarray(direction, float)
+        if d.get("kind") == "move":
+            last = np.zeros(3)
+            last[: len(d.get("last") or ())] = d.get("last") or ()
+            shifts = (last, u * float(t_raw))
+        else:
+            shifts = (u * float(d.get("t", 0.0) or 0.0), u * float(t_raw))
+        r = _unit(ray)
+        depth = float(np.dot(np.asarray(p, float) - np.asarray(o, float), r))
+        for shift in shifts:
+            for f in moving:
+                s = ray_hits_polygon(o, r, np.asarray(f.outline, float) + shift)
+                if s is not None and s < depth - 1e-3:
+                    return True
+        return False
+
+    def _level_near_cursor(self, p, x, y, tol_px: float, ren=None) -> bool:
+        """Is world point *p* within *tol_px* of the cursor, on the screen the drag is measured on?"""
+        try:
+            main = getattr(self.plotter, "renderer", None)
+            if ren is None or ren is main:
+                sx, sy = self._label_display(p)[:2]
+            else:
+                ren.SetWorldPoint(*np.asarray(p, float)[:3], 1.0)
+                ren.WorldToDisplay()
+                sx, sy = ren.GetDisplayPoint()[:2]
+        except Exception:
+            return False
+        return bool(np.hypot(float(sx) - float(x), float(sy) - float(y)) <= tol_px)
 
     def _level_pick_actors(self, d, sess):
         """The actors a face can be picked on during this drag, and owner(actor, cell) -> its name."""

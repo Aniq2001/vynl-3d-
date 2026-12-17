@@ -17,6 +17,7 @@ from postterra_sketchmapper.level_snap import (
     level_along,
     magnet_level,
     near_faces,
+    ray_hits_polygon,
     solid_faces,
     with_level_note,
 )
@@ -173,3 +174,12 @@ def test_near_faces_is_fast_on_a_city():
     near = near_faces(faces, moving, (0, 0, 1))
     assert time.perf_counter() - t0 < 0.5
     assert near == []  # every roof is 12 m or more away, seen from above
+
+
+def test_ray_hits_polygon_gives_the_distance_along_the_ray():
+    ring = np.array([[10, 0, 0], [10, 6, 0], [10, 6, 6], [10, 0, 6]], float)
+    assert ray_hits_polygon((0, 3, 3), (1, 0, 0), ring) == pytest.approx(10.0)
+    assert ray_hits_polygon((0, 3, 3), (2, 0, 0), ring) == pytest.approx(10.0)  # in metres, not ray units
+    assert ray_hits_polygon((0, 8, 3), (1, 0, 0), ring) is None  # beside it
+    assert ray_hits_polygon((0, 3, 3), (0, 1, 0), ring) is None  # along it
+    assert ray_hits_polygon((20, 3, 3), (1, 0, 0), ring) is None  # behind the ray's start

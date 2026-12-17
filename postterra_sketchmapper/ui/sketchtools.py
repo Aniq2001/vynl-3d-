@@ -2132,7 +2132,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
 
             prj = self.project
             d["_last_ray"] = (o, ray, snap)
-            t = self._level_t(d, o, ray, snap)  # snapped to what the cursor points at (ui/level_snap_tools.py)
+            level_t = getattr(self, "_level_t", None)  # snapped to what the cursor points at (level_snap_tools)
+            t = level_t(d, o, ray, snap) if level_t is not None else snap(line_ray_param(d["pos"], d["dir"], o, ray))
             bid = d["ids"][0]
             s0 = prj.view_solid(bid, base=d["base"])
             limit = self._sketch_face_push_limit(d, s0)

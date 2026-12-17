@@ -148,10 +148,12 @@ class StickerTools:
              else "Done") + " · click any sticker to select it again (Stickers in scene lists them all)")
 
     def _sticker_mode_changed(self, mode):
-        """gui.set_mode: the Done button shows while placing; grips show in Select only."""
+        """gui.set_mode: the Done button shows while placing; the combined Stickers workflow opens in the Scene panel."""
         b = getattr(self, "sticker_done_btn", None)
         if b is not None:
             b.setVisible(mode == "place")
+        if mode == "place" and hasattr(self, "show_sticker_workflow"):
+            self.show_sticker_workflow()
 
     # ------------------------------------------------------------------ grips of the selected sticker
     def _handle_points(self, st):
@@ -575,7 +577,7 @@ class StickerTools:
         self.stk_count = QtWidgets.QLabel()
         self.stk_count.setProperty("muted", True)
         add = QtWidgets.QPushButton("Add stickers…")
-        add.setToolTip("The Stickers page: pick a sticker, then click walls and roofs to place it")
+        add.setToolTip("Open Stickers in the Scene panel: pick a sticker, then click walls and roofs to place it")
         add.clicked.connect(lambda: self.go_to_step(2))
         top.addWidget(self.stk_count, 1)
         top.addWidget(add)
@@ -598,8 +600,8 @@ class StickerTools:
         self._stk_key_filter = _StickerListKeys(self)
         self.stk_list.installEventFilter(self._stk_key_filter)
         lay.addWidget(self.stk_list, 1)
-        self.stk_empty = QtWidgets.QLabel("No stickers yet. Pick one on the Stickers page (Add stickers…) and click a "
-                                          "wall or roof to place it.")
+        self.stk_empty = QtWidgets.QLabel("No stickers yet. Pick one on the Stickers tab in the Scene panel "
+                                          "(Add stickers…) and click a wall or roof to place it.")
         self.stk_empty.setWordWrap(True)
         self.stk_empty.setProperty("muted", True)
         lay.addWidget(self.stk_empty)

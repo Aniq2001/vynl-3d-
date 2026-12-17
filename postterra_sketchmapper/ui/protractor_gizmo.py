@@ -602,9 +602,11 @@ class ProtractorGizmoTools:
             guide_points = getattr(getattr(self, "project", None), "guide_points", [])
         plotter.remove_actor("guides", render=False)
         reach = self._guide_reach() if hasattr(self, "_guide_reach") else 100.0
+        ground_z = float(self.project.ground_z()) if hasattr(getattr(self, "project", None), "ground_z") else 0.0
         dashes = []
         for gl in guides:
-            a, b = guide_endpoints_3d(gl, reach=reach)
+            z_lift = 0.0 if abs(float(gl.get("z", 0.0)) - ground_z) > 0.05 else 0.03
+            a, b = guide_endpoints_3d(gl, reach=reach, z_lift=z_lift)
             n = 160
             for k in range(n):
                 t0, t1 = k / n, (k + 0.55) / n
@@ -616,7 +618,7 @@ class ProtractorGizmoTools:
                 v3 = np.asarray(v, float)
                 dashes.append(np.vstack([q3 - v3, q3 + v3]))
         if dashes:
-            plotter.add_mesh(
+            actor = plotter.add_mesh(
                 _lines(dashes),
                 color=_PG_GUIDE_COLOUR,
                 line_width=1.5,
@@ -626,5 +628,7 @@ class ProtractorGizmoTools:
                 lighting=False,
                 render=False,
             )
+            if hasattr(self, "_pull_line_in_front"):
+                self._pull_line_in_front(actor)
         if render:
             plotter.render()

@@ -49,3 +49,5 @@ postterra_sketchmapper/_core.pyd.stamp
 
 # git filter-branch scratch folder
 .git-rewrite/
+# designs exported into the app folder (File Geodatabases): they stay on this PC
+/*.gdb/

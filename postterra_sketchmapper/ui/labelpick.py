@@ -16,18 +16,36 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 from .. import dimensions as dims
+from ..project import guide_endpoints_3d
 
 MEASURE_COLOUR = "#ffe14d"
+HOVER_COLOUR = "#00e5ff"  # bright cyan hover glow for measurements and guides
 MEASURE_FONT, DIMENSION_FONT, TEXT_FONT = 14, 13, 14  # the font sizes each kind is drawn in
 LABEL_MARGIN = 3  # pixels round the text (pyvista's add_point_labels margin)
-PICK_PIXELS = 4  # a click this close to a label's box picks it
-LINE_PIXELS = 6  # ... or this close to a measurement's line
+PICK_PIXELS = 7  # a click this close to a label's box picks it
+LINE_PIXELS = 10  # ... or this close to a measurement's line
 GUIDE_PIXELS = 8  # ... or this close to a thin dashed guide line / guide point
 KIND_NAMES = {"measure": "Measurement", "dimension": "Dimension", "text": "Text label", "guide": "Guide",
               "gpoint": "Guide point"}  # guides: the Measure tool's construction lines and points
+
+
+def _guide_ray_3d(g: dict) -> tuple[np.ndarray, np.ndarray] | None:
+    """(origin_3d, unit_dir_3d) for either a 3D guide ``{"p3", "u3"}`` or a legacy 2D guide ``{"p", "u", "z"}``."""
+    if g.get("p3") is not None and g.get("u3") is not None:
+        a = np.asarray(g["p3"], float).ravel()[:3]
+        u = np.asarray(g["u3"], float).ravel()[:3]
+    elif "p" in g and "u" in g:
+        a = np.array([*np.asarray(g["p"], float).ravel()[:2], float(g.get("z", 0.0)) + 0.03], float)
+        u = np.array([*np.asarray(g["u"], float).ravel()[:2], 0.0], float)
+    else:
+        return None
+    un = float(np.linalg.norm(u))
+    if un < 1e-9 or not np.all(np.isfinite(a)) or not np.all(np.isfinite(u)):
+        return None
+    return a, u / un
 
 
 def text_size(text: str, font_size: int, dpi: int) -> tuple[float, float]:
@@ -76,6 +94,9 @@ class LabelPick:
 
     _label_pick = None  # (kind, index, the undo state it was picked in): any change or undo lets it go
     _guide_picks = None  # (line_indices, point_indices, undo key): several guides selected by a box / lasso
+    _measure_picks = None  # (measure_indices, undo key): several measurements selected by Ctrl+click / box / lasso
+    _hover_label = None  # (kind, index) currently hovered in Select or Eraser mode
+    _hover_label_cursor = False
 
     # ------------------------------------------------------------------ the Measure tool's distances
     @property
@@ -135,6 +156,9 @@ class LabelPick:
             for actor in (line, label):
                 actor.SetVisibility(shown)
             self._measure_names += [f"measure_{i}", f"measure_label_{i}-labels"]  # pyvista adds "-labels"
+        hl = getattr(self, "_hover_label", None)
+        if hl is not None and hl[0] == "measure" and (not shown or hl[1] >= len(self.measurements)):
+            self._clear_label_hover(render=False)
         self._show_label_pick(render=False)
         if render:
             self.plotter.render()
@@ -209,12 +233,10 @@ class LabelPick:
             if dd <= tol + 3 and (best is None or (0, dd) < best[0]):
                 best = ((0, dd), ("gpoint", i))
         for i, g in enumerate(getattr(prj, "guides", [])):
-            a = np.array([*np.asarray(g["p"], float)[:2], float(g["z"]) + 0.03])
-            u = np.array([*np.asarray(g["u"], float)[:2], 0.0])
-            un = float(np.linalg.norm(u))
-            if un < 1e-9:
+            ray = _guide_ray_3d(g)
+            if ray is None:
                 continue
-            u = u / un
+            a, u = ray
             b = float(u @ d)
             if 1.0 - b * b < 1e-9:
                 continue  # seen end on
@@ -228,6 +250,12 @@ class LabelPick:
             if dd <= tol and (best is None or (1, dd) < best[0]):
                 best = ((1, dd), ("guide", i))
         return best
+
+    def _guide_segment_3d(self, g: dict, reach: float) -> tuple[np.ndarray, np.ndarray]:
+        """3D segment endpoints ``(pa, pb)`` for either a 3D guide ``{"p3", "u3"}`` or a legacy 2D guide."""
+        if g.get("p3") is not None and g.get("u3") is not None:
+            return guide_endpoints_3d(g, reach=reach)
+        return self._guide_line_points(g["p"], g["u"], g.get("z", 0.0), reach)
 
     def guides_in_box(self, ren, rect, crossing: bool = False) -> tuple[list[int], list[int]]:
         """(guide line indices, guide point indices) hit by selection box *rect* (x0, y0, x1, y1) or Lasso polygon.
@@ -249,7 +277,10 @@ class LabelPick:
         reach = self._guide_reach() if guides else 0.0
         hit_lines, hit_points = [], []
         for i, g in enumerate(guides):
-            pa, pb = self._guide_line_points(g["p"], g["u"], g["z"], reach)
+            try:
+                pa, pb = self._guide_segment_3d(g, reach)
+            except (KeyError, TypeError, ValueError):
+                continue
             if not parallel:
                 da = float(np.dot(pa - eye, ahead)) - near
                 db = float(np.dot(pb - eye, ahead)) - near
@@ -272,7 +303,58 @@ class LabelPick:
                 hit_points.append(i)
         return hit_lines, hit_points
 
-    # ------------------------------------------------------------------ picking one
+    def measures_in_box(self, ren, rect, crossing: bool = False) -> list[int]:
+        """Measurement indices hit by selection box *rect* ``(x0, y0, x1, y1)`` or Lasso polygon.
+        Tests both the projected 2D measurement line ``(sa, sb)`` and its midpoint label box."""
+        from shapely.geometry import LineString, box
+        from ..gui import _world_to_display
+
+        if not self._measures_shown():
+            return []
+        ms = self.measurements
+        if not ms:
+            return []
+        b = rect if hasattr(rect, "covers") else box(*rect)
+        rw = ren.GetRenderWindow()
+        dpi = rw.GetDPI() if rw is not None else 72
+        cam = ren.GetActiveCamera()
+        parallel = bool(cam.GetParallelProjection())
+        eye = np.asarray(cam.GetPosition(), float)
+        ahead = np.asarray(cam.GetDirectionOfProjection(), float)
+        near = 0.05
+        hits = []
+        for i, (a, b3, dist) in enumerate(ms):
+            matched = False
+            pa, pb = a.copy(), b3.copy()
+            seg_ok = True
+            if not parallel:
+                da = float(np.dot(pa - eye, ahead)) - near
+                db = float(np.dot(pb - eye, ahead)) - near
+                if da <= 0.0 and db <= 0.0:
+                    seg_ok = False
+                elif da < 0.0:
+                    pa = pa + (pb - pa) * (-da / (db - da))
+                elif db < 0.0:
+                    pb = pb + (pa - pb) * (-db / (da - db))
+            if seg_ok:
+                sa = _world_to_display(self.plotter, pa, ren)
+                sb = _world_to_display(self.plotter, pb, ren)
+                seg = LineString([sa, sb])
+                if b.intersects(seg) if crossing else b.covers(seg):
+                    matched = True
+            if not matched:
+                mid = 0.5 * (a + b3)
+                if parallel or float(np.dot(mid - eye, ahead)) > near:
+                    mx, my = _world_to_display(self.plotter, mid, ren)
+                    x0, x1, y0, y1 = label_box((mx, my), f"{dist:.2f} m", MEASURE_FONT, dpi)
+                    lbox = box(x0, y0, x1, y1)
+                    if b.intersects(lbox) if crossing else b.covers(lbox):
+                        matched = True
+            if matched:
+                hits.append(i)
+        return hits
+
+    # ------------------------------------------------------------------ picking one / many
     def _label_key(self):
         prj = self.project
         return id(prj), id(prj._undo[-1]) if prj._undo else None, len(prj._redo)
@@ -290,6 +372,20 @@ class LabelPick:
         n = {"measure": len(prj.measurements), "dimension": len(prj.dimensions), "text": len(prj.annotations),
              "guide": len(getattr(prj, "guides", ())), "gpoint": len(getattr(prj, "guide_points", ()))}[kind]
         return (kind, i) if 0 <= i < n else None
+
+    def selected_measurements_now(self) -> list[int]:
+        """Selected measurement indices, whether picked by click, Ctrl+click toggle, or selection box/lasso."""
+        sel = self.selected_label_now()
+        if sel is not None:
+            return [sel[1]] if sel[0] == "measure" else []
+        picks = getattr(self, "_measure_picks", None)
+        if picks is None:
+            return []
+        indices, key = picks
+        if key != self._label_key() or self._has_selection():
+            return []
+        nm = len(getattr(self.project, "measurements", ()))
+        return [i for i in indices if 0 <= i < nm]
 
     def selected_guides_now(self) -> tuple[list[int], list[int]]:
         """Selected (guide line indices, guide point indices), whether picked by click or selection box."""
@@ -322,11 +418,32 @@ class LabelPick:
         self.bld_list.clearSelection()
         self._clear_model_selection()
         self._guide_picks = None
+        self._measure_picks = None
         self._label_pick = (kind, int(i), self._label_key())
         self._show_label_pick()
         self._update_edit_actions()  # Delete is greyed out with nothing selected
         self.statusBar().showMessage(f"Selected {KIND_NAMES[kind].lower()} {self._label_text(kind, i)} · Delete or "
                                      "the Eraser removes it")
+        return True
+
+    def select_measurements(self, indices) -> bool:
+        """Pick one or more measurements (e.g. from Ctrl+click or a selection box/lasso)."""
+        nm = len(getattr(self.project, "measurements", ()))
+        ms = sorted({int(i) for i in indices if 0 <= int(i) < nm})
+        if not ms:
+            self.drop_label_pick()
+            return False
+        if len(ms) == 1:
+            return self.select_label("measure", ms[0])
+        self.selected_roof = None
+        self.bld_list.clearSelection()
+        self._clear_model_selection()
+        self._label_pick = None
+        self._guide_picks = None
+        self._measure_picks = (tuple(ms), self._label_key())
+        self._show_label_pick()
+        self._update_edit_actions()
+        self.statusBar().showMessage(f"Selected {len(ms)} measurement(s) · Delete removes them")
         return True
 
     def select_guides(self, line_indices, point_indices=()) -> bool:
@@ -345,6 +462,7 @@ class LabelPick:
         self.bld_list.clearSelection()
         self._clear_model_selection()
         self._label_pick = None
+        self._measure_picks = None
         self._guide_picks = (tuple(lines), tuple(points), self._label_key())
         self._show_label_pick()
         self._update_edit_actions()
@@ -352,27 +470,147 @@ class LabelPick:
         self.statusBar().showMessage(f"Selected {n} guide(s) · Delete removes them")
         return True
 
-    def select_label_at(self, x, y) -> bool:
-        """The Select tool's click: on a label it picks that label; anywhere else a picked label goes (and the click
-        goes on to the buildings and models)."""
+    def select_measurements_and_guides(self, measure_indices, line_indices=(), point_indices=()) -> bool:
+        """Pick measurements and guides together from a selection box/lasso."""
+        prj = self.project
+        ms = sorted({int(i) for i in measure_indices if 0 <= int(i) < len(getattr(prj, "measurements", ()))})
+        lines = sorted({int(i) for i in line_indices if 0 <= int(i) < len(getattr(prj, "guides", ()))})
+        points = sorted({int(i) for i in point_indices if 0 <= int(i) < len(getattr(prj, "guide_points", ()))})
+        if not ms:
+            return self.select_guides(lines, points)
+        if not lines and not points:
+            return self.select_measurements(ms)
+        self.selected_roof = None
+        self.bld_list.clearSelection()
+        self._clear_model_selection()
+        key = self._label_key()
+        self._label_pick = None
+        self._measure_picks = (tuple(ms), key)
+        self._guide_picks = (tuple(lines), tuple(points), key)
+        self._show_label_pick()
+        self._update_edit_actions()
+        ng = len(lines) + len(points)
+        self.statusBar().showMessage(f"Selected {len(ms)} measurement(s) and {ng} guide(s) · Delete removes them")
+        return True
+
+    def select_label_at(self, x, y, toggle: bool = False) -> bool:
+        """The Select tool's click: on a label it picks that label (or with *toggle* adds/removes measurements in
+        the highlighted set); anywhere else a picked label goes (and the click goes on to buildings and models)."""
         hit = self.label_at(x, y)
         if hit is None:
             self.drop_label_pick()
             return False
+        if toggle and hit[0] == "measure":
+            cur = set(self.selected_measurements_now())
+            idx = int(hit[1])
+            if idx in cur:
+                cur.remove(idx)
+            else:
+                cur.add(idx)
+            if not cur:
+                self.drop_label_pick()
+                return True
+            return self.select_measurements(cur)
         return self.select_label(*hit)
 
     def drop_label_pick(self, render=True):
         """No label picked any more (a click elsewhere, Present)."""
-        if self._label_pick is not None or getattr(self, "_guide_picks", None) is not None:
+        if (self._label_pick is not None
+                or getattr(self, "_guide_picks", None) is not None
+                or getattr(self, "_measure_picks", None) is not None):
             self._label_pick = None
             self._guide_picks = None
+            self._measure_picks = None
             self._show_label_pick(render)
             self._update_edit_actions()
+        self._clear_label_hover(render=False)
+
+    def _clear_label_hover(self, render=True):
+        """Clear any live hover highlight over measurements or guides and restore the cursor."""
+        had_actor = "label_hover_line" in getattr(self.plotter, "actors", {})
+        if had_actor:
+            self.plotter.remove_actor("label_hover_line", render=False)
+        had_hover = getattr(self, "_hover_label", None) is not None
+        self._hover_label = None
+        if getattr(self, "_hover_label_cursor", False):
+            self._hover_label_cursor = False
+            interactor = getattr(getattr(self, "plotter", None), "interactor", None)
+            if interactor is not None:
+                interactor.unsetCursor()
+        if render and (had_actor or had_hover):
+            self.plotter.render()
+
+    def _hover_label_update(self, x, y, render=True) -> bool:
+        """Live hover highlight on measurements and guides in Select and Eraser modes."""
+        if getattr(self, "click_mode", None) not in ("select", "eraser") or getattr(self, "is_presenting", False):
+            self._clear_label_hover(render=render)
+            return False
+        prj = getattr(self, "project", None)
+        has_any = prj is not None and (
+            (self._measures_shown() and bool(getattr(prj, "measurements", ())))
+            or bool(getattr(prj, "guides", ()))
+            or bool(getattr(prj, "guide_points", ()))
+        )
+        if not has_any:
+            self._clear_label_hover(render=render)
+            return False
+        hit = self.label_at(x, y)
+        if hit is None or hit[0] not in ("measure", "guide", "gpoint"):
+            self._clear_label_hover(render=render)
+            return False
+        if hit == getattr(self, "_hover_label", None) and "label_hover_line" in self.plotter.actors:
+            return True
+        from ..gui import lines_mesh
+
+        kind, idx = hit
+        if kind == "measure":
+            if not 0 <= idx < len(self.measurements):
+                self._clear_label_hover(render=render)
+                return False
+            a, b, _dist = self.measurements[idx]
+            segs = [np.vstack([a, b])]
+        elif kind == "guide":
+            guides = getattr(prj, "guides", ())
+            if not 0 <= idx < len(guides):
+                self._clear_label_hover(render=render)
+                return False
+            reach = self._guide_reach()
+            try:
+                pa, pb = self._guide_segment_3d(guides[idx], reach)
+            except (KeyError, TypeError, ValueError):
+                self._clear_label_hover(render=render)
+                return False
+            segs = [np.vstack([pa, pb])]
+        else:
+            gpoints = getattr(prj, "guide_points", ())
+            if not 0 <= idx < len(gpoints):
+                self._clear_label_hover(render=render)
+                return False
+            q = np.asarray(gpoints[idx], float)
+            segs = [np.vstack([q - v, q + v]) for v in np.eye(3) * 0.4]
+        self.plotter.remove_actor("label_hover_line", render=False)
+        actor = self.plotter.add_mesh(
+            lines_mesh(segs), color=HOVER_COLOUR, line_width=5, name="label_hover_line",
+            pickable=False, reset_camera=False, lighting=False, render=False,
+        )
+        if hasattr(self, "_pull_line_in_front"):
+            self._pull_line_in_front(actor)
+        interactor = getattr(getattr(self, "plotter", None), "interactor", None)
+        if interactor is not None:
+            interactor.setCursor(QtCore.Qt.PointingHandCursor)
+            self._hover_label_cursor = True
+        self._hover_label = hit
+        if render:
+            self.plotter.render()
+        return True
 
     def _show_label_pick(self, render=True):
-        """The picked label (or guide(s)) drawn over itself in the selection colour."""
+        """The picked label(s), measurement line(s) and/or guide(s) drawn over themselves in the selection colour."""
         self.plotter.remove_actor("label_selection", render=False)
+        self.plotter.remove_actor("label_selection-labels", render=False)
+        self.plotter.remove_actor("label_selection_line", render=False)
         sel = self.selected_label_now()
+        ms = self.selected_measurements_now()
         gl, gp = self.selected_guides_now()
         item = None if sel is None else next((it for it in self._label_items() if it[:2] == sel), None)
         if gl or gp:  # the picked guide(s) in the selection colour
@@ -381,14 +619,43 @@ class LabelPick:
             reach = self._guide_reach() if gl else 0.0
             segs = []
             for idx in gl:
-                g = self.project.guides[idx]
-                segs.append(self._guide_line_points(g["p"], g["u"], g["z"], reach))
+                try:
+                    pa, pb = self._guide_segment_3d(self.project.guides[idx], reach)
+                    segs.append(np.vstack([pa, pb]))
+                except (KeyError, TypeError, ValueError):
+                    continue
             for idx in gp:
                 q = np.asarray(self.project.guide_points[idx], float)
                 segs.extend(np.vstack([q - v, q + v]) for v in np.eye(3) * 0.35)
-            self.plotter.add_mesh(lines_mesh(segs), color=self.view_style.highlight, line_width=3,
-                                  name="label_selection", pickable=False, reset_camera=False, lighting=False)
-        if item is not None:
+            if segs:
+                g_actor = self.plotter.add_mesh(
+                    lines_mesh(segs), color=self.view_style.highlight, line_width=3,
+                    name="label_selection", pickable=False, reset_camera=False, lighting=False, render=False,
+                )
+                if hasattr(self, "_pull_line_in_front"):
+                    self._pull_line_in_front(g_actor)
+        if ms and self._measures_shown():
+            from ..gui import lines_mesh
+
+            measures = self.measurements
+            valid = [idx for idx in ms if 0 <= idx < len(measures)]
+            if valid:
+                m_segs = [np.vstack([measures[idx][0], measures[idx][1]]) for idx in valid]
+                m_actor = self.plotter.add_mesh(
+                    lines_mesh(m_segs), color=self.view_style.highlight, line_width=5,
+                    name="label_selection_line", pickable=False, reset_camera=False, lighting=False, render=False,
+                )
+                if hasattr(self, "_pull_line_in_front"):
+                    self._pull_line_in_front(m_actor)
+                pts = np.array([(measures[idx][0] + measures[idx][1]) / 2 for idx in valid])
+                texts = [f"{measures[idx][2]:.2f} m" for idx in valid]
+                self.plotter.add_point_labels(
+                    pts, texts, name="label_selection", font_size=MEASURE_FONT,
+                    text_color="white", shape_color=self.view_style.highlight,
+                    shape_opacity=1.0, show_points=False, always_visible=True,
+                    reset_camera=False, render=False,
+                )
+        elif item is not None and item[0] != "measure":
             self.plotter.add_point_labels(np.array([item[2]]), [item[3]], name="label_selection", font_size=item[4],
                                           text_color="white", shape_color=self.view_style.highlight,
                                           shape_opacity=1.0, show_points=False, always_visible=True,
@@ -396,7 +663,7 @@ class LabelPick:
         if render:
             self.plotter.render()
 
-    # ------------------------------------------------------------------ removing one
+    # ------------------------------------------------------------------ removing one / many
     def delete_label(self, kind, i) -> bool:
         """Remove label *i* of *kind* (one undo step)."""
         prj = self.project
@@ -415,22 +682,46 @@ class LabelPick:
             self.render_annotations()
         self._label_pick = None
         self._guide_picks = None
+        self._measure_picks = None
+        self._clear_label_hover(render=False)
         self._show_label_pick()
         self._update_edit_actions()
         self.statusBar().showMessage(f"{KIND_NAMES[kind]} {text} erased (Ctrl+Z to undo)")
         return True
 
     def delete_selected_label(self) -> bool:
-        """Delete key: the picked label or guide(s), if any."""
+        """Delete key: the picked label, measurement(s), or guide(s), if any."""
         sel = self.selected_label_now()
         if sel is not None:
             return self.delete_label(*sel)
+        ms = self.selected_measurements_now()
         gl, gp = self.selected_guides_now()
-        if not gl and not gp:
+        if not ms and not gl and not gp:
             return False
+        if ms and (gl or gp):
+            n = self.project.remove_measurements_and_guides(ms, gl, gp)
+            self._measure_picks = None
+            self._guide_picks = None
+            self.render_measurements(render=False)
+            self.render_guides(render=False)
+            self._clear_label_hover(render=False)
+            self._show_label_pick()
+            self._update_edit_actions()
+            self.statusBar().showMessage(f"{n} item(s) erased (Ctrl+Z to undo)")
+            return True
+        if ms:
+            n = self.project.remove_measurements(ms)
+            self._measure_picks = None
+            self.render_measurements(render=False)
+            self._clear_label_hover(render=False)
+            self._show_label_pick()
+            self._update_edit_actions()
+            self.statusBar().showMessage(f"{n} measurement(s) erased (Ctrl+Z to undo)")
+            return True
         n = self.project.remove_guides(gl, gp)
         self._guide_picks = None
-        self.render_guides()
+        self.render_guides(render=False)
+        self._clear_label_hover(render=False)
         self._show_label_pick()
         self._update_edit_actions()
         self.statusBar().showMessage(f"{n} guide(s) erased (Ctrl+Z to undo)")
@@ -443,14 +734,30 @@ class LabelPick:
 
     # ------------------------------------------------------------------ Entity Info
     def _fill_entity_label(self, title, form, box) -> bool:
-        """Entity Info for the picked label or guides (ui/tray.py asks here first); False when none is picked."""
+        """Entity Info for the picked label, measurements, or guides (ui/tray.py asks here first);
+        False when none is picked."""
         sel = self.selected_label_now()
         if sel is None:
+            ms = self.selected_measurements_now()
             gl, gp = self.selected_guides_now()
-            if not gl and not gp:
+            if not ms and not gl and not gp:
                 return False
-            title.setText("Guides")
-            form.addRow("Selected", QtWidgets.QLabel(f"{len(gl) + len(gp)} guide(s)"))
+            if ms and (gl or gp):
+                title.setText("Measurements & Guides")
+                form.addRow("Measurements", QtWidgets.QLabel(f"{len(ms)} measurement(s)"))
+                total = sum(self.measurements[idx][2] for idx in ms if 0 <= idx < len(self.measurements))
+                form.addRow("Total length", QtWidgets.QLabel(f"{total:.3f} m"))
+                form.addRow("Guides", QtWidgets.QLabel(f"{len(gl) + len(gp)} guide(s)"))
+            elif ms:
+                title.setText("Measurements")
+                form.addRow("Selected", QtWidgets.QLabel(f"{len(ms)} measurement(s)"))
+                dists = [self.measurements[idx][2] for idx in ms if 0 <= idx < len(self.measurements)]
+                form.addRow("Total length", QtWidgets.QLabel(f"{sum(dists):.3f} m"))
+                if len(dists) <= 6:
+                    form.addRow("Lengths", QtWidgets.QLabel(", ".join(f"{d:.2f} m" for d in dists)))
+            else:
+                title.setText("Guides")
+                form.addRow("Selected", QtWidgets.QLabel(f"{len(gl) + len(gp)} guide(s)"))
             note = QtWidgets.QLabel("Delete removes them · Ctrl+Z brings them back")
             note.setWordWrap(True)
             note.setProperty("muted", True)
@@ -477,7 +784,12 @@ class LabelPick:
             form.addRow("Label", QtWidgets.QLabel(dims.dimension_text(dm)))
         elif kind == "guide":
             g = prj.guides[i]
-            form.addRow("Height", QtWidgets.QLabel(f"{float(g['z']):.2f} m"))
+            if g.get("p3") is not None and g.get("u3") is not None:
+                p3 = np.asarray(g["p3"], float).ravel()[:3]
+                form.addRow("Origin", QtWidgets.QLabel(f"{p3[0]:.2f}, {p3[1]:.2f}, {p3[2]:.2f} m"))
+                form.addRow("Height", QtWidgets.QLabel(f"{float(p3[2]):.2f} m"))
+            else:
+                form.addRow("Height", QtWidgets.QLabel(f"{float(g.get('z', 0.0)):.2f} m"))
         elif kind == "gpoint":
             q = np.asarray(prj.guide_points[i], float)
             form.addRow("Point", QtWidgets.QLabel(f"{q[0]:.2f}, {q[1]:.2f}, {q[2]:.2f} m"))

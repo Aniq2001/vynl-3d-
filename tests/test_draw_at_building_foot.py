@@ -12,9 +12,6 @@ from postterra_sketchmapper import gui
 def win(qapp):
     w = gui.MainWindow()
     w.synchronous = True
-    w.resize(1400, 900)
-    w.show()
-    qapp.processEvents()
     yield w
     w._may_close = lambda *a: True
     w.close()
@@ -36,7 +33,12 @@ def scene(w, base_z):
     w._after_model_change(select=[])
     a, c = south(b)
     m = (a + c) / 2
-    w.plotter.camera_position = [(m[0] + 3, m[1] - 14, 16), (m[0], m[1], 0), (0, 0, 1)]
+    w.plotter.ren_win.SetSize(1400, 900)
+    cam = w.plotter.camera  # (the first use of it sets a view of its own)
+    cam.SetPosition(m[0] + 3, m[1] - 14, 16)
+    cam.SetFocalPoint(m[0], m[1], 0)
+    cam.SetViewUp(0, 0, 1)
+    w.plotter.renderer.ResetCameraClippingRange()
     w.plotter.render()
     return b, a, c
 

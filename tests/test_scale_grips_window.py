@@ -134,3 +134,16 @@ def test_a_room_stretches_in_its_own_axes(win):
     xs, ys = zip(*new.world_outline())
     assert (min(xs), min(ys), max(xs), max(ys)) == pytest.approx((0, 0, 6, 3), abs=1e-6)
     assert new.height == pytest.approx(h) and new.thickness == pytest.approx(t)
+
+
+def test_the_grips_of_a_turned_building_are_on_its_own_walls(win):
+    from shapely.affinity import rotate
+
+    b = win.project.add_building(rotate(box(0, 0, 10, 6), 25, origin=(0, 0)), 4.0)
+    win._after_model_change(select=[b.id])
+    win.set_mode("scalebld")
+    win._grip_refresh(force=True)
+    P = np.asarray(b.polygon.exterior.coords)[:4, :2]
+    feet = np.array([p[:2] for k, p in win._grip_list if 0 not in k and k[2] == -1])
+    assert len(feet) == 4 and all(np.min(np.linalg.norm(feet - p, axis=1)) < 1e-6 for p in P)
+    assert win._grip_box[2].turn == pytest.approx(25)

@@ -34,22 +34,23 @@ _BOX_EDGES = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0
 
 
 class _Frame:
-    """The box's own axes: the world's, or a room's (turned about its origin, z as it is)."""
+    """The box's own axes: the world's, those of a building turned from them (*turn*, degrees), or a room's (turned
+    about its origin, z as it is)."""
 
-    def __init__(self, room=None):
-        self.room = room
+    def __init__(self, room=None, turn: float = 0.0):
+        self.room, self.turn = room, float(turn)
 
     def world(self, pts) -> np.ndarray:
         pts = np.atleast_2d(np.asarray(pts, float))
         if self.room is None:
-            return pts
+            return pts @ sg.turned(self.turn)[:3, :3].T if self.turn else pts
         xy = np.asarray(self.room.to_world([tuple(p[:2]) for p in pts]), float)
         return np.column_stack([xy, pts[:, 2]])
 
     def local(self, pts) -> np.ndarray:
         pts = np.atleast_2d(np.asarray(pts, float))
         if self.room is None:
-            return pts
+            return pts @ sg.turned(-self.turn)[:3, :3].T if self.turn else pts
         xy = np.asarray(self.room.from_world([tuple(p[:2]) for p in pts]), float)
         return np.column_stack([xy, pts[:, 2]])
 
@@ -125,10 +126,12 @@ class ScaleGrips:
             lo = np.array([*xy.min(axis=0), room.base_z])
             hi = np.array([*xy.max(axis=0), room.base_z + room.height])
             return lo, hi, _Frame(room), room.thickness / 2.0, _ROOM_KEYS
-        bounds = prj._pose_bounds(self._grip_items_pose(target))
+        pose = self._grip_items_pose(target)
+        turn = sg.pose_angle(prj, pose)  # along the building's own walls, not the map's north
+        bounds = prj._pose_bounds(pose, turn)
         if bounds is None:
             return None
-        return np.asarray(bounds[0], float), np.asarray(bounds[1], float), _Frame(), 0.0, None
+        return np.asarray(bounds[0], float), np.asarray(bounds[1], float), _Frame(turn=turn), 0.0, None
 
     def _grip_items_pose(self, target) -> dict:
         """What a stretch of *target* ("items" or a free "roof") starts from (Project.item_pose / roof_pose)."""
@@ -297,7 +300,8 @@ class ScaleGrips:
             if target[0] == "room":
                 sg.stretch_room(prj, target[1], f, st["frame"].world([a])[0][:2], checkpoint=False, base=st["base"])
             else:
-                sg.stretch_items(prj, list(target[1]), list(target[2]), f, a, checkpoint=False, base=st["base"])
+                sg.stretch_items(prj, list(target[1]), list(target[2]), f, a, checkpoint=False, base=st["base"],
+                                 turn=st["frame"].turn)
         except (rm.RoomError, ValueError) as e:
             self.statusBar().showMessage(str(e))
             return False

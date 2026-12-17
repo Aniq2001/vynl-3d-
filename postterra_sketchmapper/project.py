@@ -4334,27 +4334,32 @@ class Project(GroupOps):
                 "labels": _labels_of(self, bids, mids),
                 "groups": {gid: np.array(self.group(gid).matrix, float) for gid in self.groups_within(bids, mids)}}
 
-    def _pose_bounds(self, base) -> tuple | None:
-        """(min xyz, max xyz) of the items in a pose that may move (not locked)."""
+    def _pose_bounds(self, base, turn: float = 0.0) -> tuple | None:
+        """(min xyz, max xyz) of the items in a pose that may move (not locked), on axes turned *turn* degrees."""
+        if turn:
+            from .stretch import turned
+
+            back = turned(-turn)
         lb, lm = self.locked_items()
         lo, hi = [], []
         for bid, b in base.get("buildings", {}).items():
             if bid in lb:
                 continue
-            x0, y0, x1, y1 = b.polygon.bounds
+            x0, y0, x1, y1 = (affinity.rotate(b.polygon, -turn, origin=(0, 0)) if turn else b.polygon).bounds
             lo.append([x0, y0, b.base_z])
             hi.append([x1, y1, max(b.roof_z, b.top_z if b.top_z is not None else b.roof_z)])
         for mid, matrix in base.get("models", {}).items():
             m = self.model(mid)
             if m is None or mid in lm:
                 continue
-            a, b = m._bounds_for(matrix)
+            a, b = m._bounds_for(back @ matrix if turn else matrix)
             lo.append(a)
             hi.append(b)
         for bid, b in base.get("roofs", {}).items():  # a roof alone (roof_pose)
             if bid not in lb and b.roof is not None:
-                lo.append(b.roof.solid.vertices.min(axis=0))
-                hi.append(b.roof.solid.vertices.max(axis=0))
+                V = b.roof.solid.vertices @ back[:3, :3].T if turn else b.roof.solid.vertices
+                lo.append(V.min(axis=0))
+                hi.append(V.max(axis=0))
         if not lo:
             return None
         return np.min(lo, axis=0), np.max(hi, axis=0)

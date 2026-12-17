@@ -171,3 +171,54 @@ def test_a_room_will_not_stretch_into_its_neighbour_or_to_nothing(prj):
     with pytest.raises(rm.RoomError, match="small"):
         st.stretch_room(prj, room.id, (0.05, 1.0, 1.0), (0.0, 0.0))
     assert len(prj._undo) == undo and rm.find(prj.rooms, room.id) == room
+
+
+from postterra_sketchmapper import stretch as sg  # noqa: E402
+
+
+def _turned_house(prj, deg=21.3, roof=True):
+    from shapely.affinity import rotate
+
+    from postterra_sketchmapper.roofs import RoofSpec
+
+    b = prj.add_building(rotate(box(30, 10, 50, 22), deg, origin=(0, 0)), 6.0)
+    if roof:
+        prj.set_roof(b.id, RoofSpec("gable"))
+    return prj.building(b.id)
+
+
+def _in_own_axes(b, deg=21.3):
+    from shapely.affinity import rotate
+
+    return rotate(b.polygon, -deg, origin=(0, 0))
+
+
+@pytest.mark.parametrize("roof", [False, True])
+def test_the_box_of_a_turned_building_lies_along_its_walls_and_a_stretch_keeps_its_corners_square(prj, roof):
+    b = _turned_house(prj, roof=roof)
+    pose = prj.item_pose([b.id], [])
+    turn = sg.pose_angle(prj, pose)
+    assert turn == pytest.approx(21.3, abs=1e-6)
+    lo, hi = prj._pose_bounds(pose, turn)
+    assert np.allclose(lo[:2], (30, 10)) and np.allclose(hi[:2], (50, 22))  # as tight as the building itself
+    before = None if not roof else (b.roof.solid.vertices @ sg.turned(-turn)[:3, :3].T)
+    sg.stretch_items(prj, [b.id], [], (2, 1, 1), (30, 16, 0), turn=turn)
+    b = prj.building(b.id)
+    own = _in_own_axes(b)
+    assert own.bounds == pytest.approx((30, 10, 70, 22)) and own.area == pytest.approx(40 * 12)
+    if roof:
+        after = b.roof.solid.vertices @ sg.turned(-turn)[:3, :3].T
+        assert np.allclose(np.ptp(after[:, 1]), np.ptp(before[:, 1]), atol=1e-6)  # only its own length grew
+        assert np.ptp(after[:, 0]) > 1.8 * np.ptp(before[:, 0])
+    prj.undo()
+    assert _in_own_axes(prj.building(b.id)).bounds == pytest.approx((30, 10, 50, 22))
+
+
+def test_round_things_and_things_turned_differently_keep_the_plain_box(prj):
+    from shapely.geometry import Point
+
+    round_ = prj.add_building(Point(100, 0).buffer(5, 8), 4.0)
+    assert sg.pose_angle(prj, prj.item_pose([round_.id], [])) == 0.0
+    a, b = _turned_house(prj), prj.add_building(box(200, 0, 210, 5), 3.0)
+    assert sg.pose_angle(prj, prj.item_pose([b.id], [])) == 0.0
+    assert sg.pose_angle(prj, prj.item_pose([a.id, b.id], [])) == 0.0

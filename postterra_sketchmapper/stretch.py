@@ -12,12 +12,15 @@ status text, and stretching the project's items (``stretch_items``) or a room in
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, replace
 
 import numpy as np
 
 MIN_FACTOR = 0.01  # a grip never goes through its anchor: things get this small at most
+SQUARE = 0.05  # degrees: turned less than this from the world's axes is square to them
+ALIKE = 1.0  # degrees: things turned this much alike get one box along their walls
 AXIS_NAMES = ("Red", "Green", "Blue")
 _UNIT = re.compile(r"[a-zA-Z'\"′″]")
 
@@ -225,10 +228,54 @@ def describe(f, lo, hi, key, uniform: bool) -> str:
 
 
 # ------------------------------------------------------------------ stretching what is in a project
-def stretch_items(prj, bids, mids, f, a, checkpoint: bool = True, base=None) -> None:
+def turned(degrees: float) -> np.ndarray:
+    """The 4x4 turn about the upright through the origin: from a box's own axes to the world's."""
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    m = np.eye(4)
+    m[:2, :2] = [[c, -s], [s, c]]
+    return m
+
+
+def wall_angle(poly) -> float:
+    """The direction (degrees) of a footprint's longest wall; 0 for a round one, whose walls go every way."""
+    P = np.asarray(poly.simplify(0.02).exterior.coords, float)[:, :2]
+    d = np.diff(P, axis=0)
+    long = np.hypot(d[:, 0], d[:, 1])
+    if not len(long) or long.max() < 1e-6:
+        return 0.0
+    a = np.arctan2(d[:, 1], d[:, 0])
+    k = int(np.argmax(np.round(long, 3)))
+    along = np.abs((np.degrees(a - a[k]) + 45.0) % 90.0 - 45.0) < 5.0  # parallel or square to it
+    return math.degrees(float(a[k])) if long[along].sum() >= 0.5 * long.sum() else 0.0
+
+
+def pose_angle(prj, base) -> float:
+    """How far (degrees, -45 to 45) the things of a pose stand turned from the world's axes, so that Scale's box lies
+    along their walls. 0 when they are square to the axes, or turned differently from each other."""
+    def quarter(a):
+        return (float(a) + 45.0) % 90.0 - 45.0
+
+    def yaw(m):
+        return quarter(math.degrees(math.atan2(m[1][0], m[0][0])))
+
+    groups = [m for m in base.get("groups", {}).values()]
+    if len(groups) == 1 and abs(yaw(groups[0])) > SQUARE:
+        return yaw(groups[0])  # a component turned as a whole: its own axes
+    found = [quarter(wall_angle(b.polygon)) for b in base.get("buildings", {}).values()]
+    found += [quarter(wall_angle(b.roof.solid.footprint())) for b in base.get("roofs", {}).values()
+              if b.roof is not None]
+    found += [yaw(m) for m in base.get("models", {}).values()]
+    if not found or any(abs(quarter(a - found[0])) > ALIKE for a in found):
+        return 0.0
+    return found[0] if abs(found[0]) > SQUARE else 0.0
+
+
+def stretch_items(prj, bids, mids, f, a, checkpoint: bool = True, base=None, turn: float = 0.0) -> None:
     """Stretch buildings, models and the groups they are in by *f* about *a* (one undo step with *checkpoint*; from
-    *base*, Project.item_pose, during a drag)."""
+    *base*, Project.item_pose, during a drag). *turn*: along axes turned so many degrees, *a* being on those."""
     m = matrix(f, a)
+    if turn:
+        m = turned(turn) @ m @ turned(-turn)
     prj._transform_items(bids, mids, lambda _base: m, checkpoint, base)
 
 

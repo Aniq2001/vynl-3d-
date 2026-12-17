@@ -15,6 +15,8 @@ from .compact import weld
 
 AXES = {"x": 0, "y": 1, "z": 2}
 MOST = 600_000  # triangles
+ACROSS = 12  # at most so many pieces across a twisted face
+SOFT = 40.0  # degrees: folds up to this look round after Bend and Twist, so the steps don't show
 
 
 def sliced(T, UV, tag, axis: int, cuts) -> tuple:
@@ -134,7 +136,13 @@ class Warp:
         F = np.asarray(p.faces, np.int64)
         T = np.asarray(p.vertices, float)[F]
         UV = None if p.uv is None else np.asarray(p.uv, float)[F]
-        T, UV, _tag = sliced(T, UV, np.zeros(len(F), np.int64), self.a, self.cuts())
+        tag = np.zeros(len(F), np.int64)
+        T, UV, tag = sliced(T, UV, tag, self.a, self.cuts())
+        if self.kind == "twist":  # a twisted strip is not flat: about square pieces instead of long splinters
+            for i in (self.t, self.o):
+                wide = float(self.hi[i] - self.lo[i])
+                n = int(np.clip(round(wide * self.steps / self.long), 1, ACROSS))
+                T, UV, tag = sliced(T, UV, tag, i, [float(self.lo[i] + wide * k / n) for k in range(1, n)])
         V = self(T).reshape(-1, 3)
         V, F, uv = weld(np.round(V, 9), np.arange(len(V)).reshape(-1, 3), None if UV is None else UV.reshape(-1, 2))
         return replace(p, vertices=V, faces=F, uv=uv)
@@ -210,4 +218,6 @@ def apply(prj, bids, mids, kind: str, axis: str = "", amount: float = 0.0, steps
             out.append(m.id)
         for i, m, parts in walls:
             out.append(_instead_of_building(prj, i, m, parts))
+        if kind != "taper":
+            prj.soft_models = {**{i: SOFT for i in out if not ln.is_lines(prj.model(i))}, **prj.soft_models}
     return {"models": out, "buildings": len(walls)}

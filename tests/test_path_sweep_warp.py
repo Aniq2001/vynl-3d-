@@ -139,3 +139,17 @@ def test_a_building_a_line_and_one_step(prj):
             warp.apply(prj, [b.id], [], "twist", **bad)
     with pytest.raises(ValueError, match="Select"):
         warp.apply(prj, [], [], "twist", "z", 5)
+
+
+def test_a_twist_has_no_splinters_and_looks_round_and_undo_takes_both_back():
+    prj = Project()
+    b = prj.add_building(box(0, 0, 6, 6), 6.0)
+    (mid,) = warp.apply(prj, [b.id], [], "twist", "z", 60.0, 12)["models"]
+    V, F = prj.model(mid).world_mesh()
+    T = V[F]
+    wall = np.ptp(T[:, :, 2], axis=1) > 0.01
+    sides = np.linalg.norm(T[wall] - np.roll(T[wall], 1, axis=1), axis=2)
+    assert sides.max() < 1.0  # it was the whole wall, 6 m
+    assert prj.soft_models == {mid: warp.SOFT}
+    prj.undo()
+    assert not prj.models and not prj.soft_models and [x.id for x in prj.buildings] == [b.id]

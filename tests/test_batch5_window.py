@@ -202,7 +202,7 @@ def test_slanted_views_end_when_the_view_turns(win, house):
     cam.Azimuth(10)
     win.plotter.render()
     assert tuple(cam.GetViewShear()) == (0.0, 0.0, 1.0)
-    assert win.run_command("OBLIQUE MILITARY") and tuple(cam.GetViewShear())[1] == pytest.approx(1)
+    assert win.run_command("OBLIQUE MILITARY") and cam.GetViewShear()[1] == pytest.approx(-1)
     o, x, y, z = (at(p) for p in ((0, 0, 0), (2, 0, 0), (0, 2, 0), (0, 0, 2)))
     assert (x - o) @ (y - o) == pytest.approx(0, abs=0.02 * one ** 2)  # the plan stays a true plan
     assert (z - o)[1] > 0 and (z - o)[0] == pytest.approx(0, abs=1)

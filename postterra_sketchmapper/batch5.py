@@ -295,10 +295,10 @@ OBLIQUE = {
 
 
 def oblique_shear(name: str) -> tuple:
-    """(sideways, up): how far the picture moves for each metre towards the eye. In the front views what lies behind goes
+    """(sideways, up): the camera's view shear (VTK takes it off for each metre towards the eye). In the front views what lies behind goes
     right and up; in the military ones (a true plan) what is higher goes up."""
     view, _turn, slant, length = OBLIQUE[name]
-    a, way = math.radians(slant), -1.0 if view == "Front" else 1.0
+    a, way = math.radians(slant), 1.0 if view == "Front" else -1.0
     return way * length * math.cos(a), way * length * math.sin(a)
 
 

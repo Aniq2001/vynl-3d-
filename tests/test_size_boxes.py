@@ -237,25 +237,17 @@ def test_arrow_keys_in_the_box_do_not_nudge_the_building(live):
 
 def test_a_building_hidden_by_its_labels_can_still_be_moved(win):
     """Small on the screen: in Move the press goes to the building, in Select the labels can still be typed into."""
-    b = win.project.buildings[0]
-    win._set_selection({b.id}, set())
-    cam = win.plotter.camera
-    x0, y0, x1, y1 = b.polygon.bounds
-    mid = ((x0 + x1) / 2, (y0 + y1) / 2, b.z_base + b.height)
+    def zoom(px):
+        win._label_display = lambda p: (float(p[0]) * px, float(p[1]) * px)
 
-    def labelled(far):
-        cam.focal_point = mid
-        cam.position = (mid[0], mid[1] - far, mid[2] + far)
-        win.plotter.renderer.ResetCameraClippingRange()
-        box = next(v for v in win._size_boxes if v.kind == "side")
-        rect = next(r for v, r in win._size_box_rects() if v is box)
-        return (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2, win._label_display(mid)
-
-    *_, (mx, my) = labelled(2000.0)
+    zoom(3)  # 30 x 21 pixels: the labels hide it
+    x, y = win._label_display((5, 3.5))
     win.click_mode = "select"
-    assert any(r[0] <= mx <= r[2] and r[1] <= my <= r[3] for _, r in win._size_box_rects()), "labels are over it"
-    assert win._size_box_at(mx, my) is not None
+    assert win._size_box_at(x, y) is not None
+    for mode in ("movebld", "rotatebld", "scalebld"):
+        win.click_mode = mode
+        assert win._size_box_at(x, y) is None and not win._size_box_press(x, y), mode
     win.click_mode = "movebld"
-    assert win._size_box_at(mx, my) is None and not win._size_box_press(mx, my)
-    lx, ly, _ = labelled(40.0)  # near: the labels take the press as before
-    assert win._size_box_at(lx, ly) is not None
+    assert win._size_box_at(45, 14) is not None  # the part of a label beside the building still takes the press
+    zoom(PX)  # near: the labels take the press as before
+    assert win._size_box_at(5 * PX + 12, 5) is not None

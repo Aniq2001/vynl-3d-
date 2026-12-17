@@ -1,0 +1,69 @@
+"""One place where later groups of functions join the window: their menu entries, and their typed commands.
+
+Each group is a window part with one entry point, _install_<group>(self), that adds its actions to the menus that are
+already there and returns (specs, runners): specs a list of (name, "aliases", help, title) and runners {name: f(text)}.
+MoreTools calls the entry points once the window is built, and gives the names to the command line, its completion
+and HELP. A group that fails to start is left out with a line in the log: the rest of the window still opens."""
+from __future__ import annotations
+
+import logging
+
+from .. import cad
+
+log = logging.getLogger(__name__)
+
+PARTS: tuple = ()  # the window parts with an entry point, in menu order
+ENTRY_POINTS: tuple = ()
+
+
+class MoreTools(*PARTS):
+    def _init_more_tools(self):
+        self._more_specs: list[tuple] = []
+        self._more_runners: dict = {}
+        for name in ENTRY_POINTS:
+            try:
+                specs, runners = getattr(self, name)()
+            except Exception:  # noqa: BLE001 - one group must not keep the window from opening
+                log.exception("%s could not start", name)
+                continue
+            for spec in specs:
+                self._add_more_command(spec, runners[spec[0]])
+        self._em_refresh_completer()
+
+    def _add_more_command(self, spec, run):
+        name, aliases, *_ = spec
+        for word in (name, *aliases.split()):
+            if cad.resolve_command(word) is not None and cad.resolve_command(word).name == word:
+                log.warning("the command %s is there already", word)
+                continue
+            self._more_runners[word.lower()] = (name, run)
+        self._more_specs.append(tuple(spec))
+
+    def _em_refresh_completer(self) -> None:
+        super()._em_refresh_completer()
+        edit = getattr(getattr(self, "cmd_bar", None), "edit", None)
+        if edit is None or not getattr(self, "_more_runners", None):
+            return
+        mgr = getattr(self, "plugin_manager", None)
+        edit.set_extra_commands([*(mgr.all_commands() if mgr is not None else ()), *self._more_runners])
+
+    def run_command(self, text) -> bool:
+        head, _, rest = str(text).strip().partition(" ")
+        found = getattr(self, "_more_runners", {}).get(head.lower())
+        if found is None:
+            return super().run_command(text)
+        if self.is_presenting:
+            return False
+        name, run = found
+        self.cancel_command(quiet=True)
+        self._last_cmd = name
+        self.cmd_bar.log(f"Command: {name.upper()}" + (f" {rest.strip()}" if rest.strip() else ""))
+        run(rest.strip())
+        self._cmd_finished()
+        return True
+
+    def _cmd_help(self):
+        super()._cmd_help()
+        for name, aliases, text, *_ in getattr(self, "_more_specs", ()):
+            short = f" ({', '.join(aliases.split())})" if aliases else ""
+            self.cmd_bar.log(f"  {name.upper()}{short} - {text}")

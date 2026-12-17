@@ -99,7 +99,7 @@ class SizeBoxes:
         if b is None:
             return False
         bx0, by0, bx1, by1 = b.polygon.bounds
-        z0, z1 = b.z_base, b.z_base + b.height
+        z0, z1 = b.base_z, b.base_z + b.height
         px = np.array([self._label_display((u, v, z)) for u in (bx0, bx1) for v in (by0, by1) for z in (z0, z1)])
         (x0, y0), (x1, y1) = px.min(axis=0), px.max(axis=0)
         if not (x0 <= x <= x1 and y0 <= y <= y1):

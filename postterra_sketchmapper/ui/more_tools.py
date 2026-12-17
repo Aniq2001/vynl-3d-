@@ -9,11 +9,12 @@ from __future__ import annotations
 import logging
 
 from .. import cad
+from .more_files import MoreFiles
 
 log = logging.getLogger(__name__)
 
-PARTS: tuple = ()  # the window parts with an entry point, in menu order
-ENTRY_POINTS: tuple = ()
+PARTS: tuple = (MoreFiles,)  # the window parts with an entry point, in menu order
+ENTRY_POINTS: tuple = ("_install_more_files",)
 
 
 class MoreTools(*PARTS):

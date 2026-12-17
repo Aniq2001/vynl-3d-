@@ -65,6 +65,7 @@ KNOWN_KEYS = frozenset({
     "display_unit", "storeys", "active_storey_id",
     "pbr_overrides", "scene_lights", "lighting_preset",
     "section_planes", "section_plane", "section_fill_enabled", "section_fill_color",
+    "ifc_types", "ifc_seed",
 })
 DEFAULT_SECTION_FILL_COLOR = "#262b33"
 DEFAULT_LAYER = "0"
@@ -958,6 +959,8 @@ class Project(GroupOps):
         self.textures: dict[str, SurfaceTexture] = {}  # surface name -> texture, all buildings
         self.building_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> overrides
         self.building_face_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> {face_key: tex}
+        self.ifc_types: dict[tuple, str] = {}  # ("building" | "model", id) -> IFC element type (ifc_export.py)
+        self.ifc_seed = ""  # the design's own number: the same thing keeps its GUID in every IFC file
         self.pbr_overrides: dict[str, dict] = {}  # surface/building/face/model key -> PBRProperties dict
         self.scene_lights: list[scene_lighting.SceneLight] = []  # architectural 3D light fixtures
         self.lighting_preset: str = scene_lighting.DEFAULT_LIGHTING_PRESET  # Daylight / Golden Hour / Evening Dusk / Night Interior
@@ -1043,6 +1046,7 @@ class Project(GroupOps):
             "auto_geotiff_follow": bool(self.auto_geotiff_follow),
             "stickers": [_copy_sticker(st) for st in self.stickers],
             "colors": dict(self.colors),
+            "ifc_types": dict(self.ifc_types),
             "models": [_copy_model(m) for m in self.models],
             "layers": [replace(lay) for lay in self.layers],
             "current_layer": self.current_layer,
@@ -1073,6 +1077,7 @@ class Project(GroupOps):
         }
 
     def _restore(self, s: dict):
+        self.ifc_types = dict(s.get("ifc_types", {}))
         self.buildings = [replace(b) for b in s["buildings"]]
         self.building_mesh = s["building_mesh"]
         self.textures = dict(s["textures"])
@@ -1271,6 +1276,7 @@ class Project(GroupOps):
         self._redo.clear()
 
     def _reset_models_and_layers(self):
+        self.ifc_types, self.ifc_seed = {}, ""
         self.compact = None
         self.models = []
         self.groups = []
@@ -3990,6 +3996,8 @@ class Project(GroupOps):
         self.attached = {m: b for m, b in self.attached.items() if m not in mids and b not in bids}
         self.buildings = [b for b in self.buildings if b.id not in bids]
         self.models = [m for m in self.models if m.id not in mids]
+        gone = {"building": bids, "model": mids}  # a new thing can get the number of a deleted one
+        self.ifc_types = {k: v for k, v in self.ifc_types.items() if k[1] not in gone.get(k[0], ())}
         self.stickers = [st for st in self.stickers if st.building_id not in bids and st.model_id not in mids]
         for bid in bids:
             self.building_textures.pop(bid, None)
@@ -4471,6 +4479,8 @@ class Project(GroupOps):
                 self.buildings.append(nb)
                 bmap[b.id] = nb.id
                 new_b.append(nb.id)
+                if ("building", b.id) in self.ifc_types:
+                    self.ifc_types["building", nb.id] = self.ifc_types["building", b.id]
                 if b.id in self.building_textures:
                     self.building_textures[nb.id] = dict(self.building_textures[b.id])
                 if b.id in self.building_face_textures:
@@ -4484,6 +4494,8 @@ class Project(GroupOps):
                 self.models.append(nm)
                 mmap[m.id] = nm.id
                 new_m.append(nm.id)
+                if ("model", m.id) in self.ifc_types:
+                    self.ifc_types["model", nm.id] = self.ifc_types["model", m.id]
             for st in src_st:
                 c, n = _transform_sticker_frame(a, st.center, st.normal)
                 self.stickers.append(replace(st, center=c, normal=n, width=st.width * scale,
@@ -6057,6 +6069,12 @@ class Project(GroupOps):
             doc["storeys"] = st_mod.storeys_to_doc(self.storeys)
         if self.active_storey_id is not None and self.storey(self.active_storey_id) is not None:
             doc["active_storey_id"] = int(self.active_storey_id)
+        if self.ifc_types:
+            from .ifc_export import types_to_doc
+
+            doc["ifc_types"] = types_to_doc(self.ifc_types)
+        if self.ifc_seed:
+            doc["ifc_seed"] = self.ifc_seed
         if self.pbr_overrides:
             doc["pbr_overrides"] = copy.deepcopy(self.pbr_overrides)
         if self.scene_lights:
@@ -6136,6 +6154,7 @@ class Project(GroupOps):
         prj.active_storey_id = (int(raw_active) if isinstance(raw_active, (int, float))
                                 and not isinstance(raw_active, bool)
                                 and prj.storey(int(raw_active)) is not None else None)
+        prj.ifc_types, prj.ifc_seed = _ifc_from_doc(doc)
         prj.pbr_overrides = _pbr_overrides_from_doc(doc.get("pbr_overrides"))
         prj.scene_lights = _scene_lights_from_doc(doc.get("scene_lights"))
         prj.lighting_preset = scene_lighting.normalize_lighting_preset(doc.get("lighting_preset"))
@@ -6288,6 +6307,7 @@ class Project(GroupOps):
             prj.active_storey_id = (int(raw_active) if isinstance(raw_active, (int, float))
                                     and not isinstance(raw_active, bool)
                                     and prj.storey(int(raw_active)) is not None else None)
+            prj.ifc_types, prj.ifc_seed = _ifc_from_doc(doc)
             prj.pbr_overrides = _pbr_overrides_from_doc(doc.get("pbr_overrides"))
             prj.scene_lights = _scene_lights_from_doc(doc.get("scene_lights"))
             prj.lighting_preset = scene_lighting.normalize_lighting_preset(doc.get("lighting_preset"))
@@ -6468,6 +6488,15 @@ def _axes_from(value):
     rad = math.radians(angle)
     c, s = math.cos(rad), math.sin(rad)
     return _axes_frame_3d(origin, (c, s, 0.0), (-s, c, 0.0), (0.0, 0.0, 1.0))
+
+
+def _ifc_from_doc(doc) -> tuple:
+    """(element types, the design's number for GUIDs) of a project file."""
+    if not doc.get("ifc_types") and not doc.get("ifc_seed"):
+        return {}, ""
+    from .ifc_export import types_from_doc
+
+    return types_from_doc(doc.get("ifc_types")), str(doc.get("ifc_seed") or "")
 
 
 def _pbr_overrides_from_doc(raw) -> dict[str, dict]:

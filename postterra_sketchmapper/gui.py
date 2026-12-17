@@ -101,6 +101,7 @@ from .ui.freemove_tools import FreeMoveTools
 from .ui.rectaxes import RectAxes
 from . import rectdraw
 from .ui.selectmove import SelectMove
+from .ui.more_tools import MoreTools
 from .ui.safe_save import SafeSave  # Ctrl+S, Save as, the backup and the automatic copies
 from .ui.stickertools import StickerTools  # placed stickers: select again, move, grips, Stickers in scene
 from .ui.sizeboxes import SizeBox, SizeBoxes
@@ -486,7 +487,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(MoreTools, ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SafeSave, SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
@@ -697,6 +698,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, LightingTools, Esca
         self._init_large_tool_set()  # SketchUp's Large Tool Set, ☰ View › Toolbars (ui/large_toolset.py)
         self._init_default_tray()  # SketchUp's Default Tray, ☰ Window › Default Tray (ui/default_tray.py)
         self._init_toolbar_customizer()  # Custom icon size (px) & icon arrangement (ui/toolbar_customize.py)
+        self._init_more_tools()  # later groups of functions: files, editing, measuring, looks (ui/more_tools.py)
         self.apply_ui_theme(self._start_theme, by_calendar=self._calendar_pid is not None)
         # a window left open over the change of month follows the calendar (the festive themes)
         self._calendar_timer = QtCore.QTimer(self, interval=10 * 60 * 1000, timeout=self.follow_calendar)

@@ -87,7 +87,11 @@ def sun_turned(prj, vec):
     its real-world coordinates lie."""
     loc = getattr(prj, "location", None)
     if loc is None or not loc.is_set:
-        return vec
+        own = (getattr(prj, "panel_data", None) or {}).get("north")  # aimed with the North tool
+        if not own:
+            return vec
+        x, y = unturn_xy(float(vec[0]), float(vec[1]), float(own))
+        return np.array([x, y, float(vec[2])], float)
     try:
         north = float(prj.geo_frame().north_azimuth([0.0, 0.0]))
     except Exception:  # noqa: BLE001 - a place that cannot be worked out: as before

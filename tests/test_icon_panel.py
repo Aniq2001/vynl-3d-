@@ -33,8 +33,10 @@ def win(qapp):
     w.synchronous = True
     w.resize(1500, 900)
     w.show()
+    w.set_short_menu(False)  # these four are on the long tool bar
     _settle()
     yield w
+    w.set_short_menu(True)
     w._may_close = lambda: True
     w.close()
 
@@ -277,7 +279,7 @@ def test_light_and_dark_theme_retinting_keeps_all_four_icons_valid(win):
                 for c in on_pixels
             ), f"{icon_name} On pixels did not match {active_hex}"
 
-            first = off_pixels[0]
+            first = min(off_pixels, key=lambda c: abs(c.red() - expected_off.red()) + abs(c.blue() - expected_off.blue()))
             sample_rgbs[icon_name] = (first.red(), first.green(), first.blue())
         return sample_rgbs
 

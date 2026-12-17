@@ -418,6 +418,9 @@ class MenuPanel(QtWidgets.QWidget):
     def popup(self, anchor: QtWidgets.QWidget, text: str = "") -> None:
         """Open under *anchor* (left edges lined up), on the last used section, with the search box ready."""
         self.sections = read_menu(self.menu)
+        if getattr(self, "arrange", None) is not None:
+            self.sections = self.arrange(self.sections)
+        self.resize(720, max(520, 132 + 38 * len(self.sections)))  # every section's name shows
         self._drop_pages()
         self.current = min(self.current, max(len(self.sections) - 1, 0))
         self._build_side()

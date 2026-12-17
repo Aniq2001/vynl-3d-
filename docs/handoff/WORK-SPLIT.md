@@ -3,6 +3,11 @@
 Read this first, and write your line here before you edit. One writer per file at a time.
 Auto-sync commits every 5 minutes and live update ships each commit to installed copies, so every save must leave the app working.
 
+## Being built now, 2026-12-17 afternoon, by Claude (second session): batch 5, the last IngeTrazo functions
+Section Box, Split with Plane, Split into Pieces, Merge Groups, edit 3D Text later, templates, North tool, show only one
+tag, New Window, save the selection as a design, redrawn tool icons. New files only: `batch5.py`, `ui/batch5_part.py`,
+`ui/section_box_part.py`, `tests/test_batch5*.py`, plus `icons/*.svg`. Please do not start these again.
+
 ## Being built now, 2026-12-17, by Claude: what is still missing from SketchUp, SketchCraft and IngeTrazo
 Taken over from Antigravity's audits (they stopped at the monthly spending limit). Please do not start these again:
 - Files: IFC export, FBX export, a web page of the model, the section cut as SVG/DXF, SVG import.

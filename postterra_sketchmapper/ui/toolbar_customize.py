@@ -52,6 +52,8 @@ EXTRA_TOOL_ICONS = {
     "zoom": "su-zoom",
     "zoomwin": "su-zoom-window",
     "ngon": "polygon",
+    "arc2": "su-arc-2pt",
+    "flip": "su-flip",
     "shapes": "shapes",
     "position_texture": "pin-texture",
     "import_image_face": "image-face",

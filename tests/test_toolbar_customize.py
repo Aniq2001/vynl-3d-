@@ -218,7 +218,7 @@ def test_drawing_tools_hide_and_keep_at_least_one_visible(win):
 
 
 def test_drawing_tools_add_optional_sketchup_tools_live_with_svgs_and_clicks(win):
-    optional = ["followme", "dimension", "freehand"]
+    optional = ["lasso", "arc3", "tagtool"]
     # Confirm they are in the catalog and hidden by default on stock rail
     catalog_by_key = {e["key"]: e for e in win._tbc_rail_catalog()}
     for key in optional:

@@ -6,6 +6,10 @@ replaced by a new dict, never changed in place (undo keeps the old one). No Qt h
     "ifc_new": "IfcWall"                         the element type that new buildings get
     "rows": [{...}]                              copies along a path, arrays, stairs and railings that can be changed
                                                  later (copy_rows.py)
+    "section_box": {"lo", "hi", "on"}            the box that cuts the view (batch5.py)
+    "texts": {"m7": {...}}                       what 3D Text was made from, to change it later (batch5.py)
+    "north": degrees                             where +Y points, clockwise from true north, while the design has no
+                                                 place on Earth (the North tool)
 
 A key that is missing means: the usual way.
 """
@@ -37,7 +41,7 @@ def _is_key(k) -> bool:
 
 def clean(raw) -> dict:
     """A panel_data dict from a file: only what is understood, so a damaged file cannot stop the app."""
-    from . import copy_rows, dimension_style
+    from . import batch5, copy_rows, dimension_style
 
     raw = raw if isinstance(raw, dict) else {}
     out = {}
@@ -55,6 +59,15 @@ def clean(raw) -> dict:
             if r is not None]
     if rows:
         out["rows"] = rows
+    box = batch5.clean_box(raw.get("section_box"))
+    if box:
+        out["section_box"] = box
+    texts = batch5.clean_texts(raw.get("texts"))
+    if texts:
+        out["texts"] = texts
+    north = number(raw.get("north"), 0.0, 0.0, 360.0)
+    if north:
+        out["north"] = north
     return out
 
 
@@ -81,6 +94,10 @@ def to_doc(prj) -> dict:
 # ---------------------------------------------------------------------------------------------- things come and go
 def copied(prj, bmap: dict, mmap: dict) -> None:
     """Copies of buildings and models ({old id: new id}) look as soft as what they were copied from."""
+    texts = get(prj, "texts") or {}
+    more = {f"m{new}": texts[f"m{old}"] for old, new in mmap.items() if f"m{old}" in texts}
+    if more:  # copied 3D Text can be changed too
+        put(prj, checkpoint=False, texts={**texts, **more})
     soft = get(prj, "soft")
     if not soft:
         return
@@ -95,6 +112,9 @@ def removed(prj, bids, mids) -> None:
     from . import copy_rows
 
     copy_rows.tidy(prj)  # before their numbers are used again
+    texts = get(prj, "texts")
+    if texts:
+        put(prj, checkpoint=False, texts={k: v for k, v in texts.items() if int(k[1:]) not in set(map(int, mids))})
     soft = get(prj, "soft")
     if soft:
         gone = {f"b{i}" for i in bids} | {f"m{i}" for i in mids}

@@ -35,6 +35,13 @@ class MoreTools(*PARTS):
                     spec = (spec.name, " ".join(spec.aliases), spec.help, spec.title)
                 self._add_more_command(spec, runners[spec[0]])
         self._em_refresh_completer()
+        tools = self._menu_named("Tools")  # the command line's two entries stay last
+        last = [a for a in tools.actions() if a.text().startswith(("Command line", "List the commands"))]
+        if last and tools.actions()[-1] not in last:
+            for a in last:
+                tools.removeAction(a)
+            tools.addSeparator()
+            tools.addActions(last)
 
     def _add_more_command(self, spec, run):
         name, aliases, *_ = spec

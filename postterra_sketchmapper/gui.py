@@ -182,13 +182,13 @@ CLASS_COLORS[9] = (60, 120, 220)  # water
 STEP_HINTS = {
     "start": "Start · draw with Rectangle (R) or Line (L), open a scan, import a 3D model (Ctrl+I), or type a "
              "command below",
-    "loaded": "Scan open · Model step → Find outlines, then Build 3D blocks",
+    "loaded": "Scan open · ☰ Tools › Auto 3D model does it all, or Find outlines and then Build 3D blocks",
     "outline_file": "Outlines loaded from the file as 3D blocks · Stickers step → add a sticker, "
                     "then click a wall",
     "outline_file_mesh": "Outlines + mesh loaded · put stickers straight on the mesh, or Model step → "
                          "Build 3D blocks to sticker the outlines",
     "outline_file_empty": "No buildings could be made from the lines in this file",
-    "outlines": "Check the outlines, delete the wrong ones, then Build 3D blocks",
+    "outlines": "Check the outlines, delete the wrong ones, then ☰ Tools › Build 3D blocks",
     "built": "Check the heights and names, delete the wrong ones, then go on to Stickers",
     "model": "Click a building or model to select it · edit with the tool rail or type commands below (HELP)",
     "empty": "Empty scene · draw with Rectangle (R) or Line (L), import a 3D model (Ctrl+I), or type HELP below",
@@ -1079,6 +1079,14 @@ class MainWindow(MoreEditing, MoreTools, ToolbarCustomizeTools, PresentExploreTo
         if self.is_presenting:
             self.leave_present()
         self.export_dialog()
+
+    def _workflow_chosen(self, i):
+        """☰ Workflow: each entry opens something to see (the steps' own pages went with the Workflow panel)."""
+        self._show_step(i)
+        if i == 0:
+            self.open_project()
+        elif i == 3:
+            self._export_clicked()
 
     def _show_step(self, i):
         """A click on a workflow step: leave Present, then go to the step (never re-opening the removed Workflow dock)."""
@@ -2442,7 +2450,7 @@ class MainWindow(MoreEditing, MoreTools, ToolbarCustomizeTools, PresentExploreTo
         for i, name in enumerate(STEPS):
             act = QtGui.QAction(f"{i + 1} · {name}", self, checkable=True,
                                 shortcut=QtGui.QKeySequence(f"Alt+{i + 1}"))
-            act.triggered.connect(lambda _=False, i=i: self._show_step(i))
+            act.triggered.connect(lambda _=False, i=i: self._workflow_chosen(i))
             steps.addAction(act)
             m.addAction(act)
             self.step_actions.append(act)
@@ -2452,6 +2460,10 @@ class MainWindow(MoreEditing, MoreTools, ToolbarCustomizeTools, PresentExploreTo
             m.addAction(self.tool_actions[mode])
         m.addSeparator()
         m.addAction("Auto 3D model from the scan", lambda: self.auto_model())
+        self.find_outlines_act = m.addAction("Find outlines in the scan", lambda: self.extract_outlines())
+        self.build_blocks_act = m.addAction("Build 3D blocks", lambda: self.build_3d())
+        self.build_blocks_act.setToolTip("Walls and roofs on the outlines found in the scan")
+        self.remove_blocks_act = m.addAction("Remove 3D blocks", lambda: self.clear_3d())
         m.addAction("Roofs from the map (each roof takes the map's photo of its place)",
                     lambda: self.paint_roofs_from_map())
         def _open_manual_roof(*_):
@@ -2891,6 +2903,10 @@ class MainWindow(MoreEditing, MoreTools, ToolbarCustomizeTools, PresentExploreTo
         self.auto_btn.setEnabled(prj.is_point_cloud)
         self.build_btn.setEnabled(bool(prj.buildings))
         self.unbuild_btn.setEnabled(prj.building_mesh is not None)
+        if hasattr(self, "find_outlines_act"):  # the same three in ☰ Tools
+            self.find_outlines_act.setEnabled(self.extract_btn.isEnabled())
+            self.build_blocks_act.setEnabled(prj.data is not None and self.build_btn.isEnabled())
+            self.remove_blocks_act.setEnabled(prj.data is not None and self.unbuild_btn.isEnabled())
         self.refresh_steps()
 
     # ------------------------------------------------------------------ data
@@ -7789,7 +7805,7 @@ def selftest(screenshot: str) -> int:
     assert not prj.models and win.summary_card.text() == "No buildings yet: Find outlines.", win.summary_card.text()
     win.extract_outlines()
     assert len(prj.buildings) == 3 and prj.building_mesh is None, prj.buildings
-    assert win.build_btn.isVisibleTo(win) and win.summary_card.text().startswith("3 outlines found")
+    assert win.build_blocks_act.isEnabled() and win.summary_card.text().startswith("3 outlines found")
     win.build_3d()
     assert prj.building_mesh is not None and len(win.model_actors) > 0
     print("scan: dropped LAS opened, Find outlines found 3 buildings, Build 3D blocks made them")
@@ -8184,11 +8200,10 @@ def selftest(screenshot: str) -> int:
     win.set_panel_side(win.scene_dock, "right")
     assert win.scene_dock.side == "right"
     win.swap_panels()
-    assert win.scene_dock.side == "left" and win.dock.side == "right"
+    assert win.scene_dock.side == "left"
     QTest.qWait(50)
     free = win.free_view_rect()
-    assert win.scene_dock.geometry().right() < free.left() and win.dock.geometry().left() > free.right(), \
-        "the glass cards did not move with their sides"
+    assert win.scene_dock.geometry().right() < free.left(), "the glass card did not move with its side"
     print("scene tree: select, hide/show and rename OK; panels move left and right")
 
     # split view: three views share the model, can be reordered, and the tools work in each of them
@@ -8289,7 +8304,7 @@ def selftest(screenshot: str) -> int:
     win.top_bar.mode_seg._buttons[1].click()  # Design | Present
     settle()
     assert win.is_presenting and len(win.order) == 1 and win.order[0] is win.main_view
-    hidden = (win.dock, win.scene_dock, win.rail_bar, win.view_bar_widget, win.wall_bar, win.top_bar.step_bar)
+    hidden = (win.scene_dock, win.rail_bar, win.view_bar_widget, win.wall_bar, win.top_bar.step_bar)
     assert not any(w.isVisible() for w in hidden), [type(w).__name__ for w in hidden if w.isVisible()]
     ov = win.present_overlay
     assert ov.isVisible() and ov.title_card.title.text() == win.project.display_title
@@ -8340,7 +8355,7 @@ def selftest(screenshot: str) -> int:
     assert not win.isFullScreen() and win.is_presenting, (win.windowState(), win.is_presenting)
     QTest.keyClick(win, Qt.Key_Escape)  # then Present
     settle()
-    assert not win.is_presenting and win.dock.isVisible() and win.scene_dock.isVisible() and win.rail_bar.isVisible()
+    assert not win.is_presenting and win.scene_dock.isVisible() and win.rail_bar.isVisible()
     assert [v.kind for v in win.order] == kinds_before and win._is_plan(win.order[0]), "Plan + 3D did not come back"
     assert all(a.GetVisibility() for a in win.sticker_actors.values()), "the stickers did not come back"
     assert [o.image is None for o in win.model_objs] == plain_before, "the materials did not come back"
@@ -8358,7 +8373,7 @@ def selftest(screenshot: str) -> int:
     assert win.is_presenting, "F5 did not start Present"
     win.open_data(str(tmp / "selftest.ptsm"))
     settle()
-    assert not win.is_presenting and win.dock.isVisible(), "opening a project did not leave Present"
+    assert not win.is_presenting and win.scene_dock.isVisible(), "opening a project did not leave Present"
     print("present: one big view on a sky, Before hides the stickers, Esc and F5, leaving restores the views")
     win.new_scene()  # nothing in the scene: the plan still draws (the grid)
     QTest.qWait(200)

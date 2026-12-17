@@ -107,3 +107,23 @@ def test_the_scan_and_import_settings_open_from_the_file_menu(win):
     dlg.close()
     assert win.run_command("scansettings") and win._scan_settings is dlg and dlg.isVisible()
     dlg.close()
+
+
+def test_outlines_and_blocks_of_a_scan_are_in_the_tools_menu(win):
+    """The hints name them; their buttons were on the Workflow panel, which is gone."""
+    tools = next(a.menu() for a in win.main_menu.actions() if a.menu() and a.menu().title().replace("&", "") == "Tools")
+    for act in (win.find_outlines_act, win.build_blocks_act, win.remove_blocks_act):
+        assert act in tools.actions() and not act.isEnabled()  # nothing open yet
+
+
+def test_every_workflow_entry_opens_something(win, monkeypatch):
+    said = []
+    monkeypatch.setattr(win, "open_project", lambda *a: said.append("open"))
+    monkeypatch.setattr(win, "export_dialog", lambda *a: said.append("export"))
+    win.step_actions[0].trigger()
+    win.step_actions[3].trigger()
+    assert said == ["open", "export"]
+    win.step_actions[2].trigger()
+    assert win.right_panel.active_page() == "stickers"
+    win.step_actions[1].trigger()
+    assert win.right_panel.active_page() == "scene"

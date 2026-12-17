@@ -152,9 +152,6 @@ def check_long_names_fit_the_buildings_page(win, files):
     win.rename_selected_building()
     win.go_to_step(1)
     _settle(150)
-    page = win.tabs.widget(1)
-    need, have = page.widget().minimumSizeHint().width(), page.viewport().width()
-    assert need <= have, f"a long name makes the Buildings page {need} px wide in a {have} px panel"
     assert win.sel_title.toolTip() == long, win.sel_title.toolTip()
     win._refresh_scene_tree()
     tree = win.scene_tree
@@ -242,14 +239,22 @@ def check_export_and_the_steps_show_their_page(win, files):
     _open(win, files)
     win.enter_present()
     _settle()
-    win.top_bar.export_btn.click()
+    asked = []
+    win.export_dialog = lambda *a, **k: asked.append("export")  # (it waits for an answer)
+    try:
+        win.top_bar.export_btn.click()
+        _settle()
+        assert not win.is_presenting and asked == ["export"], "Export did nothing visible in Present"
+        win.step_actions[3].trigger()
+        assert asked == ["export"] * 2, "☰ Workflow › Export opened nothing"
+    finally:
+        del win.export_dialog
+    win.scene_dock.hide()
+    win.step_actions[2].trigger()
     _settle()
-    assert not win.is_presenting, "Export did nothing visible in Present"
-    assert win.dock.isVisible() and win.tabs.currentIndex() == 3
-    win.dock.hide()
-    win.top_bar.step_bar.stepClicked.emit(1)
-    _settle()
-    assert win.dock.isVisible() and win.tabs.currentIndex() == 1, "a step click left the panel closed"
+    assert win.scene_dock.isVisible() and win.right_panel.active_page() == "stickers", "Stickers did not open"
+    win.go_to_step(1)
+    assert win.right_panel.active_page() == "scene"
 
 
 def _pixels(img):
@@ -547,15 +552,9 @@ def check_the_menu_panel_and_page_buttons_replace_the_step_bar(win, files):
     if win.is_presenting:
         win.leave_present()
     assert not win.top_bar.step_bar.isVisible(), "the step bar shows in the top bar again"
-    win.dock.show()
-    win.go_to_step(2)
+    win.go_to_step(1)
     _settle()
-    win.back_buttons[2].click()
-    _settle()
-    assert win.tabs.currentIndex() == 1 and win.step_actions[1].isChecked(), "← Model did not go back"
-    win.step_actions[3].trigger()
-    _settle()
-    assert win.tabs.currentIndex() == 3, "☰ Workflow › Export did not open the page"
+    assert win.tabs.currentIndex() == 1 and win.step_actions[1].isChecked(), "the step isn't marked in ☰ Workflow"
     win.top_bar.menu_btn.click()
     _settle()
     panel = win.top_bar.menu_panel

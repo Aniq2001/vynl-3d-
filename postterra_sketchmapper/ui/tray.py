@@ -25,6 +25,8 @@ from .sizes_editor import sizes_editor_for
 from .escalator_anim_tools import escalator_anim_widget_for
 from .toolrail import RailBar, ToolRail
 
+USER_MATERIAL_ROLE = Qt.UserRole + 11  # key (str) of a copied user-folder material item in mat_list
+
 PANELS = (  # key, title, Tabler icon, tooltip
     ("entity", "Entity Info", "info-circle", "What is selected: name, tag, size, group and component settings"),
     ("outliner", "Outliner", "list-tree", "Tree of every group, component, building and model"),
@@ -915,15 +917,24 @@ class TrayPanels:
             it.setData(Qt.UserRole, name)
             self.mat_list.addItem(it)
         self._map_material_items(self.mat_list)  # Satellite photo, Street map
-        self.mat_list.itemClicked.connect(lambda it: self.choose_material(it.data(Qt.UserRole)))
+        self._refresh_user_material_items()  # previously copied user folder textures
+        self.mat_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.mat_list.customContextMenuRequested.connect(self._user_material_context_menu)
+        self.mat_list.itemClicked.connect(self._on_material_item_clicked)
         lay.addWidget(self.mat_list)
-        row = QtWidgets.QHBoxLayout()
+        btns = QtWidgets.QGridLayout()
+        btns.setSpacing(4)
         colour = QtWidgets.QPushButton("Colour…")
         colour.setToolTip("A plain colour material")
         colour.clicked.connect(self._pick_colour_material)
         image = QtWidgets.QPushButton("Image…")
         image.setToolTip("A material from a picture (a photo of brick, tiles…)")
         image.clicked.connect(lambda: self._image_material())
+        folder = QtWidgets.QPushButton("Folder…")
+        folder.setObjectName("MaterialFolder")
+        folder.setToolTip("Copy textures from a local folder into your Materials library")
+        folder.clicked.connect(lambda: self._pick_user_material_folder())
+        self.mat_folder_btn = folder
         paste_img = QtWidgets.QPushButton("Paste")
         paste_img.setToolTip("Paste an image from your clipboard (browser Copy image, Win+Shift+S, or image file)")
         paste_img.clicked.connect(lambda: self.paste_clipboard_into_materials())
@@ -931,11 +942,12 @@ class TrayPanels:
         share.setObjectName("MaterialShare")
         share.setToolTip("Share your own material (a picture, a copied texture) with the community")
         share.clicked.connect(lambda: self.share_material())
-        row.addWidget(colour)
-        row.addWidget(image)
-        row.addWidget(paste_img)
-        row.addWidget(share)
-        lay.addLayout(row)
+        btns.addWidget(colour, 0, 0)
+        btns.addWidget(image, 0, 1)
+        btns.addWidget(folder, 0, 2)
+        btns.addWidget(paste_img, 1, 0)
+        btns.addWidget(share, 1, 1, 1, 2)
+        lay.addLayout(btns)
         self.mat_apply_mdl_btn = QtWidgets.QPushButton("Apply to selected model")
         self.mat_apply_mdl_btn.setToolTip("Apply the active material above directly onto all selected 3D models "
                                           "(Ctrl+Z to undo)")
@@ -981,13 +993,244 @@ class TrayPanels:
         self.set_mode("paint")
         self.mat_note.setText(f"Painting with {title} ({size_m[0]:g} × {size_m[1]:g} m): click a wall or roof.")
 
+    def _user_material_library(self):
+        """Return the persistent user-folder materials store under ``store.app_data_dir() / 'user_materials'``."""
+        from ..user_materials import UserMaterialLibrary
+
+        root = store.app_data_dir() / "user_materials"
+        lib = getattr(self, "_user_materials_lib", None)
+        if lib is None or lib.root != root:
+            lib = UserMaterialLibrary(root)
+            self._user_materials_lib = lib
+        return lib
+
+    def _refresh_user_material_items(self) -> list[QtWidgets.QListWidgetItem]:
+        """Reload all copied user-folder materials into ``self.mat_list`` with 56×56 thumbnails."""
+        mat_list = getattr(self, "mat_list", None)
+        if mat_list is None:
+            return []
+        from ..gui import thumb_icon
+
+        active_key = getattr(self, "_active_user_material_key", None)
+        # Remove previous user-folder entries while keeping built-in presets and map materials intact
+        for row in range(mat_list.count() - 1, -1, -1):
+            it = mat_list.item(row)
+            if it is not None and it.data(USER_MATERIAL_ROLE):
+                mat_list.takeItem(row)
+
+        lib = self._user_material_library()
+        added: list[QtWidgets.QListWidgetItem] = []
+        active_item = None
+        for item in lib.list_materials():
+            try:
+                img = lib.load_image(item.key)
+            except Exception:
+                continue
+            lw = QtWidgets.QListWidgetItem(thumb_icon(img, 56), item.name)
+            lw.setData(Qt.UserRole, f"user:{item.key}")
+            lw.setData(USER_MATERIAL_ROLE, item.key)
+            src_detail = item.source_path or item.source_folder or str(lib.item_path(item))
+            folder_line = f"Folder: {item.source_folder}" if item.source_folder else ""
+            tip_lines = [item.name, f"Source: {src_detail}"]
+            if folder_line and item.source_folder != src_detail:
+                tip_lines.append(folder_line)
+            tip_lines.append("Right-click to refresh, open folder, or remove")
+            lw.setToolTip("\n".join(tip_lines))
+            mat_list.addItem(lw)
+            added.append(lw)
+            if active_key and item.key == active_key:
+                active_item = lw
+
+        if active_item is not None:
+            mat_list.setCurrentItem(active_item)
+        if hasattr(self, "_dt_apply_mat_view") and getattr(self, "mat_tabs", None) is not None:
+            self._dt_apply_mat_view()
+        return added
+
+    def _on_material_item_clicked(self, item: QtWidgets.QListWidgetItem):
+        if item is None:
+            return
+        user_key = item.data(USER_MATERIAL_ROLE)
+        if user_key:
+            self.choose_user_material(str(user_key))
+            return
+        self.choose_material(item.data(Qt.UserRole))
+
+    def choose_user_material(self, key: str) -> bool:
+        """Activate a copied user-folder material for the Paint Bucket tool and model texturing."""
+        lib = self._user_material_library()
+        item = lib.get(key)
+        if item is None:
+            return False
+        try:
+            img = lib.load_image(key)
+        except Exception as exc:
+            self.statusBar().showMessage(f"Could not load material '{item.name}': {exc}")
+            return False
+        self._paint_projected_active = False
+        self._active_user_material_key = key
+        self._set_material(item.name, img, tile=(item.tile_w, item.tile_h))
+        self.set_mode("paint")
+        if getattr(self, "mat_note", None) is not None:
+            self.mat_note.setText(
+                f"Painting with {item.name}: click a wall, roof or 3D model (Alt+click takes a face's material)."
+            )
+        mat_list = getattr(self, "mat_list", None)
+        if mat_list is not None:
+            for row in range(mat_list.count()):
+                lw = mat_list.item(row)
+                if lw is not None and lw.data(USER_MATERIAL_ROLE) == key:
+                    mat_list.setCurrentItem(lw)
+                    mat_list.scrollToItem(lw)
+                    break
+        if hasattr(self, "_dt_sync_swatch"):
+            self._dt_sync_swatch()
+        return True
+
+    def _pick_user_material_folder(self):
+        s = store.settings()
+        last_dir = str(s.value("materials/last_folder", "") or "")
+        folder = QtWidgets.QFileDialog.getExistingDirectory(
+            self,
+            "Copy textures from folder",
+            last_dir,
+        )
+        if not folder:
+            return None
+        s.setValue("materials/last_folder", folder)
+        s.sync()
+        return self.import_user_material_folder(folder)
+
+    def import_user_material_folder(self, folder_path, *, recursive: bool = True):
+        """Copy texture images from *folder_path* into Materials, refresh thumbnails, and select the first one."""
+        from .tray_heads import HOME_LIBRARY
+
+        lib = self._user_material_library()
+        folder = Path(folder_path)
+        folder_name = folder.name or str(folder)
+        try:
+            summary = lib.import_from_folder(folder, recursive=recursive)
+        except OSError as exc:
+            self.statusBar().showMessage(f"Could not read folder '{folder_name}': {exc}")
+            return None
+
+        self._refresh_user_material_items()
+        if getattr(self, "mat_library", None) is not None and self.mat_library.currentText() != HOME_LIBRARY:
+            self.mat_library.setCurrentText(HOME_LIBRARY)
+        if getattr(self, "mat_tabs", None) is not None and self.mat_tabs.currentIndex() != 0:
+            self.mat_tabs.setCurrentIndex(0)
+
+        target_key = None
+        if summary.items:
+            target_key = summary.items[0].key
+        elif summary.skipped > 0:
+            norm_folder = str(folder.resolve())
+            for existing in lib.list_materials():
+                if existing.source_folder == norm_folder:
+                    target_key = existing.key
+                    break
+        if target_key is not None:
+            self.choose_user_material(target_key)
+
+        if summary.added > 0:
+            noun = "texture" if summary.added == 1 else "textures"
+            msg = f"Copied {summary.added} {noun} from {folder_name} into Materials"
+            extras = []
+            if summary.skipped:
+                extras.append(f"{summary.skipped} already in Materials")
+            if summary.failed:
+                extras.append(f"{summary.failed} unreadable")
+            if extras:
+                msg += f" ({', '.join(extras)})"
+        elif summary.skipped > 0:
+            noun = "texture" if summary.skipped == 1 else "textures"
+            msg = f"All {summary.skipped} {noun} from {folder_name} are already in Materials"
+        elif summary.failed > 0:
+            msg = f"Could not read {summary.failed} image file(s) in {folder_name}"
+        else:
+            msg = f"No supported texture images found in {folder_name}"
+        self.statusBar().showMessage(msg)
+        return summary
+
+    def refresh_user_material_folder(self, folder_path: str | None = None):
+        """Re-scan a previously imported user folder (or all imported folders) for newly added textures."""
+        lib = self._user_material_library()
+        summary = lib.refresh_folders(folder_path=folder_path)
+        self._refresh_user_material_items()
+        if summary.items:
+            self.choose_user_material(summary.items[0].key)
+        label = Path(folder_path).name if folder_path else "material folders"
+        if summary.added > 0:
+            noun = "texture" if summary.added == 1 else "textures"
+            self.statusBar().showMessage(f"Refreshed {label}: copied {summary.added} new {noun} into Materials")
+        else:
+            self.statusBar().showMessage(f"{label} is up to date")
+        return summary
+
+    def open_user_materials_folder(self) -> Path:
+        """Open SketchMapper's local copied user materials folder in the system file manager."""
+        folder = self._user_material_library().root
+        folder.mkdir(parents=True, exist_ok=True)
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(folder)))
+        return folder
+
+    def remove_user_material(self, key: str) -> bool:
+        """Delete a user-folder material from the local library and refresh ``self.mat_list``."""
+        lib = self._user_material_library()
+        item = lib.get(key)
+        if item is None:
+            return False
+        name = item.name
+        ok = lib.remove_material(key)
+        if ok:
+            if getattr(self, "_active_user_material_key", None) == key:
+                self._active_user_material_key = None
+            self._refresh_user_material_items()
+            self.statusBar().showMessage(f"Removed '{name}' from Materials")
+        return ok
+
+    def _build_user_material_context_menu(self, key: str) -> QtWidgets.QMenu | None:
+        lib = self._user_material_library()
+        item = lib.get(key)
+        if item is None:
+            return None
+        from . import theme as th
+
+        menu = QtWidgets.QMenu(self.mat_list)
+        menu.addAction(
+            "Refresh from folder",
+            lambda _c=False, folder=item.source_folder or None: self.refresh_user_material_folder(folder),
+        )
+        menu.addAction("Open materials folder", lambda _c=False: self.open_user_materials_folder())
+        menu.addSeparator()
+        menu.addAction("Remove from Materials", lambda _c=False, k=key: self.remove_user_material(k))
+        return th.round_menu(menu) if hasattr(th, "round_menu") else menu
+
+    def _user_material_context_menu(self, pos: QtCore.QPoint) -> None:
+        it = self.mat_list.itemAt(pos)
+        if it is None:
+            return
+        key = it.data(USER_MATERIAL_ROLE)
+        if not key:
+            return
+        menu = self._build_user_material_context_menu(str(key))
+        if menu is None:
+            return
+        menu.exec(self.mat_list.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+
     def choose_material(self, name):
-        """Use this preset material and switch to the Paint tool, as clicking a material does in SketchUp."""
+        """Use this preset material (or user-folder material) and switch to the Paint tool."""
+        if isinstance(name, str) and name.startswith("user:"):
+            return self.choose_user_material(name[5:])
+        self._active_user_material_key = None
         i = self.t_source.findText(name)
         if i >= 0:
             self.t_source.setCurrentIndex(i)
         self.set_mode("paint")
         self.mat_note.setText(f"Painting with {name}: click a wall or roof (a group takes it all).")
+        if hasattr(self, "_dt_sync_swatch"):
+            self._dt_sync_swatch()
 
     def _pick_colour_material(self):
         c = QtWidgets.QColorDialog.getColor(QtGui.QColor(200, 200, 200), self, "Colour material")
@@ -997,6 +1240,8 @@ class TrayPanels:
     def use_colour_material(self, rgb):
         rgb = tuple(int(v) for v in rgb[:3])
         name = "Colour #%02x%02x%02x" % rgb
+        self._paint_projected_active = False
+        self._active_user_material_key = None
         self._custom_texture = (name, np.full((8, 8, 3), rgb, np.uint8))
         self._paint_projected_active = False
         self.t_source.blockSignals(True)
@@ -1004,12 +1249,22 @@ class TrayPanels:
         self.t_source.blockSignals(False)
         self.set_mode("paint")
         self.mat_note.setText(f"Painting with {name}: click a wall or roof.")
+        if hasattr(self, "_dt_sync_swatch"):
+            self._dt_sync_swatch()
 
     def _image_material(self):
-        self.t_source.setCurrentIndex(self.t_source.count() - 1)  # asks for the image
+        last = self.t_source.count() - 1
+        if self.t_source.currentIndex() == last:
+            self._texture_source_changed()
+        else:
+            self.t_source.setCurrentIndex(last)  # asks for the image
         if getattr(self, "_custom_texture", None):
+            self._paint_projected_active = False
+            self._active_user_material_key = None
             self.set_mode("paint")
             self.mat_note.setText(f"Painting with {self._custom_texture[0]}: click a wall or roof.")
+            if hasattr(self, "_dt_sync_swatch"):
+                self._dt_sync_swatch()
 
     # ------------------------------------------------------------------ Styles
     def _tray_styles(self, lay):

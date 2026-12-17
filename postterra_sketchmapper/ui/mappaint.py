@@ -694,13 +694,10 @@ class MapPaintTools:
                     sampled_color = part.color
         elif hit.get("bid") is not None:
             bid = int(hit["bid"])
-            kind = prj.surface_kind_at(bid, hit["pos"], hit["normal"])  # a spire is roof
-            face_ref = ((1 if hit.get("roof") else 0, int(hit["face"]))
-                        if hit.get("face") is not None else None)
-            tex = (prj.face_texture_at(bid, hit["pos"], hit["normal"], face_ref=face_ref,
-                                       roof_part=hit.get("roof"))
-                   or prj.building_textures.get(bid, {}).get(kind)
-                   or prj.textures.get(kind))
+            roof_part = bool(hit.get("roof", False))
+            fk = hit.get("face_key") or prj.face_key_at(bid, hit["pos"], hit["normal"], roof_part=roof_part)
+            kind = prj._face_key_kind(bid, fk) if fk else prj.surface_kind_at(bid, hit["pos"], hit["normal"])
+            tex = prj.face_texture_at(bid, hit["pos"], hit["normal"], roof_part=roof_part, face_key=fk)
             name = self._sample_photo(hit)  # a photo stuck on the wall is what shows there: take that
             if name is not None:
                 pass
@@ -786,11 +783,20 @@ class MapPaintTools:
                     self.statusBar().showMessage(msg)
                     return True
 
-        # 3. Selected building (prefer roof if textured, else walls, else roof default)
+        # 3. Selected building (prefer roof if textured, else walls, else per-face painted surface, else roof default)
         if bids:
             bid = bids[0]
             btex = prj.building_textures.get(int(bid), {})
-            surf = "roof" if "roof" in btex else ("walls" if "walls" in btex else "roof")
+            if "roof" in btex:
+                surf = "roof"
+            elif "walls" in btex:
+                surf = "walls"
+            else:
+                ftex = getattr(prj, "building_face_textures", {}).get(int(bid), {})
+                surf = "roof"
+                if ftex:
+                    kinds = [prj._face_key_kind(int(bid), fk) for fk in ftex]
+                    surf = "roof" if "roof" in kinds else ("walls" if "walls" in kinds else "roof")
             sample = mtc.sample_from_building(prj, bid, surface=surf)
             if sample is not None:
                 self._sample_pick_mode = False

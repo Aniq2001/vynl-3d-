@@ -418,3 +418,17 @@ def test_small_upward_drag_below_grid_snap_still_records_up_direction(win, monke
     assert len(win.guides) == 1
     assert win.guides[-1]["z"] == pytest.approx(3.0)
 
+
+
+def test_a_roof_edge_guide_goes_out_not_up_when_seen_from_above(win, monkeypatch):
+    """In the Top view a guide pulled out from a roof's edge went UP the typed distance: from above, the mouse only
+    shows out. The line must land 5 m out from the edge, at the roof's height."""
+    from shapely.geometry import box
+
+    win.project.add_building(box(0, 0, 6, 4), 3.0, base_z=0.0)
+    win._after_model_change(select=[])
+    _camera_view(win, monkeypatch, pos=(3.0, 1.9, 60.0), focal=(3.0, 2.0, 0.0))
+    g = win._guide = {"kind": "line", "a": np.array([0.0, 0.0]), "u": np.array([1.0, 0.0]), "z": 3.0}
+    win._tape_start = np.array([3.0, 0.0, 3.0])
+    x, y = _screen(win, (3.0, -3.0, 0.0))[:2]
+    assert win._guide_rise(g, x, y) is None

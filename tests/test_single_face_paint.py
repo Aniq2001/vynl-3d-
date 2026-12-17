@@ -2,32 +2,30 @@
 
 Covers:
 1. Plain Paint Bucket click on one wall paints ONLY that 1 face (other 3 walls + roof keep previous material),
-   verified both in `project.face_textures` and in actual emitted `SceneObject` triangles from `model_objects()`.
+   verified both in `project.building_face_textures` and in actual emitted `SceneObject` triangles from `model_objects()`.
 2. Two different walls of the same building painted with two different textures remain distinct while other faces stay plain.
 3. Split/shaped wall (`b.solid is not None`, e.g. split by Line tool) paints ONLY the clicked split sub-face.
-4. Gabled / hipped roof piece (`b.roof is not None`, `part == 1`) paints ONLY one roof slope, leaving the opposite slope plain.
+4. Gabled / hipped roof piece (`b.roof is not None`, `roof_part=True`) paints ONLY one roof slope, leaving the opposite slope plain.
 5. Sample Paint (Eyedropper / Alt+click) samples the per-face material on the painted wall and plain wall colour on unpainted walls.
 6. Modifier keys: Ctrl+Shift+click paints all matching faces on the building; Shift+click paints matching faces across the
    whole model (keeping differently painted faces); Ctrl+click paints connected buildings.
 7. Full lifecycle: Undo / Redo, `.ptsm` zip Save / Load round-trip, Duplicate (`copy_items`), Clipboard Copy / Paste,
    Delete, and bulk `set_surface_texture` / `clear_surface_texture` override & clear.
 8. OBJ / GLB export emits separate textured surface groups for the painted face vs unpainted faces.
-9. 4-Pin Texture Positioner edits and restores `face_textures` in place without mutating `building_textures`.
-10. Exact 1-to-1 `face_ids` alignment between `BuildingMesh` (plain prism with courtyard hole) and `Solid.from_prism`.
+9. 4-Pin Texture Positioner edits and restores `building_face_textures` in place without mutating `building_textures`.
+10. Stable `face_keys` propagation across `BuildingMesh` (plain prism with courtyard hole) and `Project.face_key_at`.
 """
 from __future__ import annotations
 
 from unittest import mock
 
 import numpy as np
-import pytest
 from shapely.geometry import Polygon, box
 
 from postterra_sketchmapper import export as exp
 from postterra_sketchmapper import roofs
-from postterra_sketchmapper.outlines import FLOOR, ROOF, WALL, extrude_buildings
+from postterra_sketchmapper.outlines import ROOF, extrude_buildings
 from postterra_sketchmapper.project import KNOWN_KEYS, Project
-from postterra_sketchmapper.solid import Solid
 from postterra_sketchmapper.texturing import preset_texture
 from postterra_sketchmapper.ui.clipboard_tools import duplicate_items, paste_snapshot, snapshot_selection
 
@@ -43,9 +41,8 @@ def _make_window(qapp):
 
 def _hit_for_face(prj: Project, bid: int, point, normal, *, roof_part: bool = False) -> dict:
     """Build a synthetic `_model_hit`-style dict matching what VTK picking returns on a building face."""
-    face_ref = prj.face_ref_at(bid, point, normal, roof_part=roof_part)
-    assert face_ref is not None, f"Could not resolve face at {point} normal={normal}"
-    part, fidx = face_ref
+    fk = prj.face_key_at(bid, point, normal, roof_part=roof_part)
+    assert fk is not None, f"Could not resolve face at {point} normal={normal}"
     return {
         "bid": int(bid),
         "mid": None,
@@ -54,8 +51,8 @@ def _hit_for_face(prj: Project, bid: int, point, normal, *, roof_part: bool = Fa
         "obj": None,
         "cell": None,
         "part": None,
-        "roof": bool(part == 1),
-        "face": int(fidx),
+        "roof": bool(roof_part),
+        "face_key": fk,
     }
 
 
@@ -82,9 +79,9 @@ def _wall_objs_for(prj: Project, bid: int) -> list:
 
 
 # ===========================================================================
-# 1. Exact face_ids alignment with Solid.from_prism (including holes)
+# 1. Exact face_keys alignment with Project.face_key_at (including courtyard holes)
 # ===========================================================================
-def test_prism_face_ids_match_solid_from_prism_with_courtyard():
+def test_prism_face_keys_match_face_key_at_with_courtyard():
     outer = [(0, 0), (10, 0), (10, 8), (0, 8)]
     hole = [(3, 2), (7, 2), (7, 6), (3, 6)]
     poly = Polygon(outer, [hole])
@@ -92,18 +89,16 @@ def test_prism_face_ids_match_solid_from_prism_with_courtyard():
     prj.new_scene()
     b = prj.add_building(poly, 4.0, base_z=0.0)
     bm = extrude_buildings([b])
-    assert bm.face_ids is not None and bm.face_ids.dtype == np.int32
-    assert len(bm.face_ids) == len(bm.faces)
+    assert bm.face_keys is not None
+    assert len(bm.face_keys) == len(bm.faces)
 
-    solid = Solid.from_prism(b.polygon, b.base_z, b.roof_z)
-    # Every wall/roof/floor triangle centroid in BuildingMesh must resolve to the EXACT same face_id in Solid.from_prism
     centroids = bm.vertices[bm.faces].mean(axis=1)
     v0, v1, v2 = bm.vertices[bm.faces[:, 0]], bm.vertices[bm.faces[:, 1]], bm.vertices[bm.faces[:, 2]]
     normals = np.cross(v1 - v0, v2 - v0)
     normals /= np.linalg.norm(normals, axis=1, keepdims=True)
-    for c, n, fid, k in zip(centroids, normals, bm.face_ids, bm.kinds):
-        resolved = solid.face_at(c, n, tol=0.05)
-        assert resolved == int(fid), f"Mismatch at {c} kind={k}: bm={fid} vs solid={resolved}"
+    for c, n, fk, k in zip(centroids, normals, bm.face_keys, bm.kinds):
+        resolved = prj.face_key_at(b.id, c, n)
+        assert resolved == str(fk), f"Mismatch at {c} kind={k}: bm={fk} vs project={resolved}"
 
 
 # ===========================================================================
@@ -127,8 +122,8 @@ def test_plain_paint_click_paints_only_clicked_wall(qapp):
 
     # Only South wall is painted; building_textures untouched; other 3 walls & roof remain None
     assert b.id not in prj.building_textures
-    assert len(prj.face_textures[b.id]) == 1
-    south_ref = prj.face_ref_at(b.id, south_pt, south_n)
+    assert len(prj.building_face_textures[b.id]) == 1
+    south_key = prj.face_key_at(b.id, south_pt, south_n)
     assert prj.face_texture_at(b.id, south_pt, south_n).name == "Brick"
     assert prj.face_texture_at(b.id, east_pt, east_n) is None
     assert prj.face_texture_at(b.id, north_pt, north_n) is None
@@ -142,15 +137,15 @@ def test_plain_paint_click_paints_only_clicked_wall(qapp):
     assert len(textured) == 1 and len(plain) == 1
     # 4 rectangular walls = 8 triangles total: 2 on the painted South wall, 6 on the remaining 3 walls
     assert len(textured[0].faces) == 2
-    assert set(textured[0].face_ids.tolist()) == {south_ref[1]}
+    assert set(textured[0].face_keys.tolist()) == {south_key}
     assert len(plain[0].faces) == 6
-    assert south_ref[1] not in set(plain[0].face_ids.tolist())
+    assert south_key not in set(plain[0].face_keys.tolist())
 
     # Paint East wall with a DIFFERENT material ("Facade windows") -> both stay distinct!
     win.t_source.setCurrentText("Facade windows")
     assert _paint_face(win, b.id, east_pt, east_n) is True
-    east_ref = prj.face_ref_at(b.id, east_pt, east_n)
-    assert east_ref != south_ref
+    east_key = prj.face_key_at(b.id, east_pt, east_n)
+    assert east_key != south_key
     assert prj.face_texture_at(b.id, south_pt, south_n).name == "Brick"
     assert prj.face_texture_at(b.id, east_pt, east_n).name == "Facade windows"
     assert prj.face_texture_at(b.id, north_pt, north_n) is None
@@ -179,9 +174,9 @@ def test_paint_single_subface_of_split_shaped_wall(qapp):
     assert prj.building(b.id).solid is not None
 
     left_pt, right_pt, south_n = (2.5, 0.0, 2.0), (7.5, 0.0, 2.0), (0.0, -1.0, 0.0)
-    left_ref = prj.face_ref_at(b.id, left_pt, south_n)
-    right_ref = prj.face_ref_at(b.id, right_pt, south_n)
-    assert left_ref is not None and right_ref is not None and left_ref != right_ref
+    left_key = prj.face_key_at(b.id, left_pt, south_n)
+    right_key = prj.face_key_at(b.id, right_pt, south_n)
+    assert left_key is not None and right_key is not None and left_key != right_key
 
     win.t_source.setCurrentText("Brick")
     win.set_mode("paint")
@@ -194,12 +189,12 @@ def test_paint_single_subface_of_split_shaped_wall(qapp):
     wall_objs = _wall_objs_for(prj, b.id)
     tex = [o for o in wall_objs if o.image is not None]
     plain = [o for o in wall_objs if o.image is None]
-    assert len(tex) == 1 and set(tex[0].face_ids.tolist()) == {left_ref[1]}
-    assert right_ref[1] in set(plain[0].face_ids.tolist())
+    assert len(tex) == 1 and set(tex[0].face_keys.tolist()) == {left_key}
+    assert right_key in set(plain[0].face_keys.tolist())
 
 
 # ===========================================================================
-# 4. Single sloped face of a gabled roof piece (b.roof is not None, part == 1)
+# 4. Single sloped face of a gabled roof piece (b.roof is not None, roof_part=True)
 # ===========================================================================
 def test_paint_single_slope_of_gabled_roof(qapp):
     win = _make_window(qapp)
@@ -219,6 +214,8 @@ def test_paint_single_slope_of_gabled_roof(qapp):
     f_a, f_b = slopes[0], slopes[1]
     pt_a = rs.vertices[rs.faces[f_a][0]].mean(axis=0)
     pt_b = rs.vertices[rs.faces[f_b][0]].mean(axis=0)
+    key_a = prj.face_key_at(b.id, pt_a, rn[f_a], roof_part=True)
+    key_b = prj.face_key_at(b.id, pt_b, rn[f_b], roof_part=True)
 
     win.t_source.setCurrentText("Roof tiles")
     win.set_mode("paint")
@@ -232,9 +229,9 @@ def test_paint_single_slope_of_gabled_roof(qapp):
     roof_objs = [o for o in prj.model_objects() if o.building_ids is not None and o.name.startswith("roof")]
     tex_roof = [o for o in roof_objs if o.image is not None]
     plain_roof = [o for o in roof_objs if o.image is None]
-    assert len(tex_roof) == 1 and set(tex_roof[0].face_ids.tolist()) == {f_a}
+    assert len(tex_roof) == 1 and set(tex_roof[0].face_keys.tolist()) == {key_a}
     assert all(tex_roof[0].roof_part)
-    assert any(f_b in set(o.face_ids.tolist()) for o in plain_roof)
+    assert any(key_b in set(o.face_keys.tolist()) for o in plain_roof)
 
 
 # ===========================================================================
@@ -321,66 +318,66 @@ def test_paint_modifier_keys_ctrl_shift_and_shift_and_ctrl(qapp):
 # 7. Lifecycle: Undo/Redo, Save/Load (.ptsm), Duplicate, Copy/Paste, Bulk Override
 # ===========================================================================
 def test_face_textures_full_lifecycle(tmp_path):
-    assert "face_textures" in KNOWN_KEYS
+    assert "building_face_textures" in KNOWN_KEYS
     prj = Project()
     prj.new_scene()
     b = prj.add_building(box(0, 0, 10, 8), 4.0, base_z=0.0)
 
     brick_img = preset_texture("Brick")[0]
     concrete_img = preset_texture("Concrete")[0]
-    south_ref = prj.face_ref_at(b.id, (5.0, 0.0, 2.0), (0.0, -1.0, 0.0))
-    east_ref = prj.face_ref_at(b.id, (10.0, 4.0, 2.0), (1.0, 0.0, 0.0))
-    assert south_ref is not None and east_ref is not None
+    south_key = prj.face_key_at(b.id, (5.0, 0.0, 2.0), (0.0, -1.0, 0.0))
+    east_key = prj.face_key_at(b.id, (10.0, 4.0, 2.0), (1.0, 0.0, 0.0))
+    assert south_key is not None and east_key is not None
 
     # Set + Undo + Redo
-    prj.set_face_texture(b.id, south_ref, brick_img, 2.0, 2.0, "Brick")
-    assert prj.face_texture_at(b.id, face_ref=south_ref).name == "Brick"
+    prj.set_face_texture(b.id, south_key, brick_img, 2.0, 2.0, "Brick")
+    assert prj.face_texture_at(b.id, face_key=south_key).name == "Brick"
     assert prj.undo() is True
-    assert prj.face_texture_at(b.id, face_ref=south_ref) is None
+    assert prj.face_texture_at(b.id, face_key=south_key) is None
     assert prj.redo() is True
-    assert prj.face_texture_at(b.id, face_ref=south_ref).name == "Brick"
+    assert prj.face_texture_at(b.id, face_key=south_key).name == "Brick"
 
     # Save / Open .ptsm zip round-trip
     ptsm = tmp_path / "single_face.ptsm"
     prj.save(ptsm)
     loaded = Project.open(ptsm)
-    assert "face_textures" not in loaded.extra_doc
-    assert loaded.face_texture_at(b.id, face_ref=south_ref) is not None
-    assert loaded.face_texture_at(b.id, face_ref=south_ref).name == "Brick"
-    assert loaded.face_texture_at(b.id, face_ref=east_ref) is None
+    assert "building_face_textures" not in loaded.extra_doc
+    assert loaded.face_texture_at(b.id, face_key=south_key) is not None
+    assert loaded.face_texture_at(b.id, face_key=south_key).name == "Brick"
+    assert loaded.face_texture_at(b.id, face_key=east_key) is None
     assert np.array_equal(
-        np.asarray(loaded.face_texture_at(b.id, face_ref=south_ref).image)[..., :3],
+        np.asarray(loaded.face_texture_at(b.id, face_key=south_key).image)[..., :3],
         np.asarray(brick_img)[..., :3],
     )
 
     # Duplicate via project.copy_items
     new_b, _ = prj.copy_items([b.id], [], 15.0, 0.0)
     assert len(new_b) == 1
-    assert prj.face_texture_at(new_b[0], face_ref=south_ref).name == "Brick"
-    assert prj.face_texture_at(new_b[0], face_ref=east_ref) is None
+    assert prj.face_texture_at(new_b[0], face_key=south_key).name == "Brick"
+    assert prj.face_texture_at(new_b[0], face_key=east_key) is None
 
     # Clipboard Copy / Paste (snapshot_selection / paste_snapshot / duplicate_items)
     snap = snapshot_selection(prj, [b.id], [])
     pasted_b, _ = paste_snapshot(prj, snap, offset=(0.0, 15.0, 0.0))
     assert len(pasted_b) == 1
-    assert prj.face_texture_at(pasted_b[0], face_ref=south_ref).name == "Brick"
+    assert prj.face_texture_at(pasted_b[0], face_key=south_key).name == "Brick"
     dup_b, _ = duplicate_items(prj, [b.id], [])
     assert len(dup_b) == 1
-    assert prj.face_texture_at(dup_b[0], face_ref=south_ref).name == "Brick"
+    assert prj.face_texture_at(dup_b[0], face_key=south_key).name == "Brick"
 
-    # Delete building cleans up face_textures
+    # Delete building cleans up building_face_textures
     prj.remove_items([dup_b[0]], [])
-    assert dup_b[0] not in prj.face_textures
+    assert dup_b[0] not in prj.building_face_textures
 
     # Bulk set_surface_texture overrides wall per-face textures on target building, leaving other buildings alone
     prj.set_surface_texture("walls", concrete_img, 2.0, 2.0, "Concrete", building_ids=[b.id])
-    assert b.id not in prj.face_textures
+    assert b.id not in prj.building_face_textures
     assert prj.building_textures[b.id]["walls"].name == "Concrete"
-    assert prj.face_texture_at(new_b[0], face_ref=south_ref).name == "Brick"
+    assert prj.face_texture_at(new_b[0], face_key=south_key).name == "Brick"
 
     # Bulk clear_surface_texture clears per-face textures of matching kind
     prj.clear_surface_texture("walls", building_ids=[new_b[0]])
-    assert new_b[0] not in prj.face_textures
+    assert new_b[0] not in prj.building_face_textures
 
 
 # ===========================================================================
@@ -391,8 +388,8 @@ def test_obj_and_glb_export_separate_painted_face_from_unpainted_faces(tmp_path)
     prj.new_scene()
     b = prj.add_building(box(0, 0, 10, 8), 4.0, base_z=0.0)
     brick_img = preset_texture("Brick")[0]
-    south_ref = prj.face_ref_at(b.id, (5.0, 0.0, 2.0), (0.0, -1.0, 0.0))
-    prj.set_face_texture(b.id, south_ref, brick_img, 2.0, 2.0, "Brick")
+    south_key = prj.face_key_at(b.id, (5.0, 0.0, 2.0), (0.0, -1.0, 0.0))
+    prj.set_face_texture(b.id, south_key, brick_img, 2.0, 2.0, "Brick")
 
     objs = prj.model_objects()
     wall_objs = [o for o in objs if o.name.startswith("walls")]
@@ -423,20 +420,20 @@ def test_texture_positioner_respects_per_face_texture(qapp):
     south_pt, south_n = (5.0, 0.0, 2.0), (0.0, -1.0, 0.0)
     east_pt, east_n = (10.0, 4.0, 2.0), (1.0, 0.0, 0.0)
     brick_img = preset_texture("Brick")[0]
-    south_ref = prj.face_ref_at(b.id, south_pt, south_n)
-    orig_tex = prj.set_face_texture(b.id, south_ref, brick_img, 2.0, 2.0, "Brick")
+    south_key = prj.face_key_at(b.id, south_pt, south_n)
+    orig_tex = prj.set_face_texture(b.id, south_key, brick_img, 2.0, 2.0, "Brick")
 
     hit = _hit_for_face(prj, b.id, south_pt, south_n)
     assert win.begin_texture_position(hit) is True
-    assert win._texpos_state["face_ref"] == south_ref
+    assert win._texpos_state["face_key"] == south_key
 
     p0 = win._texpos_state["pin_state"].pins_2d[0]
     assert win.drag_texture_pin(0, (p0[0] + 0.5, p0[1] + 0.25)) is True
     assert b.id not in prj.building_textures
-    assert prj.face_texture_at(b.id, face_ref=south_ref) is not orig_tex
+    assert prj.face_texture_at(b.id, face_key=south_key) is not orig_tex
     assert prj.face_texture_at(b.id, east_pt, east_n) is None
 
     # Cancel restores the exact original per-face texture
     assert win.cancel_texture_position() is True
-    assert prj.face_texture_at(b.id, face_ref=south_ref) is orig_tex
+    assert prj.face_texture_at(b.id, face_key=south_key) is orig_tex
     assert b.id not in prj.building_textures

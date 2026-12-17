@@ -40,12 +40,15 @@ def cut_openings(mesh: BuildingMesh, openings) -> BuildingMesh:
     V = np.asarray(mesh.vertices, float)
     F = np.asarray(mesh.faces)
     parts = getattr(mesh, "parts", None)  # walls 0 / roof piece 1: a gable end and the wall under it stay apart
-    face_ids = getattr(mesh, "face_ids", None)
-    unchanged = BuildingMesh(mesh.vertices, mesh.faces, mesh.kinds, mesh.building_ids, parts, face_ids)
+    face_keys = getattr(mesh, "face_keys", None)
+    unchanged = BuildingMesh(mesh.vertices, mesh.faces, mesh.kinds, mesh.building_ids, parts, face_keys)
     if not openings or len(F) == 0:
         return unchanged
 
-    groups = {}  # (opening, building id, kind, facing[, part][, face_id]) -> face indices
+    groups = {}  # (opening, building id, kind, facing[, part][, face_key_id]) -> face indices
+    fk_ids = None
+    if face_keys is not None:
+        _, fk_ids = np.unique(face_keys.astype(str), return_inverse=True)
     for j, op in enumerate(openings):
         hit = _faces_hit(mesh, V, F, op)
         if hit is None:
@@ -54,8 +57,8 @@ def cut_openings(mesh: BuildingMesh, openings) -> BuildingMesh:
         cols = [mesh.building_ids[faces], mesh.kinds[faces], facing]
         if parts is not None:
             cols.append(parts[faces])
-        if face_ids is not None:
-            cols.append(face_ids[faces])
+        if fk_ids is not None:
+            cols.append(fk_ids[faces])
         keys = np.column_stack(cols)
         for key in np.unique(keys, axis=0):
             sel = faces[(keys == key).all(axis=1)]
@@ -63,7 +66,7 @@ def cut_openings(mesh: BuildingMesh, openings) -> BuildingMesh:
     if not groups:
         return unchanged
 
-    new_v, new_f, new_k, new_b, new_p, new_fi, removed = [], [], [], [], [], [], []
+    new_v, new_f, new_k, new_b, new_p, new_fk, removed = [], [], [], [], [], [], []
     next_id = len(V)
     for faces, ops in _merged(groups):
         out = _recut(V, F, faces, [openings[j] for j in ops], next_id)
@@ -77,8 +80,8 @@ def cut_openings(mesh: BuildingMesh, openings) -> BuildingMesh:
         new_b.append(np.full(len(tris), mesh.building_ids[faces[0]], mesh.building_ids.dtype))
         if parts is not None:
             new_p.append(np.full(len(tris), parts[faces[0]], parts.dtype))
-        if face_ids is not None:
-            new_fi.append(np.full(len(tris), face_ids[faces[0]], face_ids.dtype))
+        if face_keys is not None:
+            new_fk.append(np.full(len(tris), face_keys[faces[0]], dtype=object))
         removed.append(faces)
     if not removed:
         return unchanged
@@ -91,7 +94,7 @@ def cut_openings(mesh: BuildingMesh, openings) -> BuildingMesh:
         np.concatenate([mesh.kinds[keep], *new_k]),
         np.concatenate([mesh.building_ids[keep], *new_b]),
         None if parts is None else np.concatenate([parts[keep], *new_p]),
-        None if face_ids is None else np.concatenate([face_ids[keep], *new_fi]),
+        None if face_keys is None else np.concatenate([face_keys[keep], *new_fk]),
     )
 
 

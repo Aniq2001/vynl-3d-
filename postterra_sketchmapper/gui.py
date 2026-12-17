@@ -5160,6 +5160,26 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
     def _on_mouse_leave(self, _obj, _event):
         if hasattr(self, "_pp_clear"):
             self._pp_clear()
+        actors = getattr(getattr(self, "plotter", None), "actors", {})
+        need_render = False
+        if hasattr(self, "_infer_clear"):
+            if getattr(self, "_infer_render_key", None) is not None or "infer_label-labels" in actors:
+                self._infer_clear(render=False)
+                need_render = True
+        if hasattr(self, "_clear_marker"):
+            if (getattr(self, "_marker_key", None) is not None
+                    or "osnap_marker" in actors
+                    or "osnap_label-labels" in actors):
+                self._clear_marker()
+                need_render = True
+        if hasattr(self, "_clear_axis_guide"):
+            if (getattr(self, "_axis_key", None) is not None
+                    or "axis_guide" in actors
+                    or "axis_label-labels" in actors):
+                self._clear_axis_guide()
+                need_render = True
+        if need_render:
+            self.plotter.render()
 
     def _drag_update_paced(self, x, y):
         if self._drag is not None:
@@ -5340,7 +5360,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         if hit is None:
             return None
         actor, cell, pos, n = hit
-        bid, mid, addr, found, part, roof, face = None, None, _addr(actor), None, None, False, None
+        bid, mid, addr, found, part, roof, face_key = None, None, _addr(actor), None, None, False, None
         for i, (a, obj) in enumerate(zip(self.model_actors, self.model_objs)):
             if _addr(a) != addr:
                 continue
@@ -5349,16 +5369,16 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                 bid = int(obj.building_ids[cell])
                 rp = getattr(obj, "roof_part", None)  # a triangle of the building's roof piece (roofs.py)
                 roof = rp is not None and 0 <= cell < len(rp) and bool(rp[cell])
-                fids = getattr(obj, "face_ids", None)
-                if fids is not None and 0 <= cell < len(fids):
-                    face = int(fids[cell])
+                fks = getattr(obj, "face_keys", None)
+                if fks is not None and 0 <= cell < len(fks) and fks[cell]:
+                    face_key = str(fks[cell])
             if getattr(obj, "model_id", None) is not None:
                 mid = int(obj.model_id)
                 # which of its parts (a door's leaf, frame, glass ...): a model is drawn one surface per part
                 part = sum(1 for o in self.model_objs[:i] if getattr(o, "model_id", None) == mid)
         # obj / cell: the surface and triangle clicked (Sample Paint copies the real picture there)
         return {"bid": bid, "mid": mid, "pos": pos, "normal": n, "obj": found, "cell": cell, "part": part,
-                "roof": roof, "face": face}
+                "roof": roof, "face_key": face_key}
 
     def _footprint_at(self, xy):
         """The visible building whose footprint holds the point (the smallest one, e.g. a tower on a roof)."""
@@ -5648,7 +5668,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         base = np.array([*self._draw_pts[-1], p[2]]) if self._draw_pts else None
         if not self._poly_xy(self._cad_xy(p[:2], base, (x, y))[0]):
             return False
-        self._update_preview(x, y)
+        if self._draw_pts:
+            self._update_preview(x, y)
         return True
 
     def _poly_xy(self, xy):
@@ -5722,7 +5743,14 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         if lock is not None and lock.get("mode") == "tape" and lock.get("base") is not None:
             self._axis_lock = None
         self._poly_arc, self._poly_tangent = False, None  # the next Polygon starts with straight sides
+        self._poly_closing = False
         self._face_draw = None
+        if hasattr(self, "_clear_poly_start_marker"):
+            self._clear_poly_start_marker()
+        if hasattr(self, "_clear_marker"):
+            self._clear_marker()
+        if hasattr(self, "_clear_axis_guide"):
+            self._clear_axis_guide()
         if hasattr(self, "_infer_reset"):
             self._infer_reset(render=False)
         if hasattr(self, "_pg_clear"):
@@ -5782,7 +5810,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self._show_preview([np.column_stack([r, np.full(len(r), z)])], [[(x0 + x1) / 2, (y0 + y1) / 2, z]],
                                [self._rect_label(cur)])  # its own sides, turned or not (ui/rectaxes.py)
         else:
-            self._poly_preview(cur, z)  # the side to the cursor, straight or curved (ui/sketchtools.py)
+            self._poly_preview(cur, z, screen=(x, y))  # the side to the cursor, straight or curved (ui/sketchtools.py)
 
     # ---- tape measure
     def _tape_point(self, x, y):
@@ -5878,23 +5906,28 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self.error("Choose a material first (Stickers step → Surface material).")
             return False
         name, img = mat
-        face_ref = ((1 if hit.get("roof") else 0, int(hit["face"]))
-                    if hit.get("face") is not None
-                    else self.project.face_ref_at(hit["bid"], hit["pos"], hit["normal"],
-                                                  roof_part=hit.get("roof")))
-        if face_ref is not None:
-            self.project.set_face_texture(hit["bid"], face_ref, img, self.t_w.value(), self.t_h.value(), name)
+        bid = int(hit["bid"])
+        roof_part = bool(hit.get("roof", False))
+        face_key = hit.get("face_key") or self.project.face_key_at(bid, hit["pos"], hit["normal"], roof_part=roof_part)
+        if face_key:
+            self.project.set_face_texture(bid, face_key, img, self.t_w.value(), self.t_h.value(), name)
+            kind = self.project._face_key_kind(bid, face_key)
+            face_label = "wall face" if kind == "walls" else ("roof face" if kind == "roof" else "floor face")
+            if getattr(self, "edit_path", None) and hasattr(self, "_components_after_change"):
+                self._components_after_change()
             self.render_model()
             self.statusBar().showMessage(
-                f"Painted face of building #{hit['bid']} with {name} "
-                "(Ctrl+Z to undo · Ctrl+Shift+click paints matching faces)"
+                f"Painted {face_label} of building #{bid} with {name} · "
+                "Ctrl+click connected · Shift+click all matching (Ctrl+Z to undo)"
             )
             return True
-        kind = self.project.surface_kind_at(hit["bid"], hit["pos"], hit["normal"])  # a spire is roof
+        kind = self.project.surface_kind_at(bid, hit["pos"], hit["normal"])  # a spire is roof
         self.project.set_surface_texture(kind, img, self.t_w.value(), self.t_h.value(), name,
-                                         building_ids=[hit["bid"]])
+                                         building_ids=[bid])
+        if getattr(self, "edit_path", None) and hasattr(self, "_components_after_change"):
+            self._components_after_change()
         self.render_model()
-        self.statusBar().showMessage(f"Painted the {kind} of building #{hit['bid']} with {name} (Ctrl+Z to undo)")
+        self.statusBar().showMessage(f"Painted the {kind} of building #{bid} with {name} (Ctrl+Z to undo)")
         return True
 
     # ---- drag tools
@@ -7617,7 +7650,7 @@ def selftest(screenshot: str) -> int:
         return np.round(win.project.buildings[0].polygon.bounds, 2)
 
     win.new_scene()
-    win.snap.setCurrentIndex(3)  # 1 m
+    win.snap.setCurrentIndex(win.snap.findData(1.0))
     look((6, 4, 0))
     win.set_mode("rect")
     assert win.drawing_box.isVisibleTo(win), "Snap / New height should show while drawing"
@@ -7653,9 +7686,8 @@ def selftest(screenshot: str) -> int:
     win.set_mode("paint")
     click((16, 2.5, 10))
     bid = win.project.buildings[0].id
-    tex = (win.project.face_texture_at(bid, (16, 2.5, 10), (0, 0, 1))
-           or win.project.building_textures.get(bid, {}).get("roof"))
-    assert tex is not None and tex.name == "Brick"
+    _tex = win.project.face_texture_at(bid, (16, 2.5, 10), (0, 0, 1))
+    assert _tex is not None and _tex.name == "Brick"
     print("paint bucket: roof face painted with Brick")
 
     look((-15, 6, 0))

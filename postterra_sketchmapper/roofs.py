@@ -13,9 +13,10 @@ import numpy as np
 import shapely
 from shapely.geometry import Point, Polygon
 from shapely.geometry.polygon import orient
+from shapely.ops import snap
 
 from .outlines import ROOF, WALL
-from .solid import FaceError, Solid, _polygons
+from .solid import WELD, FaceError, Solid, _polygons
 
 KINDS = ("flat", "shed", "gable", "hip", "pyramid", "mansard", "gambrel", "butterfly", "sawtooth",
          "dutch_gable", "multi_tier")
@@ -916,6 +917,7 @@ def joined(walls: Solid, roof: Solid) -> Solid:
     if not top or not seat:
         return two_shells
     A, B = area(walls, top), area(roof, seat)
+    B = snap(B, A, WELD).buffer(0)
     verts = [walls.vertices, roof.vertices]
     n0 = len(walls.vertices)
     n = n0 + len(roof.vertices)
@@ -923,6 +925,8 @@ def joined(walls: Solid, roof: Solid) -> Solid:
     faces += [[[i + n0 for i in loop] for loop in roof.faces[f]] for f in range(len(roof.faces)) if f not in set(seat)]
     for geom, up in ((A.difference(B), True), (B.difference(A), False)):
         for part in _polygons(geom, 1e-8):
+            if part.buffer(-WELD).is_empty:
+                continue
             part = orient(part, 1.0)
             face = []
             for ring in [part.exterior, *part.interiors]:

@@ -588,12 +588,178 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             pts.extend(np.asarray(v, float) for v in new[:-1])  # its last point is the first corner again
         return pts
 
-    def _poly_preview(self, cur, z):
+    def _poly_can_close(self) -> bool:
+        """True while the active Polygon has enough corners to close back onto its starting point."""
+        if getattr(self, "click_mode", None) != "poly" or getattr(self, "command_running", False):
+            return False
+        pts = getattr(self, "_draw_pts", None) or ()
+        arc = getattr(self, "_poly_arc", False)
+        return len(pts) >= 3 or (arc and len(pts) >= 2)
+
+    def _poly_screen_dpr(self) -> float:
+        interactor = getattr(getattr(self, "plotter", None), "interactor", None)
+        if interactor is None:
+            return 1.0
+        try:
+            return max(1.0, float(interactor.devicePixelRatioF() or 1.0))
+        except Exception:
+            return 1.0
+
+    def _poly_close_hit(self, xy, screen=None) -> np.ndarray | None:
+        """Return the Polygon starting corner when the cursor is magnetically close enough to close the loop.
+
+        Uses screen-space pixel distance when the VTK camera projector matches the active raycast so low-oblique
+        camera angles and zoomed-out GeoTIFF views close smoothly without vertical foreshortening issues, and falls
+        back to world-space tolerance when no screen projection is available.
+        """
+        if not self._poly_can_close():
+            return None
+        pts = self._draw_pts
+        first = np.asarray(pts[0], float)[:2]
+        last = np.asarray(pts[-1], float)[:2]
+        cur = np.asarray(xy, float)[:2]
+        edge_world = float(np.linalg.norm(first - last))
+        if edge_world <= 1e-6:
+            return None
+        dist_world = float(np.linalg.norm(cur - first))
+        dist_last = float(np.linalg.norm(cur - last))
+        if dist_world <= 1e-6:
+            return first.copy()
+
+        if screen is not None and hasattr(self, "_pp_make_projector"):
+            ren = self._renderer_at(*screen) if hasattr(self, "_renderer_at") else getattr(getattr(self, "plotter", None), "renderer", None)
+            proj = self._pp_make_projector(ren)
+            if proj is not None:
+                dpr = self._poly_screen_dpr()
+                z_surf = self._ground_surface_z() if hasattr(self, "_ground_surface_z") else float(self.project.ground_z())
+                z_vis = self._ground_overlay_z(z_surf, 0.002) if hasattr(self, "_ground_overlay_z") else z_surf + 0.002
+                world_pts = np.array(
+                    [
+                        [cur[0], cur[1], z_surf],
+                        [first[0], first[1], z_surf],
+                        [first[0], first[1], z_vis],
+                        [last[0], last[1], z_vis],
+                    ],
+                    dtype=np.float64,
+                )
+                sxy, front = proj(world_pts)
+                scr = np.asarray(screen, float)[:2]
+                if (len(front) == 4 and np.all(front[:3]) and np.all(np.isfinite(sxy[:3]))
+                        and float(np.linalg.norm(sxy[0] - scr)) <= 4.0 * dpr):
+                    d_px = min(float(np.linalg.norm(scr - sxy[1])), float(np.linalg.norm(scr - sxy[2])))
+                    if bool(front[3]) and np.all(np.isfinite(sxy[3])):
+                        edge_px = float(np.linalg.norm(sxy[2] - sxy[3]))
+                        d_last_px = float(np.linalg.norm(scr - sxy[3]))
+                    else:
+                        edge_px = 1e6
+                        d_last_px = 1e6
+                    max_px = min(16.0 * dpr, max(4.0 * dpr, 0.45 * edge_px))
+                    if d_px <= max_px and d_px < d_last_px and dist_last > 1e-6:
+                        return first.copy()
+                    return None
+
+        if screen is not None and hasattr(self, "_pick_tolerance"):
+            tol = max(0.3, self._snap_step(), self._pick_tolerance(screen, 14))
+        else:
+            tol = max(0.3, self._snap_step())
+        max_world = min(tol, 0.45 * edge_world)
+        if dist_world <= max_world and dist_world < dist_last:
+            return first.copy()
+        return None
+
+    def _poly_start_marker_radius(self, first, z: float, screen=None) -> float:
+        """World radius (~8 px) for the persistent Polygon start-point target ring at *first*."""
+        ren = None
+        if screen is not None and hasattr(self, "_renderer_at"):
+            ren = self._renderer_at(*screen)
+        if ren is None:
+            ren = getattr(getattr(self, "plotter", None), "renderer", None)
+        proj = self._pp_make_projector(ren) if hasattr(self, "_pp_make_projector") else None
+        if proj is not None:
+            dpr = self._poly_screen_dpr()
+            probe = np.array(
+                [
+                    [first[0], first[1], z],
+                    [first[0] + 1.0, first[1], z],
+                    [first[0], first[1] + 1.0, z],
+                ],
+                dtype=np.float64,
+            )
+            sxy, front = proj(probe)
+            if len(front) == 3 and np.all(front) and np.all(np.isfinite(sxy)):
+                px_per_m = max(
+                    float(np.linalg.norm(sxy[1] - sxy[0])),
+                    float(np.linalg.norm(sxy[2] - sxy[0])),
+                )
+                if px_per_m > 1e-3:
+                    return float(np.clip((8.0 * dpr) / px_per_m, 0.06, 2.5))
+        if screen is not None and hasattr(self, "_pick_tolerance"):
+            return float(np.clip(self._pick_tolerance(screen, 8), 0.08, 2.5))
+        return 0.25
+
+    def _update_poly_start_marker(self, z: float, closing: bool = False, screen=None) -> None:
+        """Show a persistent green anchor ring on the first Polygon corner (highlighted when closing)."""
+        pts = getattr(self, "_draw_pts", None)
+        if not pts:
+            self._clear_poly_start_marker()
+            return
+        first = np.asarray(pts[0], float)[:2]
+        r = self._poly_start_marker_radius(first, z, screen)
+        r_q = round(r, 2)
+        key = (round(float(first[0]), 4), round(float(first[1]), 4), round(float(z), 4), bool(closing), r_q)
+        if key == getattr(self, "_poly_start_marker_key", None) and "poly_start_marker" in self.plotter.actors:
+            return
+        self._poly_start_marker_key = key
+        from .cadtools import _lines
+
+        rad = r * (1.35 if closing else 1.0)
+        t = np.linspace(0.0, 2.0 * np.pi, 25)
+        zm = float(z) + 0.001
+        ring = np.column_stack([first[0] + rad * np.cos(t), first[1] + rad * np.sin(t), np.full(len(t), zm)])
+        dr = rad * (0.55 if closing else 0.42)
+        diamond = np.array(
+            [
+                [first[0] + dr, first[1], zm],
+                [first[0], first[1] + dr, zm],
+                [first[0] - dr, first[1], zm],
+                [first[0], first[1] - dr, zm],
+                [first[0] + dr, first[1], zm],
+            ],
+            dtype=float,
+        )
+        segs = [ring, diamond]
+        if closing:
+            rad2 = rad * 1.35
+            outer = np.column_stack([first[0] + rad2 * np.cos(t), first[1] + rad2 * np.sin(t), np.full(len(t), zm)])
+            segs.append(outer)
+        actor = self.plotter.add_mesh(
+            _lines(segs),
+            color="#22c55e",
+            line_width=3.5 if closing else 2.5,
+            pickable=False,
+            name="poly_start_marker",
+            reset_camera=False,
+            lighting=False,
+            render=False,
+        )
+        if hasattr(self, "_pull_line_in_front"):
+            self._pull_line_in_front(actor)
+
+    def _clear_poly_start_marker(self) -> None:
+        self._poly_start_marker_key = None
+        if "poly_start_marker" in self.plotter.actors:
+            self.plotter.remove_actor("poly_start_marker", render=False)
+
+    def _poly_preview(self, cur, z, screen=None):
+        self._update_poly_start_marker(z, closing=bool(getattr(self, "_poly_closing", False)), screen=screen)
         new, _t, radius = self._poly_side(cur)
         pts = np.vstack([*self._draw_pts, *new])
+        last = np.asarray(self._draw_pts[-1], float)[:2]
+        cur2 = np.asarray(cur, float)[:2]
+        mid = (last + cur2) * 0.5
         label = (f"r = {radius:.2f} m" if radius is not None
-                 else f"{np.linalg.norm(np.asarray(cur) - self._draw_pts[-1]):.2f} m")
-        self._show_preview([np.column_stack([pts, np.full(len(pts), z)])], [[*cur, z]], [label])
+                 else f"{np.linalg.norm(cur2 - last):.2f} m")
+        self._show_preview([np.column_stack([pts, np.full(len(pts), z)])], [[float(mid[0]), float(mid[1]), z]], [label])
 
     def _poly_key(self, mode) -> bool:
         """A (Curve) or L (Line; Shift+L Polygon) while a Polygon is being drawn: the next side curved, or straight
@@ -700,6 +866,18 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         self._show_preview(lines, [[*xy, z1]], [f"{SHAPE_NAMES[self._shape_key]} · {size:g} m"])
 
     # ------------------------------------------------------------------ axis inference guide
+    def _clear_axis_guide(self) -> bool:
+        """Remove the red/green axis inference guide and its label actor."""
+        had = getattr(self, "_axis_key", None) is not None
+        self._axis_key = None
+        actors = getattr(getattr(self, "plotter", None), "actors", {})
+        removed = False
+        for name in ("axis_guide", "axis_label", "axis_label-labels"):
+            if name in actors:
+                self.plotter.remove_actor(name, render=False)
+                removed = True
+        return had or removed
+
     def _show_axis_guide(self, base, xy, z):
         """A red or green guide line while the cursor is locked to the X or Y axis, like SketchUp's inference."""
         axis = getattr(self, "_axis_hit", None) if base is not None else None
@@ -707,7 +885,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         if key == self._axis_key:
             return False
         self._axis_key = key
-        for name in ("axis_guide", "axis_label"):
+        for name in ("axis_guide", "axis_label", "axis_label-labels"):
             self.plotter.remove_actor(name, render=False)
         if axis is None:
             return True
@@ -723,13 +901,13 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             a0, a1 = b + (far - b) * t, b + (far - b) * min(1.0, t + 0.025)
             dashes.append(np.array([[*a0, gz], [*a1, gz]]))
         actor = self.plotter.add_mesh(_lines(dashes), color=AXIS_COLOURS[axis], line_width=2, pickable=False,
-                                      name="axis_guide", reset_camera=False, lighting=False)
+                                      name="axis_guide", reset_camera=False, lighting=False, render=False)
         if hasattr(self, "_pull_line_in_front"):
             self._pull_line_in_front(actor)
         self.plotter.add_point_labels(np.array([[*xy, gz]]), [AXIS_NAMES[axis]], name="axis_label",
                                       font_size=11, text_color="white", shape_color=AXIS_COLOURS[axis],
                                       shape_opacity=0.9, show_points=False, always_visible=True,
-                                      reset_camera=False)
+                                      reset_camera=False, render=False)
         return True
 
     # ------------------------------------------------------------------ eraser and text
@@ -888,7 +1066,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         return o + xy[0] * u + xy[1] * v, kind
 
     def _face_preview(self, x, y):
-        """Face drawing preview: adds live Endpoint / Midpoint / On Edge markers & labels for Line on faces."""
+        """Face drawing preview: adds live Endpoint / Midpoint / On Edge / Close markers & labels for Line on faces."""
         fd = getattr(self, "_face_draw", None)
         if fd is None or fd.get("mode") != "line":
             return super()._face_preview(x, y)
@@ -897,19 +1075,28 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         if p is None:
             return
         path = fd["path"]
-        end, _kind = self._line_point(fd, p, path[-1])
-        if end is None:
-            end = p
+        closing = hasattr(self, "_face_line_close_hit") and self._face_line_close_hit(fd, p, screen=(x, y))
+        if closing:
+            end = path[0]
+            fd["snap_label"] = "Start Point · Close"
+        else:
+            end, _kind = self._line_point(fd, p, path[-1])
+            if end is None:
+                end = p
         lift = np.asarray(fd["normal"], float) * 0.03
         pts = np.vstack([*path, end]) + lift
         a, b = pts[-2], pts[-1]
         length = float(np.linalg.norm(b - a))
-        snap_label = fd.get("snap_label")
-        if snap_label in ("Endpoint", "Midpoint", "On Edge"):
-            text = f"{length:.2f} m · {snap_label}"
-            self._sketch_show_face_snap(fd, end, snap_label, extra_lines=[pts], label_pos=(a + b) / 2.0, text=text)
+        if closing:
+            text = f"Close · {length:.2f} m"
+            self._sketch_show_face_snap(fd, end, "Close", extra_lines=[pts], label_pos=(a + b) / 2.0, text=text)
         else:
-            self._show_preview([pts], [(a + b) / 2.0], [f"{length:.2f} m"])
+            snap_label = fd.get("snap_label")
+            if snap_label in ("Endpoint", "Midpoint", "On Edge"):
+                text = f"{length:.2f} m · {snap_label}"
+                self._sketch_show_face_snap(fd, end, snap_label, extra_lines=[pts], label_pos=(a + b) / 2.0, text=text)
+            else:
+                self._show_preview([pts], [(a + b) / 2.0], [f"{length:.2f} m"])
 
     def _sketch_face_push_limit(self, d, s0):
         """Cached inward Push/Pull opposite-wall carving limit (< 0) for a single-face drag, or None."""
@@ -939,6 +1126,15 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             limit = self._sketch_face_push_limit(d, s0)
             if limit is not None and t < 0 and t <= limit + 1e-4:
                 try:
+                    b0 = d["base"]["buildings"].get(bid) if d.get("base") else prj.building(bid)
+                    if d.get("push_dir") is None and b0 is not None and b0.roof is not None:
+                        v, f, k, s = prj.face_push_preview(bid, d["pos"], d["normal"], limit, base=d["base"],
+                                                           soft=d.get("soft"), copy=d.get("pushcopy", False))
+                        d["t"] = limit
+                        d["sign"] = -1.0
+                        d["limited"] = True
+                        self._live_show(bid, v, f, k, solid=s)
+                        return f"Offset limited to {limit:.2f} m (carved through)"
                     if d.get("push_dir") is not None:
                         s = push_solid_face(s0, d["pos"], d["normal"], limit, soft=None,
                                             copy=d.get("pushcopy", False), direction=d.get("push_dir"))

@@ -133,25 +133,21 @@ class ZipWriter:
 
     def definition(self, d: ComponentDef) -> dict:
         c = d.content
-        content = {"top_buildings": list(c.get("top_buildings", [])),
-                   "top_models": list(c.get("top_models", [])),
-                   "buildings": [_building_row(b) for b in c.get("buildings", [])],
-                   "models": [self.model(m) for m in c.get("models", [])],
-                   "stickers": [self.sticker(st) for st in c.get("stickers", [])],
-                   "textures": {str(bid): {k: self.texture(t) for k, t in ov.items()}
-                                for bid, ov in c.get("textures", {}).items()},
-                   "groups": [dict(r, matrix=np.asarray(r["matrix"], float).tolist())
-                              for r in c.get("groups", [])]}
-        if c.get("face_textures"):
-            content["face_textures"] = {
-                str(bid): {f"{int(p)}:{int(f)}": self.texture(t) for (p, f), t in ov.items()}
-                for bid, ov in c["face_textures"].items()
-                if ov
-            }
         return {"name": d.name, "description": d.description, "glue": d.glue, "cut_opening": d.cut_opening,
                 "face_camera": d.face_camera, "shadows_face_sun": d.shadows_face_sun,
                 "attributes": dict(d.attributes),
-                "content": content}
+                "content": {"top_buildings": list(c.get("top_buildings", [])),
+                            "top_models": list(c.get("top_models", [])),
+                            "buildings": [_building_row(b) for b in c.get("buildings", [])],
+                            "models": [self.model(m) for m in c.get("models", [])],
+                            "stickers": [self.sticker(st) for st in c.get("stickers", [])],
+                            "textures": {str(bid): {k: self.texture(t) for k, t in ov.items()}
+                                         for bid, ov in c.get("textures", {}).items()},
+                            **({"face_textures": {str(bid): {fk: self.texture(t) for fk, t in ov.items()}
+                                                  for bid, ov in c.get("face_textures", {}).items() if ov}}
+                               if c.get("face_textures") else {}),
+                            "groups": [dict(r, matrix=np.asarray(r["matrix"], float).tolist())
+                                       for r in c.get("groups", [])]}}
 
 
 def _kept_png(img) -> bytes:
@@ -218,22 +214,9 @@ class ZipReader:
                    "stickers": [self.sticker(st) for st in c.get("stickers", [])],
                    "textures": {int(bid): {k: self.texture(t) for k, t in ov.items()}
                                 for bid, ov in c.get("textures", {}).items()},
+                   "face_textures": {int(bid): {str(fk): self.texture(t) for fk, t in ov.items()}
+                                     for bid, ov in c.get("face_textures", {}).items()},
                    "groups": [dict(r, matrix=np.asarray(r["matrix"], float)) for r in c.get("groups", [])]}
-        if c.get("face_textures"):
-            ft = {}
-            for bid, ov in c["face_textures"].items():
-                parsed = {}
-                for raw_k, t in ov.items():
-                    if isinstance(raw_k, str) and ":" in raw_k:
-                        p_s, f_s = raw_k.split(":", 1)
-                        try:
-                            parsed[(int(p_s), int(f_s))] = self.texture(t)
-                        except ValueError:
-                            continue
-                if parsed:
-                    ft[int(bid)] = parsed
-            if ft:
-                content["face_textures"] = ft
         return ComponentDef(
             name=str(d["name"]), description=str(d.get("description", "")), glue=str(d.get("glue", "none")),
             cut_opening=bool(d.get("cut_opening", False)), face_camera=bool(d.get("face_camera", False)),

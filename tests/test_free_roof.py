@@ -81,9 +81,21 @@ def test_a_locked_roof_is_fitted_to_raised_walls():
     assert nb.roof.eave == pytest.approx(8.0) and nb.roof.spec.locked is True
 
 
-def test_a_wall_pushed_out_leaves_a_free_roof_as_it_is():
+def test_a_wall_pushed_out_brings_a_sitting_flush_free_roof_along():
     prj, b = _house()
-    before = b.roof.solid.vertices.copy()
+    c = np.asarray(b.polygon.exterior.coords)
+    edge = next(i for i in range(len(c) - 1) if abs(c[i, 0] - 10) < 1e-9 and abs(c[i + 1, 0] - 10) < 1e-9)
+    prj.push_pull_wall(b.id, 0, edge, 2.0)
+    nb = prj.building(b.id)
+    assert nb.polygon.bounds[2] == pytest.approx(12.0)
+    assert float(nb.roof.solid.vertices[:, 0].max()) == pytest.approx(12.4, abs=1e-6)
+    assert nb.roof.spec.locked is False
+
+
+def test_a_wall_pushed_out_leaves_a_detached_free_roof_as_it_is():
+    prj, b = _house()
+    prj.move_items([b.id], [], 2.0, 0.0, 0.0, base=prj.roof_pose(b.id))
+    before = prj.building(b.id).roof.solid.vertices.copy()
     c = np.asarray(b.polygon.exterior.coords)
     edge = next(i for i in range(len(c) - 1) if abs(c[i, 0] - 10) < 1e-9 and abs(c[i + 1, 0] - 10) < 1e-9)
     prj.push_pull_wall(b.id, 0, edge, 2.0)

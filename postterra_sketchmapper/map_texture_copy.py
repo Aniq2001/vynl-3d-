@@ -628,8 +628,13 @@ def apply_sample_to_building(
     slot = project.building_textures.setdefault(int(b.id), {})
     for k in surfs:
         slot[k] = tex
-        if hasattr(project, "clear_face_texture"):
-            project.clear_face_texture(int(b.id), kind=k, checkpoint=False)
+    fov = getattr(project, "building_face_textures", {}).get(int(b.id))
+    if fov and hasattr(project, "_face_key_kind"):
+        surf_set = set(surfs)
+        for fk in [fk for fk in list(fov) if project._face_key_kind(int(b.id), fk) in surf_set]:
+            fov.pop(fk, None)
+        if not fov:
+            project.building_face_textures.pop(int(b.id), None)
     return True
 
 

@@ -257,7 +257,7 @@ def texture_count(prj) -> int:
     seen = {id(p.image) for p in _all_parts(prj) if p.image is not None}
     seen |= {id(t.image) for t in prj.textures.values()}
     seen |= {id(t.image) for ov in prj.building_textures.values() for t in ov.values()}
-    seen |= {id(t.image) for ov in getattr(prj, "face_textures", {}).values() for t in ov.values()}
+    seen |= {id(t.image) for ov in getattr(prj, "building_face_textures", {}).values() for t in ov.values()}
     return len(seen)
 
 

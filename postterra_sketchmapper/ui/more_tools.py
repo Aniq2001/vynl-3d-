@@ -2,7 +2,8 @@
 
 Each group is a window part with one entry point, _install_<group>(self), that adds its actions to the menus that are
 already there and returns (specs, runners): specs a list of (name, "aliases", help, title) and runners {name: f(text)}.
-(MoreLooks and MoreEditing stand before MoreTools in the window itself: they have to see clicks and commands first.)
+(MoreLooks, MoreEditing and MoreDrawing stand before MoreTools in the window itself: they have to see clicks and
+commands first.)
 MoreTools calls the entry points once the window is built, and gives the names to the command line, its completion
 and HELP. A group that fails to start is left out with a line in the log: the rest of the window still opens."""
 from __future__ import annotations
@@ -20,7 +21,7 @@ log = logging.getLogger(__name__)
 
 PARTS: tuple = (MoreFiles, ScanSettings, MeasureMakeTools, ScanTools, MoreSheets)  # the window parts with an entry point, in menu order
 ENTRY_POINTS: tuple = (
-    "_install_more_files", "_install_scan_settings", "_install_more_measuring", "_install_more_editing",
+    "_install_more_files", "_install_scan_settings", "_install_more_measuring", "_install_more_editing", "_install_more_drawing",
     "_install_more_scan", "_install_more_sheets", "_install_more_looks")  # looks last: Shortcut keys lists every menu entry
 
 

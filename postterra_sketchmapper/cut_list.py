@@ -104,7 +104,7 @@ def _pieces(V, F) -> list:
 def parts_of(prj, bids, mids, split: bool = True) -> list:
     """The Part rows of these buildings and models, biggest first. *split*: each separate piece of a model (a frame
     made of members) is a part; else the model is one part. The sizes are the real ones, scaled as they are now."""
-    from . import csg
+    from . import csg, lines3d
     from .model_report import base_name, colour_label, mesh_closed
     from .roofs import whole
 
@@ -131,7 +131,7 @@ def parts_of(prj, bids, mids, split: bool = True) -> list:
             put((b.name or "").strip() or "Building", V, np.asarray(F, np.int64),
                 label_of_texture(tex) if tex is not None else colour_label(prj.colors[WALL]), ("building", b.id))
     for m in prj.models:
-        if m.id not in mids:
+        if m.id not in mids or lines3d.is_lines(m):  # free lines are no board
             continue
         Vs, Fs, owner, k = [], [], [], 0
         for i, world in enumerate(m.world_parts()):

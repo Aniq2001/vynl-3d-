@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import shapely
 
-from . import csg, units
+from . import csg, lines3d, units
 from .openings import cut_openings
 from .outlines import FLOOR, ROOF, WALL, extrude_buildings
 from .roofs import whole
@@ -248,7 +248,7 @@ def measure_items(prj, bids, mids) -> list:
     bids, mids = {int(i) for i in bids}, {int(i) for i in mids}
     openings = prj.component_openings() if bids else []
     return ([measure_building(prj, b, openings) for b in prj.buildings if b.id in bids]
-            + [measure_model(prj, m) for m in prj.models if m.id in mids])
+            + [measure_model(prj, m) for m in prj.models if m.id in mids and not lines3d.is_lines(m)])
 
 
 def add_up(items) -> dict:

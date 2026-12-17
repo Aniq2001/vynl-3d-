@@ -63,6 +63,7 @@ class Check:
 
 def bodies_of(prj, bids, mids) -> list:
     """The buildings (walls and roof piece as one shell where they meet cleanly, else two closed shells) and models."""
+    from . import lines3d
     from .model_report import _shells
     from .roofs import whole
 
@@ -84,7 +85,7 @@ def bodies_of(prj, bids, mids) -> list:
         out.append(Body("building", b.id, (b.name or "").strip() or f"Building {b.id}", np.asarray(V, float), F,
                         mesh_closed(V, F)))
     for m in prj.models:
-        if m.id in mids:
+        if m.id in mids and not lines3d.is_lines(m):  # free lines have no body
             V, F = m.world_mesh()
             F = np.asarray(F, np.int64).reshape(-1, 3)
             if len(F):

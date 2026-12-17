@@ -438,6 +438,11 @@ Every function is in a menu and has a typed command (in brackets). HELP lists th
   (MEASURESELECTION), Face Area, Radius, Diameter and Angle Dimension, Cut List with a cutting plan (CUTLIST) and
   3D Print Check (PRINTCHECK).
 - **View › Camera:** Look Straight at a Face (FACEVIEW).
+- **Tools › Lines, Faces and Curves:** lines anywhere in space, also straight up (LINE3D; arrow keys keep to an axis); a
+  closed flat loop becomes a face (MAKEFACE), which THICKNESS makes solid; join, break, divide and round lines
+  (WELDLINES, BREAKCURVE, DIVIDECURVE, MEETLINES, ROUNDLINES), the centre of an arc (ARCCENTRE), lines where things cross
+  (CROSSLINES), RING, LOFT between outlines, smooth or simplify a model (SMOOTHMODEL, SIMPLIFYMODEL) and SOFTEDGES.
+  Free lines are exported with the 3D outlines as DXF (or LINESDXF).
 - **Tools › Scan:** several scans in one design (SCANS, SCANADD), snap to scan points (SCANSNAP), a box or a thin slice of
   the points (SCANBOX, SCANSLICE, SCANALL), check the model against the scan in colours (CHECKSCAN), cut and fill volumes
   (CUTFILL) and ground with break lines from survey points (BREAKLINES).

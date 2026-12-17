@@ -27,6 +27,7 @@ from . import dims_follow
 from . import export as exp
 from . import features
 from . import lighting as scene_lighting
+from . import lines3d
 from . import mapphoto
 from . import pbr_materials as pbr_mat
 from . import scans
@@ -67,7 +68,7 @@ KNOWN_KEYS = frozenset({
     "display_unit", "storeys", "active_storey_id",
     "pbr_overrides", "scene_lights", "lighting_preset",
     "section_planes", "section_plane", "section_fill_enabled", "section_fill_color",
-    "ifc_types", "ifc_seed", "report_prices", "more_scans",
+    "ifc_types", "ifc_seed", "report_prices", "more_scans", "soft_models",
 })
 DEFAULT_SECTION_FILL_COLOR = "#262b33"
 DEFAULT_LAYER = "0"
@@ -962,6 +963,7 @@ class Project(GroupOps):
         self.building_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> overrides
         self.building_face_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> {face_key: tex}
         self.ifc_types: dict[tuple, str] = {}  # ("building" | "model", id) -> IFC element type (ifc_export.py)
+        self.soft_models: dict[int, float] = {}  # model id -> folds up to this many degrees look round (smooth_mesh.py)
         self.report_prices: dict = {}  # prices typed in Generate Report (ui/measure_make_dialogs.py)
         self.more_scans: list[dict] = []  # scans beside the main one (scans.py); their points are in scan_clouds
         self.scan_main: dict = dict(scans.MAIN)  # how the main scan shows
@@ -1054,6 +1056,7 @@ class Project(GroupOps):
             "stickers": [_copy_sticker(st) for st in self.stickers],
             "colors": dict(self.colors),
             "ifc_types": dict(self.ifc_types),
+            "soft_models": dict(self.soft_models),
             "models": [_copy_model(m) for m in self.models],
             "layers": [replace(lay) for lay in self.layers],
             "current_layer": self.current_layer,
@@ -1085,6 +1088,7 @@ class Project(GroupOps):
 
     def _restore(self, s: dict):
         self.ifc_types = dict(s.get("ifc_types", {}))
+        self.soft_models = dict(s.get("soft_models", {}))
         self.buildings = [replace(b) for b in s["buildings"]]
         self.building_mesh = s["building_mesh"]
         self.textures = dict(s["textures"])
@@ -1285,6 +1289,7 @@ class Project(GroupOps):
     def _reset_models_and_layers(self):
         self.ifc_types, self.ifc_seed, self.report_prices = {}, "", {}
         self.more_scans, self.scan_main, self.scan_clouds = [], dict(scans.MAIN), {}
+        self.soft_models = {}
         self.compact = None
         self.models = []
         self.groups = []
@@ -4006,6 +4011,7 @@ class Project(GroupOps):
         self.models = [m for m in self.models if m.id not in mids]
         gone = {"building": bids, "model": mids}  # a new thing can get the number of a deleted one
         self.ifc_types = {k: v for k, v in self.ifc_types.items() if k[1] not in gone.get(k[0], ())}
+        self.soft_models = {k: v for k, v in self.soft_models.items() if k not in mids}
         self.stickers = [st for st in self.stickers if st.building_id not in bids and st.model_id not in mids]
         for bid in bids:
             self.building_textures.pop(bid, None)
@@ -4504,6 +4510,8 @@ class Project(GroupOps):
                 new_m.append(nm.id)
                 if ("model", m.id) in self.ifc_types:
                     self.ifc_types["model", nm.id] = self.ifc_types["model", m.id]
+                if m.id in self.soft_models:
+                    self.soft_models[nm.id] = self.soft_models[m.id]
             for st in src_st:
                 c, n = _transform_sticker_frame(a, st.center, st.normal)
                 self.stickers.append(replace(st, center=c, normal=n, width=st.width * scale,
@@ -5825,10 +5833,10 @@ class Project(GroupOps):
         share = features.enabled("speed")
         uses, marked = {}, []  # key -> models drawing it; the surfaces that may share
         for m in self.models:
-            if m.id in hidden_models:
+            if m.id in hidden_models or lines3d.is_lines(m):  # free lines have no surface: the window draws them
                 continue
             painted = m.color is not None and not plain
-            placed = share and _similarity(m.matrix)  # mirrored or stretched: a mapper of its own
+            placed = share and m.id not in self.soft_models and _similarity(m.matrix)  # mirrored or stretched: a mapper of its own
             m_pbr = None if plain else self.resolve_pbr(model_id=m.id)
             for p, (name, v, f, uv, image, color) in zip(m.parts, m.world_parts()):
                 if painted:
@@ -5951,11 +5959,13 @@ class Project(GroupOps):
     def export_outlines(self, path, three_d: bool = False):
         """The buildings' outlines as DXF or GeoJSON, in real-world coordinates: flat footprints, or with *three_d*
         the roof and base rings and the corner edges from roof to bottom."""
-        if not self.buildings:
-            raise ValueError("There are no buildings yet: draw one, or Find outlines in a scan.")
         dxf = Path(path).suffix.lower() == ".dxf"
+        if not self.buildings and not (dxf and three_d and lines3d.line_models(self)):
+            raise ValueError("There are no buildings yet: draw one, or Find outlines in a scan.")
         if three_d:
             (exp.export_dxf_3d if dxf else exp.export_geojson_3d)(self.buildings, path, offset=self.offset)
+            if dxf:
+                lines3d.add_to_dxf(path, self, self.offset)  # the free lines go along
         else:
             (exp.export_dxf if dxf else exp.export_geojson)(self.buildings, path, offset=self.offset)
 
@@ -6077,6 +6087,8 @@ class Project(GroupOps):
             doc["storeys"] = st_mod.storeys_to_doc(self.storeys)
         if self.active_storey_id is not None and self.storey(self.active_storey_id) is not None:
             doc["active_storey_id"] = int(self.active_storey_id)
+        if self.soft_models:
+            doc["soft_models"] = [[int(k), float(v)] for k, v in sorted(self.soft_models.items())]
         if self.ifc_types:
             from .ifc_export import types_to_doc
 
@@ -6168,6 +6180,7 @@ class Project(GroupOps):
                                 and not isinstance(raw_active, bool)
                                 and prj.storey(int(raw_active)) is not None else None)
         prj.ifc_types, prj.ifc_seed = _ifc_from_doc(doc)
+        prj.soft_models = _soft_from_doc(doc.get("soft_models"))
         prj.report_prices = _prices_from_doc(doc.get("report_prices"))
         scans.from_doc(prj, doc.get("more_scans"), read=False)
         prj.pbr_overrides = _pbr_overrides_from_doc(doc.get("pbr_overrides"))
@@ -6325,6 +6338,7 @@ class Project(GroupOps):
                                     and not isinstance(raw_active, bool)
                                     and prj.storey(int(raw_active)) is not None else None)
             prj.ifc_types, prj.ifc_seed = _ifc_from_doc(doc)
+            prj.soft_models = _soft_from_doc(doc.get("soft_models"))
             prj.report_prices = _prices_from_doc(doc.get("report_prices"))
             scans.from_doc(prj, doc.get("more_scans"), path)
             prj.pbr_overrides = _pbr_overrides_from_doc(doc.get("pbr_overrides"))
@@ -6520,6 +6534,13 @@ def _prices_from_doc(rows) -> dict:
         if isinstance(row, list) and len(row) == 2 and isinstance(row[1], (int, float)) and not isinstance(row[1], bool):
             out[tuple(map(str, row[0])) if isinstance(row[0], list) else str(row[0])] = float(row[1])
     return out
+
+
+def _soft_from_doc(rows) -> dict:
+    """{model id: angle} of a project file (Soften the Selected Models); rows that are not that are left out."""
+    return {int(r[0]): min(180.0, max(0.0, float(r[1]))) for r in rows if isinstance(r, list) and len(r) == 2
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in r)
+            } if isinstance(rows, list) else {}
 
 
 def _ifc_from_doc(doc) -> tuple:

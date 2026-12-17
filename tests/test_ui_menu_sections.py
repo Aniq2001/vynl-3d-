@@ -39,7 +39,8 @@ def test_file_keeps_only_file_commands(win):
     file_menu = _menus(win)["File"]
     texts = _texts(file_menu)
     assert not set(texts) & set(MAP_TEXTS + WAREHOUSE_TEXTS), texts
-    assert all(a.menu() is None for a in file_menu.actions()), "File still has a submenu"
+    subs = {a.text() for a in file_menu.actions() if a.menu() is not None}
+    assert subs <= {"Export other formats", "Drawing sheets tools"}, subs
     assert not any("map" in t.lower() for t in texts), texts
     keys = {a.text(): a.shortcut().toString() for a in file_menu.actions()}
     assert keys["Export…"] == "Ctrl+E" and keys["Export 3D model…"] == "Ctrl+Alt+E"

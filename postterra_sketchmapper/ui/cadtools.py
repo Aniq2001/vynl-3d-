@@ -2029,7 +2029,7 @@ class CadTools:
     def _dxf_read(self, drawing, path):
         from .dxf_dialog import DxfImportDialog
 
-        dlg = DxfImportDialog(drawing, height=self.new_h.value(), parent=self)
+        dlg = DxfImportDialog(drawing, height=self.new_h.value() or 6.0, parent=self)
         if dlg.exec() != QtWidgets.QDialog.Accepted:
             return
         c = dlg.choices()
@@ -2074,7 +2074,7 @@ class CadTools:
     def _run_geo_import(self, path, layers, height):
         prj = self.project
         name = self._geo_display_path(path).name
-        h = float(height) if height is not None else float(self.new_h.value())
+        h = float(height) if height is not None else float(self.new_h.value()) or 6.0
 
         def place(content):
             try:

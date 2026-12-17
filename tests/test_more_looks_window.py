@@ -433,7 +433,7 @@ def test_a_script_is_played_as_one_undo_step(win):
     ("rectangle ; 0,0 ; 5,5 ; 6,6", "finished before"), ("rectangle ; frog ; 1,1", "Can't read"),
     ("polygon ; 0,0 ; 1,0", "three"), ("frobnicate 1", "no command"), ("pick building 99", "no building 99"),
     ("pick new building 2", "so far"), ("menu: View > Nothing", "no such menu"), ("set: colour = red", "no setting"),
-    ("set: new height = 0", "0.5"), ("save", "tick"), ("menu: File > Quit", "cannot be used"),
+    ("set: new height = -1", "from 0 to 500"), ("save", "tick"), ("menu: File > Quit", "cannot be used"),
     ("menu: File > Save project", "tick"), ("menu: View > Theme studio", "box"), ("mykeys", "cannot be used"),
     ("menu: Edit > Group = on", "no such menu"), ("sunstudy", "box"), ("export", "tick"),
     ("menu: Extensions > Developer > Python Console", "cannot be used")])

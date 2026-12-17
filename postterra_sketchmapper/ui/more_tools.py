@@ -27,7 +27,8 @@ PARTS: tuple = (MoreFiles, ScanSettings, MeasureMakeTools, MoreMaterials, ScanTo
 ENTRY_POINTS: tuple = (
     "_install_more_files", "_install_scan_settings", "_install_more_measuring", "_install_more_editing", "_install_more_drawing",
     "_install_more_materials",
-    "_install_more_scan", "_install_more_sheets", "_install_more_realism", "_install_file_extras", "_install_face_editing", "_install_more_looks")  # looks last: Shortcut keys lists every menu entry
+    "_install_more_scan", "_install_more_sheets", "_install_more_realism", "_install_file_extras", "_install_sketch_controls",
+    "_install_face_editing", "_install_more_looks")  # looks last: Shortcut keys lists every menu entry
 
 
 class MoreTools(*PARTS):

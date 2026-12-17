@@ -2,8 +2,8 @@
 the main window).
 
 The buttons are the window's own actions (the tool actions, Make Component, Zoom Extents, Previous view), so a tool
-picked here is the tool picked on the rail, in ☰ Tools and by its key. Flip, Sandbox and Solid Tools open their menus
-beside the button; Mirror and Axes run their commands; 2 Point Arc is the Curve tool; Freehand, Arc (from the centre)
+picked here is the tool picked on the rail, in ☰ Tools and by its key. Sandbox and Solid Tools open their menus beside
+the button; Flip is ui/flip_planes.py; Mirror and Axes run their commands; 2 Point Arc is ui/arc_two.py; Freehand, Arc (from the centre)
 and Pie live in ui/sketchup_draw_tools.py, so every single Large Tool Set button is live. The icons are our own line
 drawings (icons/su-*.svg) or the app's, never SketchUp's art.
 
@@ -34,12 +34,12 @@ LARGE_TOOL_SET = (
      ("make_component", "Make Component", "act:make_component_act")),
     (("line", "Line", "tool:line"), ("freehand", "Freehand", "tool:freehand"), ("rect", "Rectangle", "tool:rect"),
      ("rrect", "Rotated Rectangle", "tool:rrect"), ("circle", "Circle", "tool:circle"),
-     ("polygon", "Polygon", "tool:ngon"), ("arc", "Arc", "tool:arc_center"), ("arc2", "2 Point Arc", "tool:curve"),
+     ("polygon", "Polygon", "tool:ngon"), ("arc", "Arc", "tool:arc_center"), ("arc2", "2 Point Arc", "tool:arc2"),
      ("arc3", "3 Point Arc", "tool:arc3"), ("pie", "Pie", "tool:pie")),
     (("move", "Move", "tool:movebld"), ("pushpull", "Push/Pull", "tool:pushpull"),
      ("rotate", "Rotate", "tool:rotatebld"), ("followme", "Follow Me", "tool:followme"),
      ("scale", "Scale", "tool:scalebld"), ("offset", "Offset", "tool:offset"),
-     ("flip", "Flip", "menu:flip_along_menu"), ("mirror", "Mirror", "cmd:mirror")),
+     ("flip", "Flip", "tool:flip"), ("mirror", "Mirror", "cmd:mirror")),
     (("tape", "Tape Measure", "tool:tape"), ("dimension", "Dimension", "tool:dimension"),
      ("protractor", "Protractor", "tool:protractor"), ("text", "Text", "tool:text"), ("axes", "Axes", "cmd:axes"),
      ("text3d", "3D Text", "tool:text3d")),
@@ -69,7 +69,7 @@ ICONS = {
 MISSING_HINTS = {}
 
 OWN_TIPS = {  # buttons of our own (the tool and window actions keep their own tooltips)
-    "flip": "Flip: turn the selection over along the red, green or blue direction",
+    "flip": "Flip: click the red, green or blue plane to turn the selection over (Ctrl+click: a copy)",
     "mirror": "Mirror: flip the selection across a line you pick",
     "axes": "Axes: turn the drawing axes (click the origin, then a point along the new red axis)",
     "sandbox": "Sandbox: terrain from scratch or from contours, Smoove, Stamp, Drape",
@@ -79,7 +79,7 @@ OWN_TIPS = {  # buttons of our own (the tool and window actions keep their own t
 # the status bar's line for each tool, as SketchUp's bottom line (tools not here: the first part of their tooltip)
 STATUS_LINES = {
     "select": "Click or drag to select. Shift = add or take out. Ctrl = add. Shift + Ctrl = take out.",
-    "lasso": "Draw a loop round what to select. Shift = add or take out. Ctrl = add. Shift + Ctrl = take out.",
+    "lasso": "Draw a loop round what to select. Clockwise = what it touches, anticlockwise = only what is inside. Shift = add or take out. Ctrl = add. Shift + Ctrl = take out.",
     "rect": "Click the first corner, then the opposite corner, or type the size (8,6). Tab = at an angle.",
     "rrect": "Click a corner, then the end of the first side at any angle, then the width.",
     "poly": "Click each corner. Click the first corner again, or press Enter, to finish.",
@@ -87,18 +87,20 @@ STATUS_LINES = {
     "ngon": "Click the centre, then click a corner or type the radius. 8s = 8 sides.",
     "curve": "Press on a wall and drag out or in to bend it. Then type the exact bulge.",
     "arc_center": "Click the centre, click or type the radius, then click or type the sweep angle. 24s = 24 segments.",
+    "arc2": "Click both ends, then pull the middle out. Type how far, 5r = the radius.",
+    "flip": "Click one of the three planes. Ctrl = flip a copy.",
     "arc3": "Click the start, then a point on the arc, then the end.",
     "pie": "Click the centre, click or type the radius, then click or type the sweep angle for a closed wedge. 24s = 24 segments.",
     "line": "Click an edge of a face, then another edge, to split the face.",
     "freehand": "Press and drag to sketch a freehand curve (or click points and press Enter). Type a tolerance to smooth.",
-    "offset": "Click a face, move inwards and click, or type the distance.",
+    "offset": "Click a face or a 3D line, move to one side and click, or type the distance.",
     "cut": "Draw a shape on a wall, then push it in or pull it out. Tab = next shape.",
     "roof": "Pick a roof type, then click a building. Tab = next type.",
-    "pushpull": "Press on a face and drag. Type the exact distance. Ctrl = a new part.",
-    "movebld": "Press on what to move and drag. Ctrl = move a copy. Shift = keep it on its axis.",
-    "rotatebld": "Drag round the middle to turn. Type an angle. Ctrl = turn a copy.",
+    "pushpull": "Press on a face and drag, or click, move and click. Type the exact distance. Ctrl = a new part.",
+    "movebld": "Press on what to move and drag, or click, move and click. Ctrl = copies until Ctrl again. Shift = keep it on its axis.",
+    "rotatebld": "Drag round the middle, or click the centre, the start and the end. Type an angle. Ctrl = turn copies.",
     "scalebld": "Drag away from or towards the middle. Type a factor like 2, or a length like 10m.",
-    "eraser": "Click what to erase. Ctrl = soften a line. Shift = hide it.",
+    "eraser": "Click an edge, line or label to erase it, or drag over them. Ctrl = soften. Shift = hide.",
     "tape": "Click two points to measure the distance between them.",
     "text": "Click a wall, roof or the ground, then type the label.",
     "section": "Click a wall or roof to cut the model open there. Drag to move the cut.",
@@ -277,7 +279,7 @@ class LargeToolSet:
         return act
 
     def _lts_open_menu(self, slug, name):
-        """Flip, Sandbox and Solid Tools: their menu opens beside the button, as SketchUp's fly-outs."""
+        """Sandbox and Solid Tools: their menu opens beside the button, as SketchUp's fly-outs."""
         menu = getattr(self, name, None)
         if menu is None:
             self.statusBar().showMessage(f"{self.lts_actions[slug].text()} is not ready yet", 4000)

@@ -6,8 +6,8 @@ import vtk
 from shapely.geometry import box
 
 from postterra_sketchmapper.project import Project, _translation
-from postterra_sketchmapper.ui.sketchup_extras import (array_steps, box_hits, loop_is_anticlockwise, parse_array,
-                                                       project_to_display)
+from postterra_sketchmapper.ui.sketchup_extras import (array_steps, box_hits, loop_is_anticlockwise,
+                                                       loop_takes_touched, parse_array, project_to_display)
 
 
 @pytest.mark.parametrize("text, want", [
@@ -108,7 +108,8 @@ def test_box_hits_takes_a_loop():
     assert box_hits(on_corner, front, loop, crossing=True)
 
 
-def test_anticlockwise_loop_means_crossing():
+def test_a_clockwise_loop_takes_what_it_touches():
     square = [(0, 0), (10, 0), (10, 10), (0, 10)]  # display y points up: this goes round anticlockwise
     assert loop_is_anticlockwise(np.array(square, float))
     assert not loop_is_anticlockwise(np.array(square[::-1], float))
+    assert loop_takes_touched(square[::-1]) and not loop_takes_touched(square) and not loop_takes_touched(square[:2])

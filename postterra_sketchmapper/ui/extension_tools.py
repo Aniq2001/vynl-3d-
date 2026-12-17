@@ -48,8 +48,8 @@ LATTICE_COLOUR = (150, 112, 74)
 PIPE_COLOUR = (150, 155, 160)
 PIPE_RADIUS = 0.05  # m, until a radius is typed
 EXT_HINTS: dict = {  # mode -> the status bar hint while it is on
-    "lasso": "Draw a loop round things to select them: what is wholly inside · drawn anticlockwise: what it "
-             "touches · Ctrl or Alt adds, Shift adds or takes out, Ctrl+Shift or Shift+Alt takes out · a click "
+    "lasso": "Draw a loop round things to select them · drawn clockwise: what it touches · anticlockwise: only "
+             "what is wholly inside · Ctrl or Alt adds, Shift adds or takes out, Ctrl+Shift or Shift+Alt takes out · a click "
              "selects as Select does",
     "tagtool": "Click a building, model or group to put it on the current tag (Tags panel) · Alt+click takes "
                "a thing's tag as the current one",
@@ -73,8 +73,9 @@ SOLID_HINTS = {  # the Solid Tools' two clicks (no buttons of their own: picked 
 }
 EXT_INSTRUCTOR: dict = {  # mode -> (what it does, steps, keys) for the Instructor panel
     "lasso": ("Select things by drawing a loop round them.",
-              ["Press and draw a loop round what you want: what is wholly inside is selected.",
-               "Go round anticlockwise to take whatever the loop touches (the line turns dashed).",
+              ["Press and draw a loop round what you want.",
+               "Go round clockwise to take whatever the loop touches (the line is dashed).",
+               "Go round anticlockwise to take only what is wholly inside it (the line is solid).",
                "A click without drawing selects the thing under the mouse, as Select does."],
               ["Ctrl or Alt: add", "Shift: add or take out", "Ctrl+Shift or Shift+Alt: take out"]),
     "tagtool": ("Put things on a tag by clicking them.",
@@ -1082,7 +1083,7 @@ class ExtensionTools:
             [ta.get("dimension"), item("Text"), item("3D Text…")],
             [item("Section")],
             [item("Rectangle"), item("Rotated Rectangle"), item("Polygon"), ta.get("ngon"), item("Circle"),
-             item("3 Point Arc"),
+             item("3 Point Arc"), item("2 Point Arc"),
              item("Arc"), item("Pie"), item("Curve"), item("Line"), item("Freehand"), item("Cut"), item("Roof"), ta.get("room")],
             [item("Sandbox")],
             [item("Place sticker"), item("Move sticker")],

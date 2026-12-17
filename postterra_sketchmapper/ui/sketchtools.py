@@ -38,7 +38,7 @@ CALLOUT_LEADER_COLOUR = "#1f2937"
 AXIS_COLOURS = {"x": "#d62828", "y": "#2a9d3c"}
 AXIS_NAMES = {"x": "On Red Axis", "y": "On Green Axis"}
 DRAG_UNITS = {"roof": "height (m)", "wall": "distance (m)", "move": "distance (m)", "rotate": "angle (°)",
-              "scale": "factor", "face": "distance (m)", "edge": "height (m)", "curve": "bulge (m)",
+              "scale": "factor", "face": "distance (m)", "edge": "distance (m)", "curve": "bulge (m)",
               "shape": "distance (m)", "shapeturn": "angle (°)"}  # a shape on a face (ui/freerect.py)
 
 
@@ -1469,6 +1469,12 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         key = getattr(self, "_shape_key", None)
         if key is None:
             return False
+        if not self.new_h.value():  # a flat face (ui/plane_draw.py)
+            poly = self._shape_poly(np.asarray(xy, float)[:2])
+            if not keep:
+                self.set_mode("select")
+                self._shape_key = None
+            return self._flat_face(poly)
         try:
             b = self.project.add_building(self._shape_poly(np.asarray(xy, float)[:2]), self.new_h.value())
         except ValueError as e:
@@ -1659,16 +1665,13 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         return None if best is None else best[1:]
 
     def _begin_eraser_drag(self, x, y) -> bool:
-        """Left press in Eraser (without Ctrl/Alt/Shift): a click erases what is under it, a drag sweeps across
-        guidelines, guide points, labels and interior coplanar split edges to erase every one it touches."""
+        """Left press in Eraser: a click erases what is under it, a drag sweeps across guidelines, guide points, labels,
+        interior coplanar split edges and the edges of things to erase every one it touches."""
         if self.click_mode != "eraser" or getattr(self, "is_presenting", False):
-            return False
-        iren = self.plotter.iren.interactor
-        shift_on = self._shift_held() if hasattr(self, "_shift_held") else bool(iren.GetShiftKey())
-        if iren.GetControlKey() or shift_on or (hasattr(self, "_su_alt_held") and self._su_alt_held()):
             return False
         self._drag = {"kind": "eraser", "press": (float(x), float(y)), "last": (float(x), float(y)),
                       "moved": False, "erased": 0, "erased_edge": False}
+        self._er_sweep_start(self._drag, *self._er_keys_now())  # Ctrl softens, Shift hides (ui/erase_edges.py)
         return True
 
     def _eraser_drag_to(self, x, y):
@@ -1687,6 +1690,9 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         for k in range(0 if first_move else 1, steps + 1):
             sx = lx + (x - lx) * (k / steps)
             sy = ly + (y - ly) * (k / steps)
+            if d["sweep"] is not None:
+                self._er_sweep_at(d, sx, sy)
+                continue
             for _ in range(8):  # several guides may cross at the same pixel
                 if not (hasattr(self, "erase_label_at") and self.erase_label_at(sx, sy)):
                     break
@@ -1698,6 +1704,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                     d["erased"] += 1
                     d["erased_edge"] = True
                     self._after_model_change()
+            self._er_sweep_at(d, sx, sy)  # dimensions, stickers and things whose edge is crossed (ui/erase_edges.py)
         d["last"] = (x, y)
 
     def _end_eraser_drag(self, d):
@@ -1705,6 +1712,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             x, y = d["press"]
             ctrl = bool(self.plotter.iren.interactor.GetControlKey())
             QtCore.QTimer.singleShot(0, lambda: self.click_at(x, y, ctrl))
+            return
+        if self._er_sweep_end(d):
             return
         if d["erased"] > 1:
             self.statusBar().showMessage(f"{d['erased']} item(s) erased (Ctrl+Z to undo)")
@@ -1744,14 +1753,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                         self._after_model_change()
                         self.statusBar().showMessage("Erased face edge and healed surface (Ctrl+Z to undo)")
                         return True
-        if hit is not None and (hit.get("mid") is not None or hit.get("bid") is not None):
-            if hasattr(self, "_hit_items"):  # a thing in a group: the whole group goes
-                return self.delete_items(*self._hit_items(hit.get("bid"), hit.get("mid")))
-            if hit.get("mid") is not None:
-                return self.delete_items([], [hit["mid"]])
-            return self.delete_items([hit["bid"]], [])
-        self._hint("Click a building, model, sticker or text label to erase it")
-        return False
+        return self._er_click(x, y, hit)  # on an edge of a thing: it goes; on a face: nothing (ui/erase_edges.py)
 
     def _text_callout_endpoint_at(self, x, y, anchor) -> np.ndarray:
         """Project screen (x, y) onto a camera-facing plane through *anchor* to place the leader endpoint."""

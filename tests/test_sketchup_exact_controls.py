@@ -482,7 +482,8 @@ def test_eraser_modifier_triad_erase_shift_hide_ctrl_soften_ctrl_shift_unsoften(
     assert not win.click_at(100, 100, ctrl=False, shift=True)
     assert len(win.project.buildings) == 2
 
-    # 6. Normal click (no modifiers) -> Erase building
+    # 6. Normal click (no modifiers) on an edge of it -> Erase building (the middle of a face erases nothing)
+    monkeypatch.setattr(win, "_er_on_edge", lambda x, y, hit, outline=True: ("building", hit["bid"]))
     hit_state["bid"] = b2.id
     assert win.click_at(100, 100, ctrl=False, shift=False)
     assert win.project.building(b2.id) is None

@@ -25,7 +25,9 @@ from . import dimensions as dims
 from . import dims_follow
 from . import export as exp
 from . import features
+from . import lighting as scene_lighting
 from . import mapphoto
+from . import pbr_materials as pbr_mat
 from .geo import GeoFrame, Location
 from .groups import ComponentDef, Group, GroupOps, content_signature
 from .loaders import MODEL_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
@@ -57,6 +59,7 @@ KNOWN_KEYS = frozenset({
     "animation_settings", "models",
     "groups", "definitions", "dimensions", "guides", "guide_points", "scan_turn", "attached", "compact", "sheets",
     "survey_points", "contours", "profiles", "rooms",
+    "pbr_overrides", "scene_lights", "lighting_preset",
     "section_planes", "section_plane", "section_fill_enabled", "section_fill_color",
 })
 DEFAULT_SECTION_FILL_COLOR = "#262b33"
@@ -947,6 +950,9 @@ class Project(GroupOps):
         self.textures: dict[str, SurfaceTexture] = {}  # surface name -> texture, all buildings
         self.building_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> overrides
         self.building_face_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> {face_key: tex}
+        self.pbr_overrides: dict[str, dict] = {}  # surface/building/face/model key -> PBRProperties dict
+        self.scene_lights: list[scene_lighting.SceneLight] = []  # architectural 3D light fixtures
+        self.lighting_preset: str = scene_lighting.DEFAULT_LIGHTING_PRESET  # Daylight / Golden Hour / Evening Dusk / Night Interior
         self.geotiff_follow_surfaces: dict[int, set[str]] = {}  # building id -> surfaces auto-following GeoTIFF/map
         self.auto_geotiff_follow: bool = True  # live-update tracked roofs when buildings or GeoTIFFs change
         self._geotiff_tex_cache: dict[tuple[int, str], tuple] = {}
@@ -1018,6 +1024,9 @@ class Project(GroupOps):
             "textures": dict(self.textures),
             "building_textures": {bid: dict(d) for bid, d in self.building_textures.items()},
             "building_face_textures": {bid: dict(d) for bid, d in self.building_face_textures.items()},
+            "pbr_overrides": copy.deepcopy(self.pbr_overrides) if self.pbr_overrides else {},
+            "scene_lights": [lt.copy() for lt in self.scene_lights],
+            "lighting_preset": self.lighting_preset,
             "geotiff_follow_surfaces": {bid: set(s) for bid, s in self.geotiff_follow_surfaces.items()},
             "auto_geotiff_follow": bool(self.auto_geotiff_follow),
             "stickers": [_copy_sticker(st) for st in self.stickers],
@@ -1054,6 +1063,11 @@ class Project(GroupOps):
         self.textures = dict(s["textures"])
         self.building_textures = {bid: dict(d) for bid, d in s["building_textures"].items()}
         self.building_face_textures = {bid: dict(d) for bid, d in s.get("building_face_textures", {}).items()}
+        self.pbr_overrides = copy.deepcopy(s["pbr_overrides"]) if s.get("pbr_overrides") else {}
+        self.scene_lights = [lt.copy() for lt in s.get("scene_lights", [])]
+        self.lighting_preset = scene_lighting.normalize_lighting_preset(
+            s.get("lighting_preset", scene_lighting.DEFAULT_LIGHTING_PRESET)
+        )
         self.geotiff_follow_surfaces = {int(bid): set(v) for bid, v in s.get("geotiff_follow_surfaces", {}).items() if v}
         self.auto_geotiff_follow = bool(s.get("auto_geotiff_follow", True))
         self._geotiff_tex_cache = {}
@@ -1189,6 +1203,9 @@ class Project(GroupOps):
         self.textures = {}
         self.building_textures = {}
         self.building_face_textures = {}
+        self.pbr_overrides = {}
+        self.scene_lights = []
+        self.lighting_preset = scene_lighting.DEFAULT_LIGHTING_PRESET
         self.geotiff_follow_surfaces = {}
         self._geotiff_tex_cache = {}
         self._geotiff_sample_cache = {}
@@ -1225,6 +1242,9 @@ class Project(GroupOps):
         self.textures = {}
         self.building_textures = {}
         self.building_face_textures = {}
+        self.pbr_overrides = {}
+        self.scene_lights = []
+        self.lighting_preset = scene_lighting.DEFAULT_LIGHTING_PRESET
         self.geotiff_follow_surfaces = {}
         self._geotiff_tex_cache = {}
         self._geotiff_sample_cache = {}
@@ -1256,6 +1276,9 @@ class Project(GroupOps):
         self.contours = []
         self.profiles = []
         self.rooms = []
+        self.pbr_overrides = {}
+        self.scene_lights = []
+        self.lighting_preset = scene_lighting.DEFAULT_LIGHTING_PRESET
         self.extra_doc = {}
         self._dims_seen = None
         self.file_path = None  # a new design: Save asks for its name
@@ -5247,18 +5270,237 @@ class Project(GroupOps):
             for key, (tex, mask) in groups.items():
                 if not mask.any():
                     continue
-                v, f, _ = _subset(bm.vertices, bm.faces, mask)
-                name = kname if key is None else f"{kname}_{tex.name or 'custom'}"
-                from_above = kname == "roof" and tex is not None and mapphoto.material_source(tex.name) is not None
-                obj = self._surface_object(name, v, f, tex, self.colors[kind], z_ref=face_base[mask],
-                                           wall_limit=0.0 if from_above else 0.5)  # a map photo: seen from above
-                obj.building_ids = bm.building_ids[mask].copy()
-                parts = getattr(bm, "parts", None)  # which triangles are a roof piece's (picking a roof)
-                obj.roof_part = (parts[mask] == 1) if parts is not None else np.zeros(int(mask.sum()), bool)
-                if fks is not None:
-                    obj.face_keys = fks[mask].copy()
-                out.append(obj)
+                sub_groups = self._split_mask_by_pbr(bm, kname, mask, fks, plain)
+                for pbr_props, sub_mask in sub_groups:
+                    if not sub_mask.any():
+                        continue
+                    v, f, _ = _subset(bm.vertices, bm.faces, sub_mask)
+                    name = kname if key is None else f"{kname}_{tex.name or 'custom'}"
+                    from_above = kname == "roof" and tex is not None and mapphoto.material_source(tex.name) is not None
+                    obj = self._surface_object(name, v, f, tex, self.colors[kind], z_ref=face_base[sub_mask],
+                                               wall_limit=0.0 if from_above else 0.5)  # a map photo: seen from above
+                    obj.building_ids = bm.building_ids[sub_mask].copy()
+                    parts = getattr(bm, "parts", None)  # which triangles are a roof piece's (picking a roof)
+                    obj.roof_part = (parts[sub_mask] == 1) if parts is not None else np.zeros(int(sub_mask.sum()), bool)
+                    if fks is not None:
+                        obj.face_keys = fks[sub_mask].copy()
+                    obj.pbr = pbr_props
+                    out.append(obj)
         return out
+
+    def _split_mask_by_pbr(self, bm, kname: str, mask, fks, plain: bool) -> list:
+        """Partition *mask* by effective PBR override so per-building/per-face PBR renders independently."""
+        if plain or not self.pbr_overrides:
+            return [(None, mask)]
+        surf_raw = self.pbr_overrides.get(pbr_mat.pbr_key_surface(kname))
+        surf_pbr = pbr_mat.PBRProperties.from_dict(surf_raw) if surf_raw is not None else None
+        # Fast path: only surface-level overrides exist (no building: overrides)
+        bld_keys = [k for k in self.pbr_overrides if k.startswith("building:")]
+        if not bld_keys:
+            return [(surf_pbr, mask)]
+        # Build ordered buckets keyed by PBRProperties.key_tuple() (or None)
+        buckets: dict[object, list] = {}
+        remaining = mask.copy()
+        # Apply in order of decreasing specificity: face -> building:kind -> building
+        face_entries: list[tuple[int, str, pbr_mat.PBRProperties]] = []
+        kind_entries: list[tuple[int, pbr_mat.PBRProperties]] = []
+        whole_entries: list[tuple[int, pbr_mat.PBRProperties]] = []
+        for k in bld_keys:
+            parts = k.split(":", 3)
+            if len(parts) < 2:
+                continue
+            try:
+                bid = int(parts[1])
+            except ValueError:
+                continue
+            props = pbr_mat.PBRProperties.from_dict(self.pbr_overrides[k])
+            if len(parts) == 4 and parts[2] == "face":
+                face_entries.append((bid, parts[3], props))
+            elif len(parts) == 3 and parts[2] == kname:
+                kind_entries.append((bid, props))
+            elif len(parts) == 2:
+                whole_entries.append((bid, props))
+
+        def _claim(sub, props):
+            nonlocal remaining
+            hit = remaining & sub
+            if not hit.any():
+                return
+            remaining &= ~hit
+            pkey = props.key_tuple()
+            if pkey not in buckets:
+                buckets[pkey] = [props, np.zeros_like(mask)]
+            buckets[pkey][1] |= hit
+
+        if fks is not None:
+            for bid, fk, props in face_entries:
+                _claim((bm.building_ids == bid) & (fks == fk), props)
+        for bid, props in kind_entries:
+            _claim(bm.building_ids == bid, props)
+        for bid, props in whole_entries:
+            _claim(bm.building_ids == bid, props)
+        out = []
+        if remaining.any():
+            out.append((surf_pbr, remaining))
+        for props, sub in buckets.values():
+            if sub.any():
+                out.append((props, sub))
+        return out
+
+    # ------------------------------------------------------------------ PBR materials & architectural 3D lights
+    def get_pbr(self, key: str) -> pbr_mat.PBRProperties:
+        """Return the stored PBRProperties for *key*, or Default Matte if unset."""
+        raw = self.pbr_overrides.get(str(key))
+        return pbr_mat.PBRProperties.from_dict(raw) if raw is not None else pbr_mat.PBRProperties()
+
+    def set_pbr_override(self, key: str, pbr: pbr_mat.PBRProperties | dict) -> pbr_mat.PBRProperties:
+        """Store a PBR material override for *key* (surface, building, face, or model) with undo support."""
+        clean_key = str(key).strip()
+        if not clean_key:
+            raise ValueError("PBR override key must be non-empty.")
+        props = pbr_mat.PBRProperties.from_dict(pbr)
+        self.checkpoint()
+        self.pbr_overrides[clean_key] = props.to_dict()
+        return props
+
+    def clear_pbr_override(self, key: str) -> bool:
+        """Remove a PBR override for *key* (undoable). Returns True if an override was removed."""
+        clean_key = str(key).strip()
+        if clean_key not in self.pbr_overrides:
+            return False
+        self.checkpoint()
+        self.pbr_overrides.pop(clean_key, None)
+        return True
+
+    def resolve_pbr(
+        self,
+        *,
+        building_id: int | None = None,
+        kind: str | None = None,
+        face_key: str | None = None,
+        model_id: int | None = None,
+    ) -> pbr_mat.PBRProperties | None:
+        """Resolve the most specific PBR override for a model or building surface, or None if default."""
+        if not self.pbr_overrides:
+            return None
+        if model_id is not None:
+            raw = self.pbr_overrides.get(pbr_mat.pbr_key_model(model_id))
+            return pbr_mat.PBRProperties.from_dict(raw) if raw is not None else None
+        candidates: list[str] = []
+        if building_id is not None:
+            if face_key:
+                candidates.append(pbr_mat.pbr_key_building(building_id, face_key=face_key))
+            if kind:
+                candidates.append(pbr_mat.pbr_key_building(building_id, kind=kind))
+            candidates.append(pbr_mat.pbr_key_building(building_id))
+        if kind:
+            candidates.append(pbr_mat.pbr_key_surface(kind))
+        for k in candidates:
+            raw = self.pbr_overrides.get(k)
+            if raw is not None:
+                return pbr_mat.PBRProperties.from_dict(raw)
+        return None
+
+    def _next_scene_light_id(self) -> str:
+        used = {lt.id for lt in self.scene_lights}
+        n = 1
+        while f"light_{n}" in used:
+            n += 1
+        return f"light_{n}"
+
+    def scene_light(self, light_id: str) -> scene_lighting.SceneLight | None:
+        for lt in self.scene_lights:
+            if lt.id == light_id:
+                return lt
+        return None
+
+    def add_scene_light(
+        self,
+        kind: str = "point",
+        position=None,
+        target=None,
+        *,
+        name: str | None = None,
+        kelvin: float = 3000.0,
+        intensity: float = 1.5,
+        cone_angle: float = 45.0,
+        range_m: float = 15.0,
+        enabled: bool = True,
+        light_id: str | None = None,
+    ) -> scene_lighting.SceneLight:
+        """Add an architectural 3D light fixture to the project (undoable)."""
+        raw_kind = str(kind or "point").strip().lower()
+        clean_kind = raw_kind if raw_kind in scene_lighting.LIGHT_KINDS else "point"
+        lid = str(light_id).strip() if light_id else self._next_scene_light_id()
+        if any(lt.id == lid for lt in self.scene_lights):
+            lid = self._next_scene_light_id()
+        count_kind = sum(1 for lt in self.scene_lights if lt.kind == clean_kind) + 1
+        label = str(name).strip() if name else f"{scene_lighting.LIGHT_KIND_LABELS[clean_kind]} {count_kind}"
+        pos = [0.0, 0.0, 3.0] if position is None else [float(c) for c in position[:3]]
+        if target is None:
+            if clean_kind == "strip":
+                tgt = [pos[0] + 3.0, pos[1], pos[2]]
+            else:
+                tgt = [pos[0], pos[1], max(0.0, pos[2] - 3.0)]
+        else:
+            tgt = [float(c) for c in target[:3]]
+        light = scene_lighting.SceneLight(
+            id=lid,
+            name=label,
+            kind=clean_kind,
+            position=pos,
+            target=tgt,
+            kelvin=kelvin,
+            intensity=intensity,
+            cone_angle=cone_angle,
+            range_m=range_m,
+            enabled=enabled,
+        )
+        self.checkpoint()
+        self.scene_lights.append(light)
+        return light
+
+    def update_scene_light(self, light_id: str, **kwargs) -> scene_lighting.SceneLight:
+        """Update properties of an existing SceneLight by *light_id* (undoable)."""
+        idx = next((i for i, lt in enumerate(self.scene_lights) if lt.id == light_id), None)
+        if idx is None:
+            raise KeyError(f"Unknown scene light {light_id!r}")
+        cur = self.scene_lights[idx]
+        data = cur.to_dict()
+        for field_name in ("name", "kind", "position", "target", "kelvin", "intensity", "cone_angle", "range_m", "enabled"):
+            if field_name in kwargs and kwargs[field_name] is not None:
+                data[field_name] = kwargs[field_name]
+        updated = scene_lighting.SceneLight.from_dict(data)
+        assert updated is not None
+        self.checkpoint()
+        self.scene_lights[idx] = updated
+        return updated
+
+    def toggle_scene_light(self, light_id: str, enabled: bool | None = None) -> scene_lighting.SceneLight:
+        """Enable or disable a placed SceneLight (toggles when *enabled* is None)."""
+        cur = self.scene_light(light_id)
+        if cur is None:
+            raise KeyError(f"Unknown scene light {light_id!r}")
+        new_state = (not cur.enabled) if enabled is None else bool(enabled)
+        return self.update_scene_light(light_id, enabled=new_state)
+
+    def remove_scene_light(self, light_id: str) -> bool:
+        """Delete a placed SceneLight by *light_id* (undoable). Returns True if removed."""
+        idx = next((i for i, lt in enumerate(self.scene_lights) if lt.id == light_id), None)
+        if idx is None:
+            return False
+        self.checkpoint()
+        self.scene_lights.pop(idx)
+        return True
+
+    def set_lighting_preset(self, preset: str) -> str:
+        """Switch the project's active lighting atmosphere preset (undoable)."""
+        canonical = scene_lighting.normalize_lighting_preset(preset)
+        if canonical == self.lighting_preset:
+            return canonical
+        self.checkpoint()
+        self.lighting_preset = canonical
+        return canonical
 
     def _hidden_sets(self, hidden, hidden_models) -> tuple:
         hb, hm = self.hidden_items()
@@ -5284,12 +5526,13 @@ class Project(GroupOps):
                 continue
             painted = m.color is not None and not plain
             placed = share and _similarity(m.matrix)  # mirrored or stretched: a mapper of its own
+            m_pbr = None if plain else self.resolve_pbr(model_id=m.id)
             for p, (name, v, f, uv, image, color) in zip(m.parts, m.world_parts()):
                 if painted:
-                    out.append(exp.SceneObject(f"{m.name}_{name}", v, f, color=tuple(m.color), model_id=m.id))
+                    out.append(exp.SceneObject(f"{m.name}_{name}", v, f, color=tuple(m.color), model_id=m.id, pbr=m_pbr))
                 else:
                     out.append(exp.SceneObject(f"{m.name}_{name}", v, f, uv=uv, image=image,
-                                               color=color or self.colors[WALL], model_id=m.id))
+                                               color=color or self.colors[WALL], model_id=m.id, pbr=m_pbr))
                 if placed and len(f):
                     o = out[-1]
                     key = (id(p.vertices), id(p.faces), id(o.uv), o.image is not None)
@@ -5525,6 +5768,12 @@ class Project(GroupOps):
             from . import room_ops
 
             doc["rooms"] = room_ops.rooms_to_doc(self.rooms)
+        if self.pbr_overrides:
+            doc["pbr_overrides"] = copy.deepcopy(self.pbr_overrides)
+        if self.scene_lights:
+            doc["scene_lights"] = [lt.to_dict() for lt in self.scene_lights]
+        if self.lighting_preset and self.lighting_preset != scene_lighting.DEFAULT_LIGHTING_PRESET:
+            doc["lighting_preset"] = self.lighting_preset
         follow = {
             str(bid): sorted(surfs)
             for bid, surfs in sorted(self.geotiff_follow_surfaces.items())
@@ -5591,6 +5840,9 @@ class Project(GroupOps):
         from . import room_ops
 
         prj.rooms = room_ops.rooms_from_doc(doc.get("rooms"))
+        prj.pbr_overrides = _pbr_overrides_from_doc(doc.get("pbr_overrides"))
+        prj.scene_lights = _scene_lights_from_doc(doc.get("scene_lights"))
+        prj.lighting_preset = scene_lighting.normalize_lighting_preset(doc.get("lighting_preset"))
         prj.geotiff_follow_surfaces = _geotiff_follow_from_doc(doc.get("geotiff_follow_surfaces"))
         prj.auto_geotiff_follow = bool(doc.get("auto_geotiff_follow", True))
         prj.extra_doc = {k: copy.deepcopy(v) for k, v in doc.items() if k not in KNOWN_KEYS}
@@ -5731,6 +5983,9 @@ class Project(GroupOps):
             from . import room_ops
 
             prj.rooms = room_ops.rooms_from_doc(doc.get("rooms"))
+            prj.pbr_overrides = _pbr_overrides_from_doc(doc.get("pbr_overrides"))
+            prj.scene_lights = _scene_lights_from_doc(doc.get("scene_lights"))
+            prj.lighting_preset = scene_lighting.normalize_lighting_preset(doc.get("lighting_preset"))
             prj.geotiff_follow_surfaces = _geotiff_follow_from_doc(doc.get("geotiff_follow_surfaces"))
             prj.auto_geotiff_follow = bool(doc.get("auto_geotiff_follow", True))
             prj.extra_doc = {k: copy.deepcopy(v) for k, v in doc.items() if k not in KNOWN_KEYS}
@@ -5906,3 +6161,28 @@ def _axes_from(value):
     rad = math.radians(angle)
     c, s = math.cos(rad), math.sin(rad)
     return _axes_frame_3d(origin, (c, s, 0.0), (-s, c, 0.0), (0.0, 0.0, 1.0))
+
+
+def _pbr_overrides_from_doc(raw) -> dict[str, dict]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict] = {}
+    for key, val in raw.items():
+        clean = str(key or "").strip()
+        if not clean or not isinstance(val, dict):
+            continue
+        out[clean] = pbr_mat.PBRProperties.from_dict(val).to_dict()
+    return out
+
+
+def _scene_lights_from_doc(raw) -> list[scene_lighting.SceneLight]:
+    if not isinstance(raw, list):
+        return []
+    out: list[scene_lighting.SceneLight] = []
+    seen: set[str] = set()
+    for row in raw:
+        lt = scene_lighting.SceneLight.from_dict(row)
+        if lt is not None and lt.id not in seen:
+            out.append(lt)
+            seen.add(lt.id)
+    return out

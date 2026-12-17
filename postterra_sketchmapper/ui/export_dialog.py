@@ -137,6 +137,10 @@ class ExportDialog(QtWidgets.QDialog):
         self.real_coords.setChecked(bool(saved["real_coords"]))
         self.real_coords.setVisible(bool(any(abs(float(v)) > 0 for v in project.offset[:2])))
         box.addWidget(self.real_coords)
+        self.only_selected = QtWidgets.QCheckBox("Only what is selected")
+        selected = getattr(parent, "_has_selection", None)
+        self.only_selected.setVisible(bool(selected is not None and selected()))
+        box.addWidget(self.only_selected)
 
         self.folder = QtWidgets.QLineEdit(saved["folder"] or QtCore.QStandardPaths.writableLocation(
             QtCore.QStandardPaths.DocumentsLocation))
@@ -189,7 +193,8 @@ class ExportDialog(QtWidgets.QDialog):
         return {"kinds": [e for e in EXPORT_KINDS if self.formats[e].isChecked()],
                 "folder": self.folder.text().strip(), "name": self.name.text().strip(),
                 "zip_gdb": self.zip_gdb.isChecked(),
-                "real_coords": self.real_coords.isChecked() and not self.real_coords.isHidden()}
+                "real_coords": self.real_coords.isChecked() and not self.real_coords.isHidden(),
+                "only_selected": self.only_selected.isChecked() and not self.only_selected.isHidden()}
 
     def targets(self) -> list:
         return targets_for(self.choice())

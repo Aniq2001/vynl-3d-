@@ -88,6 +88,10 @@ def save_as(win, path, ext: str | None = None) -> None:
         from .safe_save import backup_path
 
         old = backup_path(path) if win.project.has_unsaved_changes else None  # nothing new: the backup stays
+        if win.project.has_unsaved_changes or str(Path(path).resolve()) != win.project.file_path:
+            from .versions_dialog import keep
+
+            keep(path)  # the file that is there now becomes an earlier version (File > Earlier versions...)
         try:
             win.project.save(path, backup=old)
         except Exception as e:

@@ -29,7 +29,9 @@ ENTER = "enter"
 OUTSIDE = {"open", "save", "saveas", "export", "import", "new", "locate", "toggleterrain", "maptex", "maproofs",
            "importimg", "placeimg", "tiffstudio", "photoshop", "facade", "ornament",
            "ifc", "fbx", "webpage", "sectioncut", "svgin", "sheetprint", "scanadd", "scans",
-           "ifcin", "usdz", "materialsave", "materialload", "bigpicture", "linedrawing", "matchphoto"}
+           "ifcin", "usdz", "materialsave", "materialload", "bigpicture", "linedrawing", "matchphoto",
+           "planwalls", "dxffaces", "exportselection", "skpgroups", "skpout", "versions", "livefile", "savecomponent",
+           "reloadcomponent"}
 OUTSIDE_MENUS = ("file", "map", "3d warehouse")
 NEVER = {"script", "recordscript", "playscript", "mykeys", "escanim", "escalatoranim"}
 NEVER_MENUS = ("community", "help", "tools > command scripts", "extensions > developer", "extensions > install extension",

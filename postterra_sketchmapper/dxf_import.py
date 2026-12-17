@@ -41,6 +41,7 @@ class DxfLayer:
     visible: bool = True  # on and not frozen in the drawing
     shapes: int = 0  # closed outlines on it
     lines: int = 0  # open lines and arcs on it (they may close outlines together)
+    others: int = 0  # faces, meshes, texts ... on it: only "everything as drawn" (dxf_all.py) takes them
 
 
 @dataclass
@@ -59,6 +60,7 @@ class DxfDrawing:
     segments: dict = field(default_factory=dict)  # layer -> [((x0, y0), (x1, y1), z)], from open lines and arcs
     unit_scale: float | None = None  # metres per drawing unit, None when the file doesn't say
     unit_name: str | None = None  # the drawing's unit ("millimetres"), None when the file doesn't say
+    doc: object = field(default=None, repr=False, compare=False)  # the open ezdxf drawing, for dxf_all.py
 
     def outline_count(self, layers) -> int:
         """Closed outlines on *layers* (a quick count for choosing layers; lines that close shapes not included)."""
@@ -104,7 +106,7 @@ def read_dxf(path, *, converter=None) -> DxfDrawing:
     finally:
         if tmp_dir is not None:
             tmp_dir.cleanup()
-    drawing = DxfDrawing(path=str(path))
+    drawing = DxfDrawing(path=str(path), doc=doc)
     code = int(doc.units or 0)
     if code:
         try:
@@ -159,12 +161,14 @@ _PATH_TYPES = {"LINE", "ARC", "CIRCLE", "ELLIPSE", "SPLINE", "LWPOLYLINE", "POLY
 
 def _add_entity(drawing: DxfDrawing, e, info: DxfLayer) -> None:
     if e.dxftype() not in _PATH_TYPES:
+        info.others += 1
         return
     from ezdxf import path as dxfpath
 
     try:
         p = dxfpath.make_path(e)
     except (TypeError, ValueError):  # polyface meshes and other shapes without an outline
+        info.others += 1
         return
     if len(p) == 0:
         return

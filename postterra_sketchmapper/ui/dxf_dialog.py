@@ -17,6 +17,10 @@ from .. import dxf_import
 from .cadtools import UNITS
 
 SWATCH = 12  # px
+INTRO_BUILDINGS = ("Closed outlines on the ticked layers become buildings, each on a layer of the same name. Outlines "
+                   "inside another outline are courtyards.")
+INTRO_DRAWN = ("What is on the ticked layers comes in as it is drawn: lines as free lines, faces and meshes as models, "
+               "blocks as components, texts as labels, each on a tag with the layer's name and colour.")
 
 
 def _swatch(rgb) -> QtGui.QIcon:
@@ -52,8 +56,17 @@ class DxfImportDialog(QtWidgets.QDialog):
         self.setWindowTitle(f"Import {Path(drawing.path).name}")
         self.setMinimumWidth(420)
 
-        intro = QtWidgets.QLabel("Closed outlines on the ticked layers become buildings, each on a layer of the same "
-                                 "name. Outlines inside another outline are courtyards.")
+        self.as_buildings = QtWidgets.QRadioButton("Buildings from outlines")
+        self.as_buildings.setChecked(True)
+        self.as_drawn = QtWidgets.QRadioButton("Everything as drawn")
+        self.as_drawn.setToolTip("Lines, curves, faces and meshes at their own heights, blocks as components, texts "
+                                 "as labels")
+        self.as_drawn.setEnabled(getattr(drawing, "doc", None) is not None)
+        ways = QtWidgets.QHBoxLayout()
+        ways.addWidget(self.as_buildings)
+        ways.addWidget(self.as_drawn)
+        ways.addStretch(1)
+        intro = self.intro = QtWidgets.QLabel(INTRO_BUILDINGS)
         intro.setWordWrap(True)
 
         self.layer_list = QtWidgets.QListWidget()
@@ -107,6 +120,7 @@ class DxfImportDialog(QtWidgets.QDialog):
         btns.rejected.connect(self.reject)
 
         lay = QtWidgets.QVBoxLayout(self)
+        lay.addLayout(ways)
         lay.addWidget(intro)
         lay.addLayout(picks)
         lay.addWidget(self.layer_list, 1)
@@ -119,6 +133,8 @@ class DxfImportDialog(QtWidgets.QDialog):
         self.layer_list.itemChanged.connect(lambda _i: self._timer.start())
         self.units.currentIndexChanged.connect(lambda _i: self._timer.start())
         self.min_area.valueChanged.connect(lambda _v: self._timer.start())
+        self._other_ticks = {n: bool(i.shapes or i.lines or i.others) for n, i in drawing.layers.items()}
+        self.as_drawn.toggled.connect(self._way_changed)
         self.refresh()
 
     # ------------------------------------------------------------------ the layer list
@@ -138,6 +154,8 @@ class DxfImportDialog(QtWidgets.QDialog):
                 bits.append(_plural(lay.shapes, "outline"))
             if lay.lines:
                 bits.append(_plural(lay.lines, "line"))
+            if lay.others:
+                bits.append(f"{_plural(lay.others, 'other thing')}")
             if not bits:
                 bits.append("nothing to import")
             if not lay.visible:
@@ -164,6 +182,31 @@ class DxfImportDialog(QtWidgets.QDialog):
     def select_none(self):
         self._tick_all(Qt.Unchecked)
 
+    # ------------------------------------------------------------------ buildings, or everything as drawn
+    def everything(self) -> bool:
+        return self.as_drawn.isChecked()
+
+    def _way_changed(self, drawn: bool):
+        """Each way keeps its own ticks; heights and smallest areas are for buildings only."""
+        now = {it.data(Qt.UserRole): it.checkState() == Qt.Checked for it in self._items()}
+        self.layer_list.blockSignals(True)
+        for it in self._items():
+            it.setCheckState(Qt.Checked if self._other_ticks.get(it.data(Qt.UserRole)) else Qt.Unchecked)
+        self.layer_list.blockSignals(False)
+        self._other_ticks = now
+        self.height.setEnabled(not drawn)
+        self.min_area.setEnabled(not drawn)
+        self.intro.setText(INTRO_DRAWN if drawn else INTRO_BUILDINGS)
+        self.refresh()
+
+    def _refresh_drawn(self):
+        layers = [self.drawing.layers[n] for n in self.chosen_layers()]
+        n = sum(i.shapes + i.lines + i.others for i in layers)
+        self.summary.setText(f"{_plural(n, 'thing')} on {_plural(len(layers), 'layer')}. Layers that are off in the "
+                             "drawing come in as hidden tags." if n else "Tick the layers to bring in.")
+        self.ok_button.setEnabled(n > 0)
+        self.ok_button.setText("Import as drawn")
+
     # ------------------------------------------------------------------ what was chosen
     def chosen_layers(self) -> list[str]:
         return [it.data(Qt.UserRole) for it in self._items() if it.checkState() == Qt.Checked]
@@ -180,6 +223,8 @@ class DxfImportDialog(QtWidgets.QDialog):
     def refresh(self):
         """Count the buildings the choices make, and say so under the list and on the button."""
         self._timer.stop()
+        if self.everything():
+            return self._refresh_drawn()
         layers = self.chosen_layers()
         if not layers:
             fps = []

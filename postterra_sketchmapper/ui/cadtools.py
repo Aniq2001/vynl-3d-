@@ -2033,6 +2033,8 @@ class CadTools:
         if dlg.exec() != QtWidgets.QDialog.Accepted:
             return
         c = dlg.choices()
+        if dlg.everything():
+            return self._fx_dxf_as_drawn(drawing, path, c["layers"], c["unit_scale"])  # ui/file_extras.py
         try:
             new = self.project.import_dxf(drawing, **c)
         except ValueError as e:
@@ -2121,6 +2123,8 @@ class CadTools:
         from .export_dialog import write_exports
 
         prj = self.project
+        if choice.get("only_selected"):
+            prj = self._fx_selected_project()  # ui/file_extras.py
         folder = Path(choice["folder"])
 
         def done(written):

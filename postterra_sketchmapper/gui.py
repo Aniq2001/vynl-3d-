@@ -5996,6 +5996,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
 
     # ---- drawing new buildings
     def _rect_click(self, x, y):
+        self._rect_follow(x, y)  # started on an edge: up the wall or over the ground, where the mouse is
         on_face = None if self._in_plan(x, y) else self._face_rect_click(x, y)  # started on a face: draw on it
         if on_face is not None:
             return on_face
@@ -6208,6 +6209,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         self.plotter.render()
 
     def _update_preview(self, x, y):
+        self._rect_follow(x, y)
         if self._face_draw is not None:
             return self._face_preview(x, y)
         if self._tape_start is not None:

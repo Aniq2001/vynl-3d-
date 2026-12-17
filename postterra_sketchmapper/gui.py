@@ -221,8 +221,9 @@ TOOLS = [
                              "exact distance"),
     ("rotatebld", "Rotate", "Q", "Drag around a building or model to turn it (15° steps while snapping is on) · "
                                  "on a shape drawn on a face: turn just it there"),
-    ("scalebld", "Scale", "S", "Drag away from or towards the middle to resize · then type a factor like 2"),
-    ("eraser", "Eraser", "E", "Click a building, model, sticker, measurement or label to delete it"),
+    ("scalebld", "Scale", "S", "Drag a grip to resize · type 2 or -1 to mirror"),
+    ("eraser", "Eraser", "E", "Click to erase · Shift+click: hide edge or object · Ctrl+click: soften edge · "
+                              "Ctrl+Shift+click (or Alt): unsoften"),
     ("tape", "Measure", "T", "Measure: click two points · tap Ctrl for Wall & Ground Ruler Guides (click any wall edge and drag along the wall)"),
     ("text", "Text", "X", "Click a wall, roof or the ground, then type the label"),
     ("section", "Section", "Y", "Click a wall or roof to cut the model open there · drag to move the cut"),
@@ -5828,7 +5829,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             if mode == "select":
                 return self._plan_select(x, y, ctrl)
         if mode in ("circle", "ngon", "eraser", "text", "shape"):
-            return self._sketch_click(mode, x, y, ctrl)
+            return self._sketch_click(mode, x, y, ctrl, shift)
         if mode == "rect":
             return self._rect_click(x, y)
         if mode == "poly":

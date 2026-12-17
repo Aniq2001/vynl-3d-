@@ -691,6 +691,14 @@ class SketchUpExtras:
         self.hidden_ids.clear()
         self.hidden_models.clear()
         self._hide_history.clear()
+        hidden_edges = 0
+        for b in list(self.project.buildings):
+            if b.solid is not None and b.solid.marks:
+                keys = [k for k, v in b.solid.marks.items() if v == "hidden"]
+                for p, q in keys:
+                    self.project.mark_edge(b.id, p, q, None, checkpoint=(hidden_edges == 0))
+                    hidden_edges += 1
+        n += hidden_edges
         self._after_hiding(f"{n} shown again" if n else "Nothing was hidden")
         return n
 

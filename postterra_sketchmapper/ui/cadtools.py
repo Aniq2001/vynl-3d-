@@ -132,16 +132,16 @@ class CommandLineEdit(QtWidgets.QLineEdit):
         self.setCompleter(comp)
 
     def event(self, e):
-        if e.type() == QtCore.QEvent.ShortcutOverride and e.key() in (
-                Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape, Qt.Key_Up, Qt.Key_Down, Qt.Key_Space):
+        if e.type() == QtCore.QEvent.ShortcutOverride and (
+                e.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape, Qt.Key_Up, Qt.Key_Down)
+                or (e.key() == Qt.Key_Space and bool(self.text().strip()))):
             e.accept()
             return True
         return super().event(e)
 
     def keyPressEvent(self, e):
         key = e.key()
-        if key in (Qt.Key_Return, Qt.Key_Enter) or (key == Qt.Key_Space and not self.text().strip()
-                                                    and not e.modifiers()):
+        if key in (Qt.Key_Return, Qt.Key_Enter):
             text = self.text()
             if text.strip():
                 self.history.append(text.strip())
@@ -199,7 +199,7 @@ class CommandBar(QtWidgets.QWidget):
         self.prompt.setStyleSheet("font-weight: 600;")
         self.edit = CommandLineEdit()
         self.edit.setFont(mono)
-        self.edit.setPlaceholderText("Type a command (HELP lists them) or a point like 10,5 · Space jumps here")
+        self.edit.setPlaceholderText("Type a command (HELP lists them) or a point like 10,5 · Ctrl+Space jumps here")
         row.addWidget(self.history_btn)
         row.addWidget(self.prompt)
         row.addWidget(self.edit, 1)

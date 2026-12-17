@@ -1563,14 +1563,21 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         return True
 
     # ------------------------------------------------------------------ eraser and text
-    def _sketch_click(self, mode, x, y, ctrl=False):
+    def _sketch_click(self, mode, x, y, ctrl=False, shift=None):
         if mode in ROUND_MODES:
             return self._circle_click(x, y)
         if mode == "eraser":
-            if hasattr(self, "_soften_click") and self._soften_click(x, y, ctrl):  # Ctrl softens, Alt unsoftens
-                return True  # a line (ui/su_keys.py)
-            if self.plotter.iren.interactor.GetShiftKey() and self._hide_at(x, y):  # SketchUp: Shift hides
-                return True
+            shift_on = (self._shift_held() if hasattr(self, "_shift_held")
+                        else bool(self.plotter.iren.interactor.GetShiftKey())) if shift is None else bool(shift)
+            if hasattr(self, "_soften_click") and self._soften_click(x, y, ctrl, shift_on):
+                return True  # Ctrl softens; Ctrl+Shift or Alt unsoftens a line (ui/su_keys.py)
+            if shift_on:  # SketchUp: Shift hides edge or object (never falls through to erase)
+                if hasattr(self, "_su_hide_edge_click") and self._su_hide_edge_click(x, y):
+                    return True
+                if self._hide_at(x, y):
+                    return True
+                self._hint("Shift+click an edge, building, or model to hide it")
+                return False
             return self._erase_at(x, y)
         if mode == "text":
             return self._text_at(x, y)
@@ -1657,7 +1664,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         if self.click_mode != "eraser" or getattr(self, "is_presenting", False):
             return False
         iren = self.plotter.iren.interactor
-        if iren.GetControlKey() or iren.GetShiftKey() or (hasattr(self, "_su_alt_held") and self._su_alt_held()):
+        shift_on = self._shift_held() if hasattr(self, "_shift_held") else bool(iren.GetShiftKey())
+        if iren.GetControlKey() or shift_on or (hasattr(self, "_su_alt_held") and self._su_alt_held()):
             return False
         self._drag = {"kind": "eraser", "press": (float(x), float(y)), "last": (float(x), float(y)),
                       "moved": False, "erased": 0, "erased_edge": False}
@@ -2237,11 +2245,11 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                 d["angle"] = value
                 msg = f"Turned exactly {value:.1f}°"
             else:
-                if value <= 0:
-                    raise ValueError("The scale factor must be more than 0")
+                if abs(value) < 1e-6:
+                    raise ValueError("The scale factor must be a non-zero number")
                 prj.scale_items(d["ids"], d.get("mids", []), value, origin=tuple(d["origin"]), checkpoint=False,
                                 base=d["base"])
-                msg = f"Scaled by exactly {value:g}"
+                msg = f"Scaled by exactly {value:g}" + (" (Mirrored)" if value < 0 else "")
         except ValueError as e:
             self.cmd_bar.log(str(e))
             return True

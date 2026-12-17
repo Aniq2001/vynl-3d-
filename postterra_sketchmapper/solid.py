@@ -201,9 +201,10 @@ class CutZone:
         return self._moved(self.outline @ a[:3, :3].T + a[:3, 3], a[:3, :3], np.linalg.det(a[:3, :3]) < 0)
 
     def scaled_z(self, base: float, factor: float) -> "CutZone":
+        k = float(factor)
         out = self.outline.copy()
-        out[:, 2] = base + (out[:, 2] - base) * float(factor)
-        return self._moved(out, np.diag([1.0, 1.0, float(factor)]), False)
+        out[:, 2] = base + (out[:, 2] - base) * k
+        return self._moved(out, np.diag([1.0, 1.0, k]), k < 0)
 
     @functools.cached_property
     def _shape(self) -> tuple:
@@ -1581,14 +1582,16 @@ class Solid:
         return out
 
     def scaled_z(self, base: float, factor: float) -> "Solid":
+        k = float(factor)
         V = self.vertices.copy()
-        V[:, 2] = base + (V[:, 2] - base) * float(factor)
-        zones = None if self.zones is None else [z.scaled_z(base, factor) for z in self.zones]
+        V[:, 2] = base + (V[:, 2] - base) * k
+        faces = tuple(tuple(loop[::-1] for loop in face) for face in self.faces) if k < 0 else self.faces
+        zones = None if self.zones is None else [z.scaled_z(base, k) for z in self.zones]
         def up(P):
             P = P.copy()
-            P[:, 2] = base + (P[:, 2] - base) * float(factor)
+            P[:, 2] = base + (P[:, 2] - base) * k
             return P
-        return Solid(V, self.faces, zones, self._moved_marks(up))
+        return Solid(V, faces, zones, self._moved_marks(up))
 
     # ------------------------------------------------------------------ helpers
     def _planar(self, f: int, tol: float = 1e-4) -> bool:

@@ -1039,7 +1039,7 @@ class ComponentTools:
         if bids:
             kind = self.project.surface_kind_at(hit.get("bid"), hit["pos"], hit["normal"])  # a spire is roof
             self.project.set_surface_texture(kind, img, self.t_w.value(), self.t_h.value(), name,
-                                             building_ids=list(bids))
+                                             building_ids=list(bids), clear_stickers=True)
         if mids:  # the models take the real picture on all their parts (design_materials.py)
             from ..design_materials import paint_models
 

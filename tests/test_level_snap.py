@@ -228,3 +228,25 @@ def test_crossing_scene_is_fast_on_a_city():
     t0 = time.perf_counter()
     crossing_scene(snap, (0, 0, 1))
     assert time.perf_counter() - t0 < 0.3
+
+
+def test_crossing_scene_is_fast_for_a_round_face_on_a_city():
+    rng = np.random.default_rng(2)
+    n = 40_000
+    a = np.linspace(0, 2 * np.pi, 256, endpoint=False)
+    ring = np.column_stack([6 * np.cos(a), 6 * np.sin(a), np.full(256, 8.0)])  # a round roof's 256 corners
+    snap = SceneSnap3D(endpoints=rng.random((n, 3)) * 1000, midpoints=rng.random((n, 3)) * 1000,
+                       edges_a=rng.random((n, 3)) * 1000, edges_b=rng.random((n, 3)) * 1000,
+                       endpoint_owners=(("b", 1),) * n, midpoint_owners=(("b", 1),) * n,
+                       edge_owners=(("b", 1),) * n)
+    t0 = time.perf_counter()
+    crossing_scene(snap, (0, 0, 1), drop_points=ring, drop_face=ring)
+    assert time.perf_counter() - t0 < 0.5
+
+
+def test_crossing_scene_drops_the_middles_of_the_moved_points_sides():
+    ring = [(0, 0, 6), (10, 0, 6), (10, 6, 6), (0, 6, 6)]
+    snap = SceneSnap3D(midpoints=np.array([[5.0, 0, 6], [0.0, 3, 6], [5.0, 3, 6], [5.0, 9, 6]]),
+                       midpoint_owners=(("b", 1),) * 4)
+    out = crossing_scene(snap, (0, 0, 1), drop_points=ring)  # no face given: the sides' middles still go
+    assert [tuple(p) for p in out.midpoints] == [(5.0, 3, 6), (5.0, 9, 6)]  # the sides' middles go, not a diagonal's

@@ -81,3 +81,68 @@ def test_a_building_moved_up_never_snaps_to_an_edge_hidden_behind_it(rwin, qapp)
         rwin._drag_update(*rwin._label_display(pos + (0.0, 0.0, dz)))
         assert prj.building(b1).base_z == pytest.approx(dz, abs=1e-6), rwin.statusBar().currentMessage()
     rwin._end_drag()
+
+
+def test_a_roof_pulled_down_to_a_shared_corner_snaps_from_any_side_of_it(rwin, qapp):
+    """The dragged building's own faces hide only what is behind them on the line of sight to the target, not on the
+    cursor's ray: a corner it shares with a terraced neighbour snaps with the mouse a few pixels to any side."""
+    prj = rwin.project
+    b1 = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0).id
+    prj.add_building(box(10, 0, 14, 6), 4.0, base_z=0.0)  # terraced: shares x = 10
+    rwin._after_model_change()
+    _look(rwin, qapp, (25, -25, 18), (8, 3, 4))
+    d = _push(rwin, b1, (5.0, 3.0, 6.0), (0.0, 0.0, 1.0))
+    missed = []
+    for corner in ((10, 0, 4), (10, 6, 4)):
+        cx, cy = rwin._label_display(np.array(corner, float))
+        for off in ((0, 0), (-4, 0), (4, 0), (0, -4), (0, 4), (-6, -6), (6, 6), (-6, 6), (6, -6)):
+            rwin._drag_update(*rwin._label_display(np.array([5.0, 3.0, 6.3])))
+            rwin._drag_update(cx + off[0], cy + off[1])
+            if abs(d["t"] + 2.0) > 1e-6:
+                missed.append((corner, off, round(d["t"], 3)))
+    rwin._end_drag()
+    assert missed == []
+
+
+def test_a_roof_held_over_a_taller_roof_stays_level_with_it(rwin, qapp):
+    """Level with a face: on the next mouse move that face is at the dragged face's level, but it is not the dragged
+    face, so it is still the target (no flicker between the two)."""
+    prj = rwin.project
+    b1 = prj.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0).id
+    prj.add_building(box(14, 8, 18, 12), 8.0, base_z=0.0)
+    rwin._after_model_change()
+    _look(rwin, qapp, (40, 3, 20), (5, 3, 6))
+    d = _push(rwin, b1, (5.0, 3.0, 6.0), (0.0, 0.0, 1.0))
+    rwin._drag_update(*rwin._label_display(np.array([5.0, 3.0, 6.5])))
+    got = []
+    for p in [(16.5, 9.5, 8), (16.6, 9.5, 8), (16.7, 9.6, 8), (16.8, 9.6, 8), (16.9, 9.7, 8), (17.0, 9.7, 8)]:
+        rwin._drag_update(*rwin._label_display(np.array(p, float)))
+        got.append(round(d["t"], 6))
+    rwin._end_drag()
+    assert got == [2.0] * 6
+
+
+def test_a_gable_wall_pushed_with_the_mouse_over_the_verges_middle_goes_level_with_it(qapp, tmp_path, monkeypatch):
+    """OSNAP on (as it starts): the mouse 2 m in from the gable wall lies over the roof verge's middle (it overhangs
+    to x = 24.4), so the wall goes level with that point, as SketchUp's Push/Pull does (test_push_only_the_wall
+    makes the same gesture with OSNAP off)."""
+    from test_gable_edge_push import seen_from_the_east
+
+    monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path))
+    from postterra_sketchmapper import gui
+
+    w = gui.MainWindow()
+    w.synchronous = True
+    try:
+        b, at = seen_from_the_east(w)
+        w.set_mode("pushpull")
+        q = np.array([24.0, 9.5, 8.0])
+        assert w._begin_drag(*at(q))
+        w._drag_update(*at(q - (2.0, 0, 0)))
+        msg = w.statusBar().currentMessage()
+        w._end_drag()
+        assert w.project.building(b.id).polygon.bounds[2] == pytest.approx(24.4, abs=1e-3)
+        assert "level with Midpoint" in msg
+    finally:
+        w._may_close = lambda *a: True
+        w.close()

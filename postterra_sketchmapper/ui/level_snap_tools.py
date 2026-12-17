@@ -14,12 +14,13 @@ from __future__ import annotations
 import numpy as np
 
 from ..level_snap import (
+    _on_face,
+    accept_face_hit,
     MAGNET_PX,
     NEAR_REACH_M,
     POINT_KINDS_2D,
     FlushFace,
     LevelTarget,
-    accept_face_hit,
     box_faces,
     crossing_scene,
     drop_owners,
@@ -51,6 +52,22 @@ def _building_box(b) -> tuple:
         rlo, rhi = rs.bounds
         lo, hi = np.minimum(lo, rlo), np.maximum(hi, rhi)
     return lo - 0.01, hi + 0.01
+
+
+def _rings_on_the_line(rings, o, r, tmax: float):
+    """Those of *rings* whose box the segment o + s·r (0 ≤ s ≤ tmax) goes through (a quick sieve before the exact
+    test: a hundred buildings moved have thousands of faces)."""
+    if not rings:
+        return []
+    lo = np.array([ring.min(0) for ring in rings]) - 1e-6
+    hi = np.array([ring.max(0) for ring in rings]) + 1e-6
+    with np.errstate(divide="ignore", invalid="ignore"):
+        inv = 1.0 / np.where(np.abs(r) < 1e-12, 1e-12, r)
+        t1, t2 = (lo - o) * inv, (hi - o) * inv
+    near = np.minimum(t1, t2).max(1)
+    far = np.maximum(t1, t2).min(1)
+    hit = (near <= far) & (far >= 0.0) & (near <= tmax)
+    return [rings[i] for i in np.flatnonzero(hit)]
 
 
 def _unit(v) -> np.ndarray:
@@ -244,6 +261,7 @@ class LevelSnapTools:
         drop = np.array([0.0, 0.0, 0.3])  # the top of the walls under the side moves with it
         ring = np.array([pa, pb, pb - drop, pa - drop], float)
         sess["moving"] = [FlushFace(pa, np.asarray(direction, float), ring, self._level_owner(("b", bid)))]
+        sess["scene"] = crossing_scene(sess["scene"], direction, drop_points=[pa, pb], drop_face=ring)  # not itself
         sess["faces"] = near_faces(self._level_scene_faces({bid} | hb, hm, (direction, sess["moving"])),
                                    sess["moving"], direction)
         return sess
@@ -503,43 +521,62 @@ class LevelSnapTools:
                 return None  # the moving items themselves
             if self._level_behind_moving(p, o, ray, d, sess, direction, t_raw):
                 return None  # seen through the dragged building / the moving items (they are not picked)
-            # the dragged face / moving faces are drawn where the last move put them: not targets there
+            # the dragged face / moving faces where the last move drew them are not targets; another face at that
+            # level is (it is what the drag is level with: it stays the target on the next mouse move)
             last = float(d.get("_lvl_last_t", d.get("t", 0.0)) or 0.0)
-            levels = {last + float(off) for off in sess["offsets"]} | {last + float(sess["point_offset"])}
-            if all(accept_face_hit(p, n, pos, direction, lv) for lv in levels):
+            shift = np.asarray(direction, float) * last
+            if sess.get("moving"):
+                on_self = any(bool(_on_face(np.asarray(p, float).reshape(1, 3), np.asarray(f.outline, float) + shift)[0])
+                              for f in sess["moving"])
+            else:  # the dragged face's outline is not known (a roof pushed alone): any face at its level is it
+                on_self = not accept_face_hit(p, n, pos, direction, last + float(sess["point_offset"]))
+            if is_parallel(n, direction) and not on_self:
                 return LevelTarget(np.asarray(p, float), "on_face", "On Face", owners(actor, cell))
         return None
 
     def _level_behind_moving(self, p, o, ray, d, sess, direction, t_raw: float = 0.0) -> bool:
-        """Is *p* behind what is dragged, seen along the ray: the dragged building as it is drawn now (and its face
-        where the mouse is taking it, *t_raw* along the drag), or the moving items (where they are drawn now and where
-        the mouse is taking them)? They are not in the pick, so a pick or a point finds what is behind them."""
-        r = _unit(ray)
+        """Is *p* hidden by what is dragged? They are not in the pick, so a pick or a point finds what is behind them.
+        Two tests: on the line of sight from the eye (*o*) to *p*, the dragged building as it is drawn now, or the
+        moving items where they are drawn now (the line to *p*, not the cursor's ray: a point on the dragged
+        building's own outline is in sight with the mouse a few pixels to one side of it); and on the cursor's *ray*,
+        the dragged face (or the moving items) where the mouse is taking them, *t_raw* along the drag (the mouse on
+        the dragged face drags it: it does not point past it)."""
         o = np.asarray(o, float)
-        depth = float(np.dot(np.asarray(p, float) - o, r))
-        for ring in self._level_blockers(d, sess, direction, t_raw):
-            s = ray_hits_polygon(o, r, ring)
-            if s is not None and s < depth - 1e-3:
-                return True
+        v = np.asarray(p, float) - o
+        depth = float(np.linalg.norm(v))
+        if depth < 1e-9:
+            return False
+        lines = {"sight": (v / depth, depth)}
+        r = _unit(ray) if ray is not None else None
+        if r is not None:
+            lines["cursor"] = (r, float(np.dot(v, r)))
+        for kind, rings in self._level_blockers(d, sess, direction, t_raw):
+            if kind not in lines:
+                continue
+            r_, dep = lines[kind]
+            for ring in _rings_on_the_line(rings, o, r_, dep - 1e-3):
+                s_ = ray_hits_polygon(o, r_, ring)
+                if s_ is not None and s_ < dep - 1e-3:
+                    return True
         return False
 
     def _level_blockers(self, d, sess, direction, t_raw: float):
-        """The outlines (placed) that hide what is behind them during this drag (_level_behind_moving)."""
+        """("sight" | "cursor", placed outlines) that hide what is behind them during this drag
+        (_level_behind_moving)."""
         u = np.asarray(direction, float)
         if d.get("kind") == "move":
             last = np.zeros(3)
             last[: len(d.get("last") or ())] = d.get("last") or ()
-            faces = self._level_moving_faces(d)  # all of them, not only those across the drag
-            for shift in (last, u * float(t_raw)):
-                for f in faces:
-                    yield np.asarray(f.outline, float) + shift
+            if "_lvl_block" not in d:  # every face of the moved items, not only those across the drag
+                d["_lvl_block"] = [np.asarray(f.outline, float) for f in self._level_moving_faces(d)]
+            rings = d["_lvl_block"]
+            yield "sight", [ring + last for ring in rings]
+            yield "cursor", [ring + u * float(t_raw) for ring in rings]
             return
-        for f in sess.get("moving") or []:  # the dragged face where the mouse is taking it
-            yield np.asarray(f.outline, float) + u * float(t_raw)
+        yield "cursor", [np.asarray(f.outline, float) + u * float(t_raw) for f in sess.get("moving") or []]
         ids = d.get("ids") or ()
         if ids:  # the dragged building as it is drawn now (the live preview while a face is pushed)
-            for f in self._level_drawn_faces(int(ids[0])):
-                yield np.asarray(f.outline, float)
+            yield "sight", [np.asarray(f.outline, float) for f in self._level_drawn_faces(int(ids[0]))]
 
     def _level_drawn_faces(self, bid: int) -> list:
         prj = self.project

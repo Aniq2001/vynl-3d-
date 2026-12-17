@@ -77,7 +77,10 @@ def edge_crosses(a, b, direction, min_deg: float = EDGE_MIN_DEG) -> bool:
 def _near_any(pts: np.ndarray, drop: np.ndarray) -> np.ndarray:
     if len(pts) == 0 or len(drop) == 0:
         return np.zeros(len(pts), bool)
-    return np.any(np.all(np.abs(pts[:, None, :] - drop[None, :, :]) <= 1e-6, axis=2), axis=1)
+    from scipy.spatial import cKDTree
+
+    d, _i = cKDTree(drop).query(pts, k=1, p=np.inf, distance_upper_bound=2e-6)
+    return d <= 1e-6  # (a round face has hundreds of corners and a city tens of thousands of points)
 
 
 def _keep_owners(owners: tuple, keep: np.ndarray) -> tuple:
@@ -107,11 +110,10 @@ def _on_face(pts: np.ndarray, ring) -> np.ndarray:
 
 def crossing_scene(snap, direction, min_deg: float = EDGE_MIN_DEG, drop_points=(), drop_face=None):
     """A copy of the pinpoint scene (pinpoint3d.SceneSnap3D) for a drag along *direction*: only edges that cross it;
-    none of *drop_points* (the points being moved), the middles between them, nor the edges touching them; and
+    none of *drop_points* (the points being moved, in order round), the middles of their sides, nor the edges touching them; and
     nothing on *drop_face* (the dragged face's outline: its corners, edge middles and centre move with it)."""
     drop = np.asarray(drop_points, float).reshape(-1, 3)
-    pair_mids = (np.array([(drop[i] + drop[j]) / 2 for i in range(len(drop)) for j in range(i + 1, len(drop))])
-                 .reshape(-1, 3))
+    pair_mids = ((drop + np.roll(drop, -1, axis=0)) / 2.0).reshape(-1, 3) if len(drop) > 1 else np.zeros((0, 3))
     ends = np.asarray(snap.endpoints, float).reshape(-1, 3)
     mids = np.asarray(snap.midpoints, float).reshape(-1, 3)
     cens = np.asarray(snap.centers, float).reshape(-1, 3)

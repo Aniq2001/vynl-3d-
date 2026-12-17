@@ -44,7 +44,10 @@ Applies to:
 
 * Push/Pull of a face (shaped buildings, roof pieces, free roofs, vertical/angled roof pushes, Ctrl copy), and the
   simple box `wall` and `roof` (height) drags.
-* Move near an edge or corner (raise / lower an edge or point).
+* Move near an edge or corner (raise / lower an edge or point). *Later (PR #23 merge with main):* main's
+  `ui/edge_drags.py` moves edges and corners any way and snaps them onto a point under the mouse itself
+  (`_edge_meets`), so the level snap stands aside for `kind == "edge"`; the tester's case (an edge raised to a
+  neighbour's level) is done by that snap.
 * Move of buildings / models / groups locked to one axis with an arrow key, and Free 3D model moves with Alt (vertical).
 
 While dragging, if the cursor is over a pinpoint target (endpoint, midpoint, intersection, center, guide point, on

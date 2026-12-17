@@ -481,7 +481,7 @@ def test_roof_side_pull_does_not_stick_to_its_own_end(win, monkeypatch):
     _drag(win, d, 0.1)
     assert d["t"] == pytest.approx(0.1, abs=1e-9)
     # the wall top under the side, drawn at x = 10.1, under the cursor on its way out to raw 0.2
-    _real_find(win, monkeypatch, (None, 0, np.array([10.1, 8.0 / 3.0, 6.1]), np.array([1.0, 0.0, 0.0])))
+    _real_find(win, monkeypatch, (None, 0, np.array([10.1, 8.0 / 3.0, 5.9]), np.array([1.0, 0.0, 0.0])))
     _drag(win, d, 0.2)
     assert d["t"] == pytest.approx(0.2, abs=1e-9)
 
@@ -603,4 +603,44 @@ def test_letting_go_of_the_axis_lock_takes_the_dotted_line_away(win, monkeypatch
     assert LINE_NAME in win.plotter.actors
     d["lock"] = None  # the arrow let go
     _move_drag(win, d, 3.0)
+    assert LINE_NAME not in win.plotter.actors
+
+
+
+def test_roof_side_pull_leaves_out_the_sides_own_points_and_edge(win):
+    _b1, d = _roof_side(win)
+    sc = win._level_session(d, d["dir"])["scene"]
+    side = [(10.0, 0.0, 6.0), (10.0, 6.0, 6.0), (10.0, 3.0, 6.0)]  # its ends and its middle
+    pts = list(sc.endpoints) + list(sc.midpoints)
+    assert not any(np.allclose(q, p) for q in pts for p in side)
+    top = [(a, b) for a, b in zip(sc.edges_a, sc.edges_b) if np.allclose([a[0], b[0]], 10.0)]
+    assert not any(np.allclose([a[2], b[2]], 6.0) for a, b in top)  # the side's edge (its wall's foot stays)
+
+
+def test_the_hidden_behind_check_is_quick_with_a_hundred_buildings_moved(win):
+    import time
+
+    prj = win.project
+    ids = [prj.add_building(box((i % 10) * 12.0, (i // 10) * 12.0, (i % 10) * 12.0 + 8, (i // 10) * 12.0 + 8),
+                            6.0, base_z=0.0, checkpoint=False).id for i in range(100)]
+    pos = np.array([4.0, 4.0, 0.0])
+    d = {"kind": "move", "ids": ids, "mids": [], "pos": pos, "base": prj.item_pose(ids, []), "last": (0.0, 0.0, 1.0)}
+    sess = win._level_session(d, (0.0, 0.0, 1.0))
+    o, p = np.array([500.0, -300.0, 200.0]), np.array([-50.0, 300.0, 0.0])  # a sight line clear of most of them
+    win._level_behind_moving(p, o, None, d, sess, (0.0, 0.0, 1.0), 0.5)
+    t0 = time.perf_counter()
+    for _ in range(5):
+        win._level_behind_moving(p, o, None, d, sess, (0.0, 0.0, 1.0), 0.5)
+    assert (time.perf_counter() - t0) / 5 < 0.02
+
+
+def test_a_held_drag_let_go_by_another_change_takes_the_dotted_line_away(win, monkeypatch):
+    from postterra_sketchmapper.ui.level_snap_tools import LINE_NAME
+
+    _b1, _b2, _o, d = _east_push(win)
+    _target(win, monkeypatch, (10.5, 0.0, 6.0))
+    _drag(win, d, 0.46)
+    assert LINE_NAME in win.plotter.actors
+    d["was"], d["top"] = {"prj": None}, None  # the design changed under the held drag (a menu, a script)
+    assert win._held_stale(d)
     assert LINE_NAME not in win.plotter.actors

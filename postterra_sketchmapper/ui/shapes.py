@@ -104,14 +104,14 @@ class ShapesPanel(QtWidgets.QWidget):
         form = QtWidgets.QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
         form.setSpacing(4)
-        self.size = QtWidgets.QDoubleSpinBox()
-        self.size.setRange(1.0, 500.0)
-        self.size.setDecimals(1)
-        self.size.setSingleStep(1.0)
-        self.size.setValue(12.0)
-        self.size.setSuffix(" m")
-        self.size.setToolTip("How wide the shape is across its longer side")
-        form.addRow("Size", self.size)
+        self.size_box = QtWidgets.QDoubleSpinBox()
+        self.size_box.setRange(1.0, 500.0)
+        self.size_box.setDecimals(1)
+        self.size_box.setSingleStep(1.0)
+        self.size_box.setValue(12.0)
+        self.size_box.setSuffix(" m")
+        self.size_box.setToolTip("How wide the shape is across its longer side")
+        form.addRow("Size", self.size_box)
         self.turn = QtWidgets.QDoubleSpinBox()
         self.turn.setRange(-360.0, 360.0)
         self.turn.setDecimals(0)
@@ -120,22 +120,22 @@ class ShapesPanel(QtWidgets.QWidget):
         self.turn.setSuffix("°")
         self.turn.setToolTip("Turn the shape before you place it (15° a step)")
         form.addRow("Turn", self.turn)
-        self.height = QtWidgets.QDoubleSpinBox()
-        self.height.setRange(0.0, 500.0)
-        self.height.setDecimals(1)
-        self.height.setSingleStep(0.5)
-        self.height.setSuffix(" m")
-        self.height.setToolTip("How tall the new building is (the same as New height) · 0: a flat face")
-        form.addRow("Height", self.height)
+        self.height_box = QtWidgets.QDoubleSpinBox()
+        self.height_box.setRange(0.0, 500.0)
+        self.height_box.setDecimals(1)
+        self.height_box.setSingleStep(0.5)
+        self.height_box.setSuffix(" m")
+        self.height_box.setToolTip("How tall the new building is (the same as New height) · 0: a flat face")
+        form.addRow("Height", self.height_box)
         lay.addLayout(form)
         if height_source is not None:  # one value: this box and New height move together
-            self.height.setValue(height_source.value())
-            self.height.valueChanged.connect(
+            self.height_box.setValue(height_source.value())
+            self.height_box.valueChanged.connect(
                 lambda v: height_source.setValue(v) if abs(height_source.value() - v) > 1e-9 else None)
             height_source.valueChanged.connect(
-                lambda v: self.height.setValue(v) if abs(self.height.value() - v) > 1e-9 else None)
+                lambda v: self.height_box.setValue(v) if abs(self.height_box.value() - v) > 1e-9 else None)
         else:
-            self.height.setValue(6.0)
+            self.height_box.setValue(6.0)
 
         self.tiles: list[ShapeTile] = []
         self._groups: list[tuple[QtWidgets.QLabel, QtWidgets.QGridLayout, list[ShapeTile]]] = []
@@ -165,7 +165,7 @@ class ShapesPanel(QtWidgets.QWidget):
         self.retint("#E6F1FB", "#185FA5")
 
     def size_turn(self) -> tuple[float, float]:
-        return float(self.size.value()), float(self.turn.value())
+        return float(self.size_box.value()), float(self.turn.value())
 
     def retint(self, fill: str, line: str):
         """Draw the tiles in the theme's colours."""

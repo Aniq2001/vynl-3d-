@@ -490,7 +490,7 @@ def test_hatches_window_and_a_hatch_file(win, tmp_path, monkeypatch):
     f = tmp_path / "x.pat"
     f.write_text(PAT)
     monkeypatch.setattr(sheet_more_dialogs.PatternDialog, "exec",
-                        lambda d: (d.which.setCurrentIndex(1), d.size.setValue(1.5), QtWidgets.QDialog.Accepted)[-1])
+                        lambda d: (d.which.setCurrentIndex(1), d.size_box.setValue(1.5), QtWidgets.QDialog.Accepted)[-1])
     win.prj.add_layer("Piers")
     win.reload_if_changed()
     d = sheet_more_dialogs.HatchRulesDialog(hatchrules.of_project(win._sheets), hatchrules.targets(win.prj), win)

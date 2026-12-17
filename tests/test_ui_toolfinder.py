@@ -189,7 +189,7 @@ def test_the_popup_never_takes_the_keyboard(box):
 
 def test_the_box_says_find_a_tool_and_stays_small(box):
     assert box.placeholderText() == "Find a tool…"
-    assert box.minimumWidth() == 140 and box.maximumWidth() == 220
+    assert box.minimumWidth() == 120 and box.maximumWidth() == 160
 
 
 def test_the_popup_follows_the_theme(box):

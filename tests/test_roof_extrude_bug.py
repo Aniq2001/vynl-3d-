@@ -238,6 +238,7 @@ def test_bug6_cut_box_on_hip_roof_push_top_and_side_never_wipes_box(hip_win):
     # Create extruded box via Cut tool (keeps spec.kind == "hip", parametric == True, adds CutZone!)
     nb = w.project.cut_shape(w.bid, c, n, pts, 4.0)
     w._after_model_change()
+    w.select_roof(w.bid)
     assert nb.roof.parametric and len(nb.roof.solid.zones) == 1
     assert roof_face_is_solid_push(nb.roof, nb.roof.solid.face_at(c + n * 4.0, n))
 
@@ -303,6 +304,7 @@ def test_bug6_drawn_rect_and_push_pull_box_on_free_hip_roof(hip_win):
 
     w.project.draw_on_face(w.bid, c, n, pts)
     w._after_model_change()
+    w.select_roof(w.bid)
     vol0 = w.project.building(w.bid).roof.solid.volume()
 
     # Pull drawn rectangle out 3.0 m
@@ -340,6 +342,7 @@ def test_up_arrow_and_v_key_toggle_vertical_extrusion_on_sloped_roof(hip_win):
     pts = _rect_on_slope(c, u, v, hw=1.5, hh=1.0)
     w.project.draw_on_face(w.bid, c, n, pts)
     w._after_model_change()
+    w.select_roof(w.bid)
     vol0 = w.project.building(w.bid).roof.solid.volume()
     faces_before = len(w.project.building(w.bid).roof.solid.faces)
 
@@ -392,6 +395,7 @@ def test_vcb_custom_angle_and_vertical_push_pull_on_sloped_roof(hip_win):
     pts = _rect_on_slope(c, u, v, hw=1.5, hh=1.0)
     w.project.draw_on_face(w.bid, c, n, pts)
     w._after_model_change()
+    w.select_roof(w.bid)
     rs0 = w.project.building(w.bid).roof.solid
     vol0, faces0 = rs0.volume(), len(rs0.faces)
 

@@ -98,7 +98,7 @@ def test_a_1366_window_shows_every_tool_on_top(win):
     _settle()
     right = win.rail.mapTo(win, QtCore.QPoint(win.rail.width(), 0)).x()
     assert right <= win.width() and all(b.isVisible() for b in win.rail.buttons())
-    assert win.top_bar.height() == 54
+    assert win.top_bar.height() == 44
 
 
 def test_present_and_back_keeps_the_bar_on_top(win):

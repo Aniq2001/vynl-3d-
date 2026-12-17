@@ -239,9 +239,9 @@ def test_the_dialog_offers_both_ways(win, tmp_path, monkeypatch):
         seen["before"] = dlg.chosen_layers()
         dlg.as_drawn.setChecked(True)
         seen["after"] = dlg.chosen_layers()
-        assert not dlg.height.isEnabled() and dlg.ok_button.isEnabled() and "thing" in dlg.summary.text()
+        assert not dlg.height_box.isEnabled() and dlg.ok_button.isEnabled() and "thing" in dlg.summary.text()
         dlg.as_buildings.setChecked(True)
-        assert dlg.chosen_layers() == seen["before"] and dlg.height.isEnabled()
+        assert dlg.chosen_layers() == seen["before"] and dlg.height_box.isEnabled()
         dlg.as_drawn.setChecked(True)
         for it in dlg._items():
             if it.data(Qt.UserRole) == "OLD":

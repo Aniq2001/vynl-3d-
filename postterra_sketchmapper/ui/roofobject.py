@@ -23,6 +23,9 @@ FREE_WORDS = ("Roof free of its walls: it stays where it is when they change, an
               "it alone")
 
 
+ROOF_FIRST = ("Push/Pull moves the walls · to push or pull the roof, click it with Select (Space) first, then press P")
+
+
 def roof_face_is_solid_push(piece, f: int, copy: bool = False, custom_dir: bool = False) -> bool:
     """Whether Push/Pull on face *f* of a free roof *piece* must run ``Solid.push_pull`` directly on
     ``piece.solid`` instead of parametric ridge/side resizing (``roof_alone.pushed``).
@@ -122,6 +125,8 @@ class RoofObject:
     def _roof_push_marked(self, drag, b, hit):
         """facetools._begin_face_drag: classify a Push/Pull press on a roof piece's face.
 
+        None (and a hint) while the roof is not selected: then Push/Pull is for the walls.
+
         * Unedited parametric free roof (normal drag): parametric ridge/side push (``roofpush``).
         * Edited / cut / extruded / hand-made roof face (or copy / vertical direction, or non-flush locked roof
           face): direct ``Solid.push_pull`` on ``b.roof.solid`` (``roof_solid``), never wiping out roof edits."""
@@ -134,21 +139,27 @@ class RoofObject:
             rf = self.project._roof_face(b, pos, np.asarray(hit["normal"], float))
         if rf is None:
             return drag
+        if getattr(self, "selected_roof", None) != b.id:
+            from ..project import _solid_of
+
+            q = self.project._wall_point_below_roof_face(b, rf, pos) if self.project._flush(b.roof, rf) else None
+            if q is not None and _solid_of(b).face_at(q, b.roof.solid.normal(rf)) is not None:
+                return drag  # a gable's triangle: to the eye the wall under it, and pushed with it
+            self._hint(ROOF_FIRST)
+            self.statusBar().showMessage(ROOF_FIRST)
+            return None
         if b.roof.spec.locked:
             if not self.project._flush(b.roof, rf):
-                drag["roof_solid"] = True
+                copy = bool(drag.get("pushcopy") or getattr(self, "_pushpull_copy", lambda: False)())
+                if roofs.is_gable_edge(b.roof.solid, rf) and not roof_face_is_solid_push(b.roof, rf, copy=copy):
+                    drag["roofpush"] = True  # the edge alone; the roof stays locked and made from its settings
+                else:
+                    drag["roof_solid"] = True
                 drag["run"] = 1
             return drag
         copy = bool(drag.get("pushcopy") or getattr(self, "_pushpull_copy", lambda: False)())
         want_vert = bool(getattr(self, "_push_vertical", False)) and 0.15 < float(n[2]) < 0.999
-        alone = getattr(self, "selected_roof", None) == b.id
-        if (not alone and not copy and not want_vert
-                and self.project._roof_sits_flush(b)
-                and self.project._flush(b.roof, rf)
-                and len(self.project.merged_face_keys(b.id, f"roof_solid:{int(rf)}")) > 1):
-            return drag
-        if alone:
-            drag["roof_alone"] = True
+        drag["roof_alone"] = True
         if roof_face_is_solid_push(b.roof, rf, copy=copy, custom_dir=want_vert):
             drag["roof_solid"] = True
             drag["run"] = 1
@@ -159,6 +170,14 @@ class RoofObject:
             drag["dir"] = np.array([0.0, 0.0, 1.0])
         return drag
 
+    def _select_drawn_roof(self, b, faces_before: dict) -> None:
+        """After a shape was drawn or cut on building *b*: on its roof, the roof is selected, so Push/Pull (P) can take
+        the shape straight away. *faces_before*: {building id: how many faces its roof had}."""
+        if b is None or b.roof is None or not hasattr(self, "select_roof"):
+            return
+        if len(b.roof.solid.faces) != faces_before.get(b.id, len(b.roof.solid.faces)):
+            self.select_roof(b.id)
+
     def _roof_push_words(self, d, t, exactly="") -> str:
         b = self.project.building(d["ids"][0])
         n = np.asarray(d["normal"], float)
@@ -168,6 +187,10 @@ class RoofObject:
             return f"Roof {'raised' if t >= 0 else 'lowered'} {exactly}{abs(t):.2f} m at its ridge"
         if n[2] < -roof_alone.UP:
             return f"Roof's underside {'pulled out' if t >= 0 else 'pushed in'} {exactly}{abs(t):.2f} m"
+        if b is not None and b.roof is not None:
+            f = self.project._roof_face(b, np.asarray(d["pos"], float), n)
+            if f is not None and roofs.is_gable_edge(b.roof.solid, f):
+                return f"Roof's edge {'pulled out' if t >= 0 else 'pushed in'} {exactly}{abs(t):.2f} m"
         return f"Roof's side {'pulled out' if t >= 0 else 'pushed in'} {exactly}{abs(t):.2f} m"
 
     def _roof_push_preserves_cuts(self, d, nb) -> bool:

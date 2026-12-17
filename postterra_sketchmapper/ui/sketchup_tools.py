@@ -247,11 +247,11 @@ class Text3DDialog(QtWidgets.QDialog):
         lay.addWidget(self.text)
         form = QtWidgets.QFormLayout()
         row = QtWidgets.QHBoxLayout()
-        self.font = QtWidgets.QFontComboBox()
-        self.font.setCurrentFont(QtGui.QFont(s["family"]))
+        self.font_box = QtWidgets.QFontComboBox()
+        self.font_box.setCurrentFont(QtGui.QFont(s["family"]))
         self.bold = QtWidgets.QCheckBox("Bold", checked=bool(s["bold"]))
         self.italic = QtWidgets.QCheckBox("Italic", checked=bool(s["italic"]))
-        row.addWidget(self.font, 1)
+        row.addWidget(self.font_box, 1)
         row.addWidget(self.bold)
         row.addWidget(self.italic)
         form.addRow("Font", row)
@@ -260,9 +260,9 @@ class Text3DDialog(QtWidgets.QDialog):
             self.align.addItem(key.title() if key != "center" else "Centre", key)
         self.align.setCurrentIndex(max(self.align.findData(s["align"]), 0))
         form.addRow("Align", self.align)
-        self.height = QtWidgets.QDoubleSpinBox(decimals=2, minimum=0.01, maximum=500.0, singleStep=0.1, suffix=" m")
-        self.height.setValue(float(s["height"]))
-        form.addRow("Height", self.height)
+        self.height_box = QtWidgets.QDoubleSpinBox(decimals=2, minimum=0.01, maximum=500.0, singleStep=0.1, suffix=" m")
+        self.height_box.setValue(float(s["height"]))
+        form.addRow("Height", self.height_box)
         row = QtWidgets.QHBoxLayout()
         self.extruded = QtWidgets.QCheckBox("Extruded", checked=float(s["depth"]) > 0)
         self.depth = QtWidgets.QDoubleSpinBox(decimals=2, minimum=0.01, maximum=100.0, singleStep=0.05, suffix=" m")
@@ -282,9 +282,9 @@ class Text3DDialog(QtWidgets.QDialog):
         lay.addWidget(buttons)
 
     def settings(self) -> dict:
-        return {"text": self.text.toPlainText(), "family": self.font.currentFont().family(),
+        return {"text": self.text.toPlainText(), "family": self.font_box.currentFont().family(),
                 "bold": self.bold.isChecked(), "italic": self.italic.isChecked(), "align": self.align.currentData(),
-                "height": self.height.value(), "depth": self.depth.value() if self.extruded.isChecked() else 0.0,
+                "height": self.height_box.value(), "depth": self.depth.value() if self.extruded.isChecked() else 0.0,
                 "colour": self.colour}
 
 

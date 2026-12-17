@@ -65,15 +65,15 @@ class ViewOptions(QtWidgets.QDialog):
         placed = spec.x is not None and spec.y is not None
         self.placed = QtWidgets.QCheckBox("Put it at this place on the paper")
         self.placed.setChecked(placed)
-        self.x = _number(spec.x if placed else 60.0, -5000, 5000)
-        self.y = _number(spec.y if placed else 200.0, -5000, 5000)
+        self.x_box = _number(spec.x if placed else 60.0, -5000, 5000)
+        self.y_box = _number(spec.y if placed else 200.0, -5000, 5000)
         row = QtWidgets.QHBoxLayout()
-        for text, w in (("from the left", self.x), ("from the bottom", self.y)):
+        for text, w in (("from the left", self.x_box), ("from the bottom", self.y_box)):
             row.addWidget(QtWidgets.QLabel(text))
             row.addWidget(w, 1)
         self.form.addRow(self.placed)
         self.form.addRow("", self._box(row))
-        for w in (self.x, self.y):
+        for w in (self.x_box, self.y_box):
             w.setEnabled(placed)
             self.placed.toggled.connect(w.setEnabled)
         lay = QtWidgets.QVBoxLayout(self)
@@ -244,7 +244,7 @@ class ViewOptions(QtWidgets.QDialog):
                 o["scene"] = next((s.get("id") for s in self.win.project.scenes if str(s.get("id")) == cam[2:]), None)
         if self._data:
             o["data"], o["name"] = self._data
-        spec.x, spec.y = (round(self.x.value(), 2), round(self.y.value(), 2)) if self.placed.isChecked() else (None, None)
+        spec.x, spec.y = (round(self.x_box.value(), 2), round(self.y_box.value(), 2)) if self.placed.isChecked() else (None, None)
 
 
 class TitleBlockDialog(QtWidgets.QDialog):

@@ -295,7 +295,7 @@ def test_shrinking_gable_past_square_does_not_bleed_wall_texture_onto_roof_fasci
 
 # =========================================================================== Part B: Auto Roof Follow on Push/Pull
 def test_push_pull_lower_gable_wall_follows_roof_and_preserves_face_textures():
-    prj, b = _house("gable")
+    prj, b = _house("gable", locked=True)
     low_fk = _wall_key_on(prj, b.id, (10.0, 3.0, 3.0), (1, 0, 0), roof_part=False)
     _sp, _sn, slope_fk = _north_slope_hit(b)
     prj.set_face_texture(b.id, low_fk, _img((190, 80, 60)), 2.0, 2.0, "Brick")
@@ -307,7 +307,7 @@ def test_push_pull_lower_gable_wall_follows_roof_and_preserves_face_textures():
     nb = prj.building(b.id)
     assert nb.polygon.bounds[2] == pytest.approx(12.0, abs=1e-6)
     assert float(nb.roof.solid.vertices[:, 0].max()) == pytest.approx(12.4, abs=1e-6)
-    assert nb.roof.spec.locked is False
+    assert nb.roof.spec.locked is True
 
     # Textures on lower wall, flush gable triangle, AND roof slope all survived!
     new_low = _wall_key_on(prj, b.id, (12.0, 3.0, 3.0), (1, 0, 0), roof_part=False)
@@ -319,7 +319,7 @@ def test_push_pull_lower_gable_wall_follows_roof_and_preserves_face_textures():
 
 
 def test_push_pull_upper_flush_gable_triangle_moves_wall_and_roof_together():
-    prj, b = _house("gable")
+    prj, b = _house("gable", locked=True)
     low_fk = _wall_key_on(prj, b.id, (10.0, 3.0, 3.0), (1, 0, 0), roof_part=False)
     prj.set_face_texture(b.id, low_fk, _img((190, 80, 60)), 2.0, 2.0, "Brick")
 
@@ -327,7 +327,7 @@ def test_push_pull_upper_flush_gable_triangle_moves_wall_and_roof_together():
     nb = prj.building(b.id)
     assert nb.polygon.bounds[2] == pytest.approx(12.0, abs=1e-6)
     assert float(nb.roof.solid.vertices[:, 0].max()) == pytest.approx(12.4, abs=1e-6)
-    assert nb.roof.spec.locked is False
+    assert nb.roof.spec.locked is True
 
     new_low = _wall_key_on(prj, b.id, (12.0, 3.0, 3.0), (1, 0, 0), roof_part=False)
     new_gable = _wall_key_on(prj, b.id, (12.0, 3.0, 6.8), (1, 0, 0), roof_part=True)
@@ -336,7 +336,7 @@ def test_push_pull_upper_flush_gable_triangle_moves_wall_and_roof_together():
 
 
 def test_push_pull_lower_side_wall_widens_sitting_flush_roof_and_keeps_textures():
-    prj, b = _house("gable")
+    prj, b = _house("gable", locked=True)
     east_fk = _wall_key_on(prj, b.id, (10.0, 3.0, 3.0), (1, 0, 0), roof_part=False)
     _sp, _sn, slope_fk = _north_slope_hit(b)
     prj.set_face_texture(b.id, east_fk, _img((190, 80, 60)), 2.0, 2.0, "Brick")
@@ -346,7 +346,7 @@ def test_push_pull_lower_side_wall_widens_sitting_flush_roof_and_keeps_textures(
     nb = prj.building(b.id)
     assert nb.polygon.bounds[3] == pytest.approx(8.0, abs=1e-6)
     assert float(nb.roof.solid.vertices[:, 1].max()) == pytest.approx(8.4, abs=1e-6)
-    assert nb.roof.spec.locked is False
+    assert nb.roof.spec.locked is True
 
     new_east = _wall_key_on(prj, b.id, (10.0, 4.0, 3.0), (1, 0, 0), roof_part=False)
     new_gable = _wall_key_on(prj, b.id, (10.0, 4.0, 6.8), (1, 0, 0), roof_part=True)
@@ -520,7 +520,7 @@ def test_rotated_multi_inward_pushpull_keeps_flush_roof_walls_aligned_and_seam_m
     prj = Project()
     poly = affinity.rotate(box(0, 0, 13.90, 7.04), 27.0, origin="center")
     b = prj.add_building(poly, 10.0)
-    prj.set_roof(b.id, RoofSpec(kind))
+    prj.set_roof(b.id, RoofSpec(kind, locked=True))
 
     for edge_idx, dist in [(0, -0.87), (1, -0.58), (2, -0.98), (3, -0.50)]:
         b0 = prj.building(b.id)

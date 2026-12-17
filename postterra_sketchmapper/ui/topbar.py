@@ -107,6 +107,13 @@ class StepBar(QtWidgets.QWidget):
             self.pill.slide()
 
 
+# the top bar's sizes (made smaller on 17 December: it looked too full)
+BAR_H, BTN, ICON = 44, 26, 17
+# the commands of File with a button of their own after the file's name: (how the menu's words start, icon)
+FILE_BUTTONS = (("New model", "file-plus"), ("Open project", "folder-open"), ("Save project", "device-floppy"),
+                ("Save as", "device-floppy-plus"), ("Import 3D model", "cube"))
+
+
 class FestiveIcon(QtWidgets.QWidget):
     """A festive decoration (festive_art *kind*) drawn as it paints: sharp on any screen, also after the window moves
     to one with another pixel density."""
@@ -139,17 +146,17 @@ class TopBar(QtWidgets.QWidget):
         super().__init__(parent)
         self.setObjectName("TopBar")
         self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setFixedHeight(54)
+        self.setFixedHeight(BAR_H)
         self._undo, self._redo = undo, redo
         lay = QtWidgets.QHBoxLayout(self)
-        lay.setContentsMargins(8, 0, 12, 0)
-        lay.setSpacing(8)
+        lay.setContentsMargins(8, 0, 8, 0)
+        lay.setSpacing(5)
         self.menu = menu  # the window's menu: the ☰ panel (menupanel.py) is drawn from it each time it opens
         self.menu_panel = None
         self._theme = "light"
         self.menu_btn = QtWidgets.QToolButton(toolTip="Menu")
-        self.menu_btn.setIconSize(QtCore.QSize(20, 20))
-        self.menu_btn.setFixedSize(30, 30)
+        self.menu_btn.setIconSize(QtCore.QSize(ICON + 1, ICON + 1))
+        self.menu_btn.setFixedSize(BTN, BTN)
         self.menu_btn.setCursor(Qt.PointingHandCursor)
         self.menu_btn.clicked.connect(lambda: self.open_menu())
         if not th.icon("menu-2", "#000000").isNull():
@@ -160,7 +167,7 @@ class TopBar(QtWidgets.QWidget):
         logo_file = th.ICON_DIR / "app.png"
         if logo_file.exists():
             dpr = self.devicePixelRatioF()
-            pm = QtGui.QPixmap(str(logo_file)).scaled(int(26 * dpr), int(26 * dpr), Qt.KeepAspectRatio,
+            pm = QtGui.QPixmap(str(logo_file)).scaled(int(22 * dpr), int(22 * dpr), Qt.KeepAspectRatio,
                                                        Qt.SmoothTransformation)
             pm.setDevicePixelRatio(dpr)
             logo.setPixmap(pm)
@@ -181,8 +188,8 @@ class TopBar(QtWidgets.QWidget):
         self.redo_btn.setDefaultAction(redo)
         for b in (self.undo_btn, self.redo_btn):
             b.setToolButtonStyle(Qt.ToolButtonIconOnly)
-            b.setIconSize(QtCore.QSize(20, 20))
-            b.setFixedSize(30, 30)
+            b.setIconSize(QtCore.QSize(ICON, ICON))
+            b.setFixedSize(BTN, BTN)
             b.setCursor(Qt.PointingHandCursor)
         self.mode_seg = Segmented(["Design", "Present"])
         self.mode_seg.setToolTip("Present: show the design to a customer (F5)")
@@ -193,27 +200,27 @@ class TopBar(QtWidgets.QWidget):
         self.frame_btn.setObjectName("FrameButton")
         self.frame_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.frame_btn.setText("Frame")
-        self.frame_btn.setIconSize(QtCore.QSize(18, 18))
-        self.frame_btn.setMinimumHeight(30)
+        self.frame_btn.setIconSize(QtCore.QSize(15, 15))
+        self.frame_btn.setFixedHeight(BTN)
         self.frame_btn.setCursor(Qt.PointingHandCursor)
         self.frame_btn.clicked.connect(self.framingClicked.emit)
         self.auto_btn = QtWidgets.QToolButton(toolTip="Smart Automations: 1-click offline layout, roofing, staging & showcase (Ctrl+Shift+A)")
         self.auto_btn.setObjectName("AutoButton")
         self.auto_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.auto_btn.setText("Automate")
-        self.auto_btn.setIconSize(QtCore.QSize(18, 18))
-        self.auto_btn.setMinimumHeight(30)
+        self.auto_btn.setIconSize(QtCore.QSize(15, 15))
+        self.auto_btn.setFixedHeight(BTN)
         self.auto_btn.setCursor(Qt.PointingHandCursor)
         self.auto_btn.clicked.connect(self.automationClicked.emit)
         self.theme_btn = QtWidgets.QToolButton(toolTip="Themes: pick a theme or make your own")
         self.theme_btn.setObjectName("ThemeButton")
-        self.theme_btn.setIconSize(QtCore.QSize(20, 20))
-        self.theme_btn.setFixedSize(30, 30)
+        self.theme_btn.setIconSize(QtCore.QSize(ICON, ICON))
+        self.theme_btn.setFixedSize(BTN, BTN)
         self.theme_btn.setCursor(Qt.PointingHandCursor)
         self.theme_btn.clicked.connect(self.themeToggled.emit)
         self.export_btn = QtWidgets.QPushButton("Export")
         self.export_btn.setProperty("primary", True)
-        self.export_btn.setMinimumHeight(30)
+        self.export_btn.setFixedHeight(BTN)
         self.export_btn.setCursor(Qt.PointingHandCursor)
         self.export_btn.clicked.connect(self.exportClicked.emit)
         lay.addWidget(self.menu_btn)
@@ -228,6 +235,7 @@ class TopBar(QtWidgets.QWidget):
         lay.addWidget(self.moon)
         lay.addWidget(app)
         lay.addWidget(self.file_label)
+        lay.addWidget(self._build_file_buttons())
         lay.addStretch(1)
         lay.addWidget(self.step_bar)
         self.step_bar.hide()  # taken off the bar on request (2026-12-04): the panel's Workflow list shows the steps;
@@ -239,6 +247,36 @@ class TopBar(QtWidgets.QWidget):
         for w in (self.undo_btn, self.redo_btn, self.mode_seg, self.frame_btn, self.auto_btn, self.theme_btn, self.export_btn):
             lay.addWidget(w)
         self.retint("light")
+
+    def _build_file_buttons(self) -> QtWidgets.QWidget:
+        """New, Open, Save, Save as and Import 3D model: the menu's own commands, one click away."""
+        self.file_bar = QtWidgets.QWidget()
+        self.file_bar.setObjectName("FileButtons")
+        row = QtWidgets.QHBoxLayout(self.file_bar)
+        row.setContentsMargins(6, 0, 6, 0)
+        row.setSpacing(2)
+        self.file_btns = {}
+        acts = [a for top in self.menu.actions() if top.menu() is not None for a in top.menu().actions()]
+        for words, icon in FILE_BUTTONS:
+            act = next((a for a in acts if a.text().replace("&", "").startswith(words)), None)
+            if act is None:
+                continue
+            b = QtWidgets.QToolButton()
+            b.setObjectName("FileButton")
+            b.setAccessibleName(words)
+            keys = act.shortcut().toString(QtGui.QKeySequence.NativeText)
+            b.setToolTip(words + (f"  ({keys})" if keys else ""))
+            b.setIconSize(QtCore.QSize(ICON, ICON))
+            b.setFixedSize(BTN, BTN)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setEnabled(act.isEnabled())
+            b.clicked.connect(lambda _=False, act=act: act.trigger())
+            act.enabledChanged.connect(b.setEnabled)
+            b.setProperty("iconName", icon)
+            row.addWidget(b)
+            self.file_btns[words] = b
+        self.file_bar.setVisible(bool(self.file_btns))
+        return self.file_bar
 
     def open_menu(self, text: str = "", force: bool = False) -> None:
         """Open the ☰ panel under the ☰ button (with *text* already in its search box); a click on ☰ while it is open
@@ -273,20 +311,20 @@ class TopBar(QtWidgets.QWidget):
             b.setObjectName("PanelToggle")
             b.setDefaultAction(act)
             b.setToolButtonStyle(Qt.ToolButtonIconOnly)
-            b.setIconSize(QtCore.QSize(20, 20))
-            b.setFixedSize(30, 30)
+            b.setIconSize(QtCore.QSize(ICON, ICON))
+            b.setFixedSize(BTN, BTN)
             b.setCursor(Qt.PointingHandCursor)
             lay.insertWidget(at + i, b)
             self.panel_btns.append(b)
         if pairs:
-            lay.insertSpacing(at + len(pairs), 10)
+            lay.insertSpacing(at + len(pairs), 4)
         self.retint(self._theme)
 
     def add_view_switch(self, switch: QtWidgets.QWidget) -> None:
         """The 3D | Plan + 3D | 3 views switch (and Scenes) just before "Find a tool…"."""
         lay = self.layout()
         lay.insertWidget(lay.indexOf(self.find_box), switch)
-        lay.insertSpacing(lay.indexOf(self.find_box), 6)
+        lay.insertSpacing(lay.indexOf(self.find_box), 4)
         lay.setSizeConstraint(QtWidgets.QLayout.SetNoConstraint)  # a narrow window drops names (_fit_width) rather
         self._queue_fit()  # than growing the window or pushing the bar into the tool bar's » menu
 
@@ -297,7 +335,7 @@ class TopBar(QtWidgets.QWidget):
             self._queue_fit()
 
     def minimumSizeHint(self) -> QtCore.QSize:
-        return QtCore.QSize(240, 54)
+        return QtCore.QSize(240, BAR_H)
 
     def _queue_fit(self) -> None:
         if not self._fit_queued:
@@ -364,26 +402,28 @@ class TopBar(QtWidgets.QWidget):
             self.menu_panel.set_theme(self._theme)
         self.find_box.set_theme(self._theme)
         self.menu_btn.setIcon(th.icon("menu-2", p["text"]))
+        for b in self.file_btns.values():
+            b.setIcon(th.icon(b.property("iconName"), p["text"]))
         self._undo.setIcon(th.icon("arrow-back-up", p["text"]))
         self._redo.setIcon(th.icon("arrow-forward-up", p["text"]))
         self.theme_btn.setIcon(th.icon("palette", p["text"]))
         if self.theme_btn.icon().isNull():
             self.theme_btn.setText("Theme")
-        self.frame_btn.setIcon(th.icon("ruler-measure", p["text"], 18))
+        self.frame_btn.setIcon(th.icon("ruler-measure", p["text"], 15))
         self.frame_btn.setStyleSheet(
-            f"QToolButton#FrameButton {{ padding: 0 9px; border-radius: 8px; "
+            f"QToolButton#FrameButton {{ padding: 0 6px; border-radius: 8px; "
             f"background: {p['field']}; color: {p['text']}; border: 1px solid {p['line']}; "
-            f"font-weight: 600; font-size: 12px; }}"
+            f"font-weight: 600; font-size: 11px; }}"
             f"QToolButton#FrameButton:hover {{ border-color: {p['accent']}; color: {p.get('accent_text', p['accent'])}; }}"
         )
-        self.auto_btn.setIcon(th.icon("sparkles", p.get("accent_text", p["accent"]), 18))
+        self.auto_btn.setIcon(th.icon("sparkles", p.get("accent_text", p["accent"]), 15))
         self.auto_btn.setStyleSheet(
-            f"QToolButton#AutoButton {{ padding: 0 9px; border-radius: 8px; "
+            f"QToolButton#AutoButton {{ padding: 0 6px; border-radius: 8px; "
             f"background: {p.get('accent_soft', p['field'])}; color: {p.get('accent_text', p['accent'])}; "
-            f"font-weight: 600; font-size: 12px; }}"
+            f"font-weight: 600; font-size: 11px; }}"
             f"QToolButton#AutoButton:hover {{ background: {p['accent']}; color: {p.get('on_accent', '#ffffff')}; }}"
         )
-        self.export_btn.setIcon(th.icon("download", p.get("on_accent", "#ffffff"), 16))
+        self.export_btn.setIcon(th.icon("download", p.get("on_accent", "#ffffff"), 14))
         self.step_bar.set_palette(p)
         for act, name in getattr(self, "_panel_acts", ()):
             ico = QtGui.QIcon()

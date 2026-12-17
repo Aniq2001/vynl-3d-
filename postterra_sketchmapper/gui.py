@@ -448,11 +448,11 @@ class TextStickerDialog(QtWidgets.QDialog):
         self.setWindowTitle("Text sticker")
         self.text = QtWidgets.QPlainTextEdit("OPEN\nDAILY")
         self.text.setFixedHeight(70)
-        self.font = QtWidgets.QComboBox()
-        self.font.addItems(self.FONTS)
-        self.size = QtWidgets.QSpinBox()
-        self.size.setRange(24, 400)
-        self.size.setValue(160)
+        self.font_box = QtWidgets.QComboBox()
+        self.font_box.addItems(self.FONTS)
+        self.size_box = QtWidgets.QSpinBox()
+        self.size_box.setRange(24, 400)
+        self.size_box.setValue(160)
         self.fg = ColorButton("Text colour", (255, 255, 255))
         self.use_bg = QtWidgets.QCheckBox("Background")
         self.use_bg.setChecked(True)
@@ -464,8 +464,8 @@ class TextStickerDialog(QtWidgets.QDialog):
 
         form = QtWidgets.QFormLayout()
         form.addRow("Text", self.text)
-        form.addRow("Font", self.font)
-        form.addRow("Size (px)", self.size)
+        form.addRow("Font", self.font_box)
+        form.addRow("Size (px)", self.size_box)
         form.addRow(self.fg)
         row = QtWidgets.QHBoxLayout()
         row.addWidget(self.use_bg)
@@ -478,7 +478,7 @@ class TextStickerDialog(QtWidgets.QDialog):
         lay.addLayout(form)
         lay.addWidget(self.preview)
         lay.addWidget(btns)
-        for sig in (self.text.textChanged, self.font.currentIndexChanged, self.size.valueChanged,
+        for sig in (self.text.textChanged, self.font_box.currentIndexChanged, self.size_box.valueChanged,
                     self.fg.changed, self.bg.changed, self.use_bg.toggled):
             sig.connect(self._update)
         self._update()
@@ -486,7 +486,7 @@ class TextStickerDialog(QtWidgets.QDialog):
     def image(self) -> np.ndarray:
         return text_image(self.text.toPlainText() or " ", color=self.fg.rgb,
                           background=self.bg.rgb if self.use_bg.isChecked() else None,
-                          font_size=self.size.value(), font=self.FONTS[self.font.currentText()])
+                          font_size=self.size_box.value(), font=self.FONTS[self.font_box.currentText()])
 
     def name(self) -> str:
         return (self.text.toPlainText().split("\n")[0] or "text")[:24]

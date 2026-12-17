@@ -341,3 +341,60 @@ def test_push_several_at_once_and_paint_and_copy(faces_on):
     win.run_command("copyfaces")
     from postterra_sketchmapper import lines3d
     assert len(lines3d.line_models(prj)) == 1
+
+
+# ------------------------------------------------------------------------ Push/Pull click, move, click on a model
+class _At:
+    def __init__(self, x, y):
+        self.at = (int(round(x)), int(round(y)))
+
+    def GetEventPosition(self):
+        return self.at
+
+
+def _click(w, at):
+    event(w, *at)
+    w._on_left_press(_At(*at), None)
+    w._on_left_release(_At(*at), None)
+
+
+def _move(w, at):
+    event(w, *at)
+    w._on_mouse_move(_At(*at), None)
+
+
+def test_a_model_is_pushed_with_two_clicks(win):
+    prj = win.project
+    m = box_model(prj)
+    win._after_model_change()
+    steps = len(prj._undo)
+    win.set_mode("pushpull")
+    _click(win, px(win, (2, 2, 2)))
+    assert win._drag_held() is not None and not prj.models
+    for z in (2.5, 3.0):
+        _move(win, px(win, (2, 2, z)))
+    _click(win, px(win, (2, 2, 3)))
+    assert win._drag is None and len(prj.buildings) == 1
+    assert prj.buildings[0].solid.heights()[2] > 2.5
+    assert len(prj._undo) == steps + 1
+    win.undo()
+    assert [x.id for x in prj.models] == [m.id] and not prj.buildings
+
+
+def test_two_clicks_on_the_spot_and_esc_leave_the_model_a_model(win):
+    prj = win.project
+    m = box_model(prj)
+    win._after_model_change()
+    steps = len(prj._undo)
+    win.set_mode("pushpull")
+    at = px(win, (2, 2, 2))
+    _click(win, at)
+    win._pp_click = None  # (at once, it would be a double-click: the last distance again)
+    _click(win, at)
+    win._pp_click = None
+    assert win._drag is None and [x.id for x in prj.models] == [m.id] and not prj.buildings
+    _click(win, at)
+    _move(win, px(win, (2, 2, 3)))
+    win._cancel_active_drag()
+    assert win._drag is None and [x.id for x in prj.models] == [m.id] and not prj.buildings
+    assert len(prj._undo) == steps

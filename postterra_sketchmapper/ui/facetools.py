@@ -841,6 +841,7 @@ class FaceTools:
                 self._show_preview(rings, [rings[0][0]], [f"Offset {abs(d):.2f} m" + (" outwards" if d < 0 else "")])
 
     def _face_edit(self, fn, msg):
+        roofs_before = {b.id: len(b.roof.solid.faces) for b in self.project.buildings if b.roof is not None}
         try:
             b = fn()
         except ValueError as e:
@@ -848,6 +849,7 @@ class FaceTools:
             self.statusBar().showMessage(str(e))
             return False
         self._after_model_change(select=[b.id])
+        self._select_drawn_roof(b, roofs_before)
         self._hint(msg)
         self.cmd_bar.log(msg)
         self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")

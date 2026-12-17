@@ -108,6 +108,8 @@ def content_signature(content: dict) -> str:
         h.update(_r(st.normal))
     for bid, d in sorted(content.get("textures", {}).items()):
         h.update(repr((bid, sorted((k, id(t)) for k, t in d.items()))).encode())
+    for bid, d in sorted(content.get("face_textures", {}).items()):
+        h.update(repr(("face", bid, sorted((k, id(t)) for k, t in d.items()))).encode())
     for g in content.get("groups", []):
         h.update(repr({k: v for k, v in g.items() if k != "matrix"}).encode())
         h.update(_r(g["matrix"]))
@@ -749,6 +751,7 @@ class GroupOps:
         self.stickers = [st for st in self.stickers if st.building_id not in bids and st.model_id not in mids]
         for bid in bids:
             self.building_textures.pop(bid, None)
+            self.building_face_textures.pop(bid, None)
         self.groups = [x for x in self.groups if x.id not in inner]
         g.buildings, g.models = [], []
         self._prune_links()  # the content comes back with new ids
@@ -806,7 +809,9 @@ class GroupOps:
         return {"top_buildings": list(top_b), "top_models": list(top_m), "buildings": buildings,
                 "models": models, "stickers": stickers, "groups": records,
                 "textures": {bid: dict(self.building_textures[bid]) for bid in inc_b
-                             if bid in self.building_textures}}
+                             if bid in self.building_textures},
+                "face_textures": {bid: dict(self.building_face_textures[bid]) for bid in inc_b
+                                  if bid in self.building_face_textures}}
 
     def _unpack_into(self, g: Group, content: dict, depth: int = 0):
         """Fill group *g* with a definition's *content*, placed by g.matrix, with new ids."""
@@ -826,6 +831,8 @@ class GroupOps:
             self.buildings.append(nb)
             if b.id in content.get("textures", {}):
                 self.building_textures[nb.id] = dict(content["textures"][b.id])
+            if b.id in content.get("face_textures", {}):
+                self.building_face_textures[nb.id] = dict(content["face_textures"][b.id])
         for m in content.get("models", []):
             self.models.append(ModelObject(id=next_m, name=self._unique_model_name(m.name), parts=list(m.parts),
                                            matrix=a @ m.matrix, layer=m.layer, source=m.source, color=m.color))

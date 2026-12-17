@@ -271,7 +271,14 @@ def apply_map_photo(prj, roofs: dict, name: str, plate: tuple | None = None) -> 
 
     prj.checkpoint()
     for bid, (img, tw, th) in roofs.items():
-        prj.building_textures.setdefault(int(bid), {})["roof"] = SurfaceTexture(img, float(tw), float(th), name)
+        bid_i = int(bid)
+        prj.building_textures.setdefault(bid_i, {})["roof"] = SurfaceTexture(img, float(tw), float(th), name)
+        fov = getattr(prj, "building_face_textures", {}).get(bid_i)
+        if fov and hasattr(prj, "_face_key_kind"):
+            for fk in [fk for fk in list(fov) if prj._face_key_kind(bid_i, fk) == "roof"]:
+                fov.pop(fk, None)
+            if not fov:
+                prj.building_face_textures.pop(bid_i, None)
     plate_id = None
     if plate is not None:
         photo, z = plate

@@ -16,7 +16,8 @@ def done_steps(project) -> set[int]:
         done.add(0)
     if (project.buildings and project.building_mesh is not None) or models or project.mesh_data is not None:
         done.add(1)
-    if project.stickers or project.textures or project.building_textures:
+    if (project.stickers or project.textures or project.building_textures
+            or getattr(project, "building_face_textures", None)):
         done.add(2)
     return done
 

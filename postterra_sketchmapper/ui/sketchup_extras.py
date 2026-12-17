@@ -206,7 +206,7 @@ class SketchUpExtras:
         self._guide, self._guide_mode = None, False
         self._tape_last_dir = None
         self._suppress_preview_record = False
-        self._pp_last = self._pp_click = self._last_offset = None
+        self._pushpull_last = self._pp_click = self._last_offset = None  # (_pp_last is pinpoint's)
         self._ctrl_tap = _CtrlTap(self)
         self.plotter.interactor.installEventFilter(self._ctrl_tap)
         iren = self.plotter.iren.interactor
@@ -1043,7 +1043,7 @@ class SketchUpExtras:
         else:
             return
         if t:
-            self._pp_last = float(t)
+            self._pushpull_last = float(t)
 
     def _pushpull_end(self, d):
         """The end of a Push/Pull press. One that moved is remembered; one that did not is a click, and the second
@@ -1059,7 +1059,7 @@ class SketchUpExtras:
             self._note_pushpull(d)
             return None
         first, self._pp_click = getattr(self, "_pp_click", None), self._click_stamp(x, y)
-        t = getattr(self, "_pp_last", None)
+        t = getattr(self, "_pushpull_last", None)
         if not t or not self._clicked_again(first, x, y):
             return None
         self._pp_click = None
@@ -1069,7 +1069,8 @@ class SketchUpExtras:
             elif d["kind"] == "wall":
                 prj.push_pull_wall(bid, d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
             else:
-                prj.push_pull_face(bid, d["pos"], d["normal"], t, checkpoint=False, base=d["base"], soft=d.get("soft"))
+                prj.push_pull_face(bid, d["pos"], d["normal"], t, checkpoint=False, base=d["base"], soft=d.get("soft"),
+                                   roof_alone=bool(d.get("roof_alone") or d.get("roofpush")))
         except ValueError as e:
             return str(e)
         d["t"] = t
@@ -1080,6 +1081,14 @@ class SketchUpExtras:
         """What a building's walls / roof / floor are painted with, to find the same material elsewhere."""
         prj = self.project
         tex = prj.building_textures.get(bid, {}).get(kind) or prj.textures.get(kind)
+        if tex is None:
+            return ("plain", kind)
+        return ("named", tex.name) if tex.name else ("picture", id(tex.image))
+
+    def _face_mat_key(self, bid, face_key, kind):
+        """What a single face of building *bid* is painted with (per-face override -> building -> global -> plain)."""
+        prj = self.project
+        tex = prj.face_texture_at(bid, face_key=face_key)
         if tex is None:
             return ("plain", kind)
         return ("named", tex.name) if tex.name else ("picture", id(tex.image))
@@ -1098,7 +1107,7 @@ class SketchUpExtras:
         return seen
 
     def _paint_with_keys(self, hit) -> bool:
-        """Paint Bucket with SketchUp's keys: Shift paints every surface in the model that has the clicked surface's
+        """Paint Bucket with SketchUp's keys: Shift paints every face in the model that has the clicked face's
         material, Ctrl those of the buildings connected to it (touching), Ctrl+Shift those of this building."""
         iren = self.plotter.iren.interactor
         ctrl, shift = bool(iren.GetControlKey()), bool(iren.GetShiftKey())
@@ -1110,24 +1119,83 @@ class SketchUpExtras:
         from ..project import SurfaceTexture
 
         prj = self.project
-        bid = hit["bid"]
-        kind = prj.surface_kind_at(bid, hit["pos"], hit["normal"])  # a spire is roof
-        key = self._surface_key(bid, kind)
+        bid = int(hit["bid"])
+        roof_part = bool(hit.get("roof", False))
+        fk0 = hit.get("face_key") or prj.face_key_at(bid, hit["pos"], hit["normal"], roof_part=roof_part)
+        if fk0:
+            kind0 = prj._face_key_kind(bid, fk0)
+            key = self._face_mat_key(bid, fk0, kind0)
+        else:
+            kind0 = prj.surface_kind_at(bid, hit["pos"], hit["normal"])  # a spire is roof
+            key = self._surface_key(bid, kind0)
         if shift and not ctrl:
             scope, where = [b.id for b in prj.buildings], "in the whole model"
         elif ctrl and not shift:
             scope, where = sorted(self._connected_buildings(bid)), "on the connected buildings"
         else:
             scope, where = [bid], f"on building #{bid}"
-        targets = [(i, k) for i in scope for k in ("walls", "roof", "floor") if self._surface_key(i, k) == key]
+        if getattr(self, "edit_path", None):
+            in_ctx, _ = prj.group_items(self.edit_context)
+            scope = [i for i in scope if i in in_ctx]
+
+        # Collect matching faces per building; collapse to whole-surface override when all faces of a kind match.
+        plan = []  # ("surface", bid, kind, all_fks) | ("faces", bid, kind, matched_fks)
+        face_count = 0
+        for i in scope:
+            fkeys = prj.building_face_keys(i)
+            by_kind = {"walls": [], "roof": [], "floor": []}
+            for fk, kk in fkeys:
+                by_kind.setdefault(kk, []).append(fk)
+            for k in ("walls", "roof", "floor"):
+                all_k = by_kind.get(k, [])
+                if all_k:
+                    matched_list = [fk for fk in all_k if self._face_mat_key(i, fk, k) == key]
+                    if matched_list and hasattr(prj, "merged_face_keys"):
+                        all_k_set = set(all_k)
+                        expanded = list(matched_list)
+                        seen = set(expanded)
+                        for fk in matched_list:
+                            for mk in prj.merged_face_keys(i, fk):
+                                if mk in all_k_set and mk not in seen:
+                                    seen.add(mk)
+                                    expanded.append(mk)
+                        matched_list = expanded
+                    if len(matched_list) == len(all_k):
+                        plan.append(("surface", i, k, all_k))
+                        face_count += len(all_k)
+                    elif matched_list:
+                        plan.append(("faces", i, k, matched_list))
+                        face_count += len(matched_list)
+                elif self._surface_key(i, k) == key:
+                    plan.append(("surface", i, k, []))
+                    face_count += 1
+
         name, img = mat
         tex = SurfaceTexture(img, float(self.t_w.value()), float(self.t_h.value()), name)
         prj.checkpoint()
-        for i, k in targets:
-            prj.building_textures.setdefault(int(i), {})[k] = tex
+        touched_b = set()
+        for mode, i, k, fks in plan:
+            ii = int(i)
+            touched_b.add(ii)
+            if mode == "surface":
+                prj.building_textures.setdefault(ii, {})[k] = tex
+                fov = prj.building_face_textures.get(ii)
+                if fov:
+                    for fk in fks:
+                        fov.pop(fk, None)
+                    for fk in [fk for fk in list(fov) if prj._face_key_kind(ii, fk) == k]:
+                        fov.pop(fk, None)
+                    if not fov:
+                        prj.building_face_textures.pop(ii, None)
+            else:
+                fov = prj.building_face_textures.setdefault(ii, {})
+                for fk in fks:
+                    fov[fk] = tex
+        if getattr(self, "edit_path", None) and hasattr(self, "_components_after_change"):
+            self._components_after_change()
         self.render_model()
-        n = len({i for i, _ in targets})
-        self.statusBar().showMessage(f"{name} on {len(targets)} surface(s) of {n} building(s) that had the same "
+        n = len(touched_b)
+        self.statusBar().showMessage(f"{name} on {face_count} face(s) of {n} building(s) that had the same "
                                      f"material {where} (Ctrl+Z to undo)")
         return True
 
@@ -1338,6 +1406,9 @@ class SketchUpExtras:
         # 1) ray points into open sky above the horizon (q is None),
         # 2) continuing an upward drag past the top of a wall into open air, or
         # 3) dragging upward above an elevated edge (e.g. a roof edge) when the ray misses the roof and hits lower ground.
+        look = np.asarray(self._renderer_at(x, y).GetActiveCamera().GetDirectionOfProjection(), float)
+        if look[2] < -0.9:  # from above (Top): the mouse shows out, never up
+            return None
         open_air = (
             q is None
             or (g.get("last_up") and float(g.get("last_val", 0.0)) > 0.05)

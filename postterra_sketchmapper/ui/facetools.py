@@ -495,7 +495,7 @@ class FaceTools:
         if p is None:
             return False
         if mode == "line":
-            return self._line_click(fd, p)
+            return self._line_click(fd, p, screen=(x, y))
         d = self._offset_distance(fd, p)
         if not d:
             return False
@@ -551,8 +551,54 @@ class FaceTools:
             msg += " · R: a level line round every wall at this height"
         self._hint(msg + " · Esc cancels")
 
-    def _line_click(self, fd, p):
+    def _face_line_close_hit(self, fd, p, screen=None) -> bool:
+        """True when the on-face Line cursor *p* is magnetically close to the starting point to close a loop."""
+        path = fd.get("path") if fd else None
+        if not path or len(path) < 3 or p is None:
+            return False
+        first = np.asarray(path[0], float)
+        last = np.asarray(path[-1], float)
+        cur = np.asarray(p, float)
+        edge_world = float(np.linalg.norm(first - last))
+        if edge_world < 1e-4:
+            return False
+        dist_world = float(np.linalg.norm(cur - first))
+        dist_last = float(np.linalg.norm(cur - last))
+        if dist_world <= 1e-6:
+            return True
+
+        if screen is not None and hasattr(self, "_pp_make_projector"):
+            ren = self._renderer_at(*screen) if hasattr(self, "_renderer_at") else getattr(getattr(self, "plotter", None), "renderer", None)
+            proj = self._pp_make_projector(ren)
+            if proj is not None:
+                interactor = getattr(getattr(self, "plotter", None), "interactor", None)
+                dpr = max(1.0, float(interactor.devicePixelRatioF() or 1.0)) if interactor is not None else 1.0
+                lift = np.asarray(fd["normal"], float) * 0.03
+                world_pts = np.array([cur, first, first + lift, last + lift], dtype=np.float64)
+                sxy, front = proj(world_pts)
+                scr = np.asarray(screen, float)[:2]
+                if (len(front) == 4 and np.all(front[:3]) and np.all(np.isfinite(sxy[:3]))
+                        and float(np.linalg.norm(sxy[0] - scr)) <= 4.0 * dpr):
+                    d_px = min(float(np.linalg.norm(scr - sxy[1])), float(np.linalg.norm(scr - sxy[2])))
+                    if bool(front[3]) and np.all(np.isfinite(sxy[3])):
+                        edge_px = float(np.linalg.norm(sxy[2] - sxy[3]))
+                        d_last_px = float(np.linalg.norm(scr - sxy[3]))
+                    else:
+                        edge_px = 1e6
+                        d_last_px = 1e6
+                    max_px = min(14.0 * dpr, max(4.0 * dpr, 0.45 * edge_px))
+                    return bool(d_px <= max_px and d_px < d_last_px and dist_last > 1e-4)
+
+        max_world = min(self._line_tol(fd), 0.45 * edge_world)
+        return bool(dist_world <= max_world and dist_world < dist_last)
+
+    def _line_click(self, fd, p, screen=None):
         path = fd["path"]
+        if self._face_line_close_hit(fd, p, screen=screen):  # back to the start: a shape
+            self._cancel_drawing()
+            return self._face_edit(lambda: self.project.draw_on_face(fd["bid"], fd["pos"], fd["normal"], path),
+                                   f"A {len(path)}-sided shape drawn on the face · Push/Pull (P) it in or out, or "
+                                   "Move (M) or Rotate (Q) it on the face")
         q, kind = self._line_point(fd, p, path[-1])
         if q is None:
             self._hint("Keep the line on the face it started on · Esc cancels")
@@ -668,12 +714,18 @@ class FaceTools:
             self._show_preview([ring], [a + (du * u + dv * v) / 2], [f"{abs(du):.2f} × {abs(dv):.2f} m"])
         elif fd["mode"] == "line":
             path = fd["path"]
-            end, _kind = self._line_point(fd, p, path[-1])
-            if end is None:
-                end = p
+            closing = self._face_line_close_hit(fd, p, screen=(x, y))
+            if closing:
+                end = path[0]
+            else:
+                end, _kind = self._line_point(fd, p, path[-1])
+                if end is None:
+                    end = p
             pts = np.vstack([*path, end]) + lift
             a, b = pts[-2], pts[-1]
-            self._show_preview([pts], [(a + b) / 2], [f"{np.linalg.norm(b - a):.2f} m"])
+            length = float(np.linalg.norm(b - a))
+            label = f"Close · {length:.2f} m" if closing else f"{length:.2f} m"
+            self._show_preview([pts], [(a + b) / 2], [label])
         else:
             d = self._offset_distance(fd, p)
             if not d:
@@ -933,6 +985,15 @@ class FaceTools:
             from ..outlines import solid_mesh
 
             bid = d["ids"][0]
+            b0 = d["base"]["buildings"].get(bid) if d.get("base") else prj.building(bid)
+            if d.get("push_dir") is None and b0 is not None and b0.roof is not None:
+                v, f, k, s = prj.face_push_preview(bid, d["pos"], d["normal"], t, base=d["base"],
+                                                   soft=d.get("soft"), copy=d.get("pushcopy", False))
+                d["t"] = t
+                if t:
+                    d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way the face was dragged
+                self._live_show(bid, v, f, k, solid=s)
+                return self._face_push_status(d, t)
             s0 = prj.view_solid(bid, base=d["base"])  # its walls and its roof piece, as before the drag
             if d.get("push_dir") is not None:
                 s = push_solid_face(s0, d["pos"], d["normal"], t, soft=None,
@@ -971,7 +1032,7 @@ class FaceTools:
             )
         else:
             self.project.push_pull_face(bid, d["pos"], d["normal"], value, checkpoint=False, base=d["base"],
-                                        soft=d.get("soft"), copy=copy)
+                                        soft=d.get("soft"), copy=copy, roof_alone=bool(d.get("roof_alone", False)))
         d["t"] = value
         return self._face_moved(d, value, exactly)
 
@@ -985,7 +1046,7 @@ class FaceTools:
             d["roof_solid"] = True
             return self._apply_face_push(d, value, exactly)
         self.project.push_pull_face(bid, d["pos"], d["normal"], value, checkpoint=False, base=d["base"],
-                                    soft=d.get("soft"), copy=False)
+                                    soft=d.get("soft"), copy=False, roof_alone=True)
         d["t"] = value
         words = getattr(self, "_roof_push_words", None)
         return words(d, value, exactly) if words is not None else self._face_moved(d, value, exactly)

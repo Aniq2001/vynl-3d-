@@ -18,9 +18,7 @@ def _house(kind, locked):
     prj = Project()
     b = prj.add_building(box(0, 0, 5, 5), 6.0, base_z=0.0)
     if kind is not None:
-        prj.set_roof(b.id, RoofSpec(kind))
-        if locked:
-            prj.set_roof_locked(b.id, True)
+        prj.set_roof(b.id, RoofSpec(kind, locked=locked))
     return prj, b.id
 
 

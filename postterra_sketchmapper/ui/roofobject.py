@@ -220,6 +220,14 @@ class RoofObject:
         if roof_selected:
             self.selected_roof = bid
             self.render_outlines()
+            if hasattr(self, "_select_tree_from_lists"):
+                self._select_tree_from_lists()
+            if hasattr(self, "_refresh_sections"):
+                self._refresh_sections()
+            if hasattr(self, "_outliner_follow"):
+                self._outliner_follow()
+            if hasattr(self, "_refresh_tray"):
+                self._refresh_tray()
         words = LOCKED_WORDS if locked else FREE_WORDS
         self._hint(words + " (Ctrl+Z to undo)")
         self.statusBar().showMessage(words)

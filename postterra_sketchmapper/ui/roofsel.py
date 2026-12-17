@@ -75,6 +75,14 @@ class RoofSelect:
             self._select_building(b.id)
         self.selected_roof = b.id
         self.render_outlines()
+        if hasattr(self, "_select_tree_from_lists"):
+            self._select_tree_from_lists()
+        if hasattr(self, "_refresh_sections"):
+            self._refresh_sections()
+        if hasattr(self, "_outliner_follow"):
+            self._outliner_follow()
+        if hasattr(self, "_refresh_tray"):
+            self._refresh_tray()
         lock = ("locked to its walls" if b.roof.spec.locked else
                 "free of its walls (right-click › Lock roof to walls keeps it on them)")  # ui/roofobject.py
         self._hint(" · ".join(t for _p, t in roof_labels(b.roof)) + f" · click a size to type it · {lock} · "
@@ -112,6 +120,14 @@ class RoofSelect:
             return
         self.selected_roof = None
         self.render_outlines()
+        if hasattr(self, "_select_tree_from_lists"):
+            self._select_tree_from_lists()
+        if hasattr(self, "_refresh_sections"):
+            self._refresh_sections()
+        if hasattr(self, "_outliner_follow"):
+            self._outliner_follow()
+        if hasattr(self, "_refresh_tray"):
+            self._refresh_tray()
 
     def delete_selected_roof(self) -> bool:
         """Take the selected roof off (one undo step): its walls stay. False when no roof is selected."""
@@ -124,6 +140,8 @@ class RoofSelect:
             self.statusBar().showMessage(str(e))
             return False
         self.selected_roof = None
+        if hasattr(self, "hidden_roof_ids"):
+            self.hidden_roof_ids.discard(b.id)
         self._after_model_change(select=[b.id])
         done = f"The roof of building #{b.id} is off; its walls stay (Ctrl+Z to undo)"
         self._hint(done)  # the chip said what Delete would do; now it says what it did

@@ -19,7 +19,7 @@ from PySide6.QtCore import Qt
 from ..project import guide_endpoints_3d
 from .cadtools import _lines
 
-_PG_ACTOR_NAMES = ("pg_ring", "pg_arm", "pg_label")
+_PG_ACTOR_NAMES = ("pg_ring", "pg_arm", "pg_label", "pg_axis")
 _PG_AXIS_NORMALS = {
     "x": np.array([1.0, 0.0, 0.0], float),
     "y": np.array([0.0, 1.0, 0.0], float),
@@ -441,6 +441,37 @@ class ProtractorGizmoTools:
         except Exception:
             pass
 
+    def _pg_show_axis_vector(self, p0, p1, color: str = "#e91e63", render: bool = False):
+        """Render the custom 3D fold axis line from *p0* through *p1* alongside the protractor gizmo."""
+        plotter = getattr(self, "plotter", None)
+        if plotter is None:
+            return
+        a = np.asarray(p0, float).ravel()[:3]
+        b = np.asarray(p1, float).ravel()[:3]
+        d = b - a
+        L = float(np.linalg.norm(d))
+        if L < 1e-6:
+            plotter.remove_actor("pg_axis", render=render)
+            return
+        u = d / L
+        ext = max(L * 0.35, self._pg_world_radius(a, px=42.0))
+        seg = np.vstack([a - u * ext, b + u * ext])
+        try:
+            plotter.add_mesh(
+                _lines([seg]),
+                color=color,
+                line_width=3.2,
+                pickable=False,
+                name="pg_axis",
+                reset_camera=False,
+                lighting=False,
+                render=render,
+            )
+            if "pg_axis" not in self._pg_actors:
+                self._pg_actors.append("pg_axis")
+        except Exception:
+            pass
+
     def _pg_clear(self, render: bool = True):
         """Remove all protractor gizmo VTK actors cleanly."""
         plotter = getattr(self, "plotter", None)
@@ -565,6 +596,9 @@ class ProtractorGizmoTools:
             return False
         if getattr(self, "_drag", None) is not None:
             return False
+        if mode == "rotatebld" and getattr(self, "_fold_rot", None) is not None and hasattr(self, "_fold_rot_move"):
+            self._fold_rot_move(x, y)
+            return True
         st = getattr(self, "_su_state", None)
         if mode in ("protractor", "rrect") and st is not None and st.get("mode") == mode:
             return False  # active preview controls the anchored dial
@@ -579,6 +613,8 @@ class ProtractorGizmoTools:
 
     def _pg_mode_changed(self, mode):
         """Reset plane locks and clear gizmo actors when switching away or changing tools."""
+        if getattr(self, "_fold_rot", None) is not None and hasattr(self, "_fold_rot_cancel"):
+            self._fold_rot_cancel(revert=True)
         self._pg_locked_plane = None
         self._pg_lock_active = False
         self._pg_axis_override = None
@@ -602,9 +638,11 @@ class ProtractorGizmoTools:
             guide_points = getattr(getattr(self, "project", None), "guide_points", [])
         plotter.remove_actor("guides", render=False)
         reach = self._guide_reach() if hasattr(self, "_guide_reach") else 100.0
+        ground_z = float(self.project.ground_z()) if hasattr(getattr(self, "project", None), "ground_z") else 0.0
         dashes = []
         for gl in guides:
-            a, b = guide_endpoints_3d(gl, reach=reach)
+            z_lift = 0.0 if abs(float(gl.get("z", 0.0)) - ground_z) > 0.05 else 0.03
+            a, b = guide_endpoints_3d(gl, reach=reach, z_lift=z_lift)
             n = 160
             for k in range(n):
                 t0, t1 = k / n, (k + 0.55) / n
@@ -616,7 +654,7 @@ class ProtractorGizmoTools:
                 v3 = np.asarray(v, float)
                 dashes.append(np.vstack([q3 - v3, q3 + v3]))
         if dashes:
-            plotter.add_mesh(
+            actor = plotter.add_mesh(
                 _lines(dashes),
                 color=_PG_GUIDE_COLOUR,
                 line_width=1.5,
@@ -626,5 +664,7 @@ class ProtractorGizmoTools:
                 lighting=False,
                 render=False,
             )
+            if hasattr(self, "_pull_line_in_front"):
+                self._pull_line_in_front(actor)
         if render:
             plotter.render()

@@ -80,6 +80,8 @@ def transformed(piece, a, keep_overhang: bool = False):
     again on its stretched footprint (with *keep_overhang*: the overhang it had), or, when that can't be made, the
     stretched shape as a hand-made roof."""
     t = piece.transformed(a)
+    if float(np.asarray(a, float)[2, 2]) < 0:
+        return t.with_solid(t.solid)
     if not piece.parametric or (_similar(a) and not keep_overhang):
         return t
     spec = replace(t.spec, overhang=piece.spec.overhang) if keep_overhang else t.spec

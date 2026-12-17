@@ -19,12 +19,12 @@ Held keys (as SketchUp's inference locks): **Shift** held during a Move drag hol
 most (red, green or blue) until let go; **Alt** (or Shift) held while drawing a Line or Polygon side on the ground holds
 the side to the red or green axis it is nearest.
 
-Camera: **Shift** + drag in Zoom changes the field of view (drag up: narrower); **Alt** held in Orbit turns freely, the
-horizon may tilt (no gravity); **Shift** held in an Orbit drag pans.
+Camera: **Shift** + drag in Zoom changes the field of view (drag up: narrower); **Ctrl** or **Alt** held in Orbit
+turns freely, the horizon may tilt (no gravity); **Shift** held in an Orbit drag (LMB or MMB) or MMB+LMB chord pans.
 
-Eraser: **Ctrl**+click on a line of a building softens it (the line goes, the faces each side read as one surface);
-**Alt**+click shows it again (hardened: drawn even on a soft fold); Alt+click on a hardened line puts it back as it was.
-(Shift hides, as before.)
+Eraser: **Shift**+click hides an edge or object; **Ctrl**+click on a line of a building softens it (the line goes, the
+faces each side read as one surface); **Ctrl+Shift**+click (or **Alt**+click) unsoftens it (hardened: drawn even on a
+soft fold; clicking again puts it back as it was).
 
 Protractor: a tap of **Ctrl** switches between making a guide line (as before) and only measuring the angle.
 Flip Along (right-click menu) chosen with **Ctrl** held flips a copy (red or green), the original stays.
@@ -122,8 +122,9 @@ def _turned(v, axis, deg: float) -> np.ndarray:
 
 
 def free_orbit_camera(cam, pivot, azimuth: float, elevation: float):
-    """Orbit with no gravity (SketchUp's Orbit with Alt): *azimuth* degrees round the screen's up and *elevation*
-    degrees over its right (the camera rises), both about *pivot*. The view is not levelled: the horizon may tilt."""
+    """Orbit with no gravity (SketchUp's Orbit with Ctrl on Windows, or Alt): *azimuth* degrees round the screen's up
+    and *elevation* degrees over its right (the camera rises), both about *pivot*. The view is not levelled: the
+    horizon may tilt."""
     p = np.asarray(pivot, float)
     c, f = np.array(cam.GetPosition(), float), np.array(cam.GetFocalPoint(), float)
     up = np.array(cam.GetViewUp(), float)
@@ -271,8 +272,8 @@ class SuKeys:
             self.cmd_bar.log(str(e))
             return True
         bounds = self.project._pose_bounds(d["base"])
-        if bounds is None or length <= 0:
-            self.cmd_bar.log("Type a length above 0, like 10m")
+        if bounds is None or abs(length) < 1e-6:
+            self.cmd_bar.log("Type a non-zero length, like 10m or -10m")
             return True
         lo, hi = np.asarray(bounds[0], float), np.asarray(bounds[1], float)
         size, ctr = hi - lo, (lo + hi) / 2
@@ -452,15 +453,41 @@ class SuKeys:
                 best = (px, s.vertices[i].copy(), s.vertices[j].copy())
         return None if best is None else best[1:]
 
-    def _soften_click(self, x, y, ctrl=False) -> bool:
-        """sketchtools._sketch_click in the Eraser: Ctrl softens the line clicked, Alt shows it again."""
+    def _su_hide_edge_click(self, x, y) -> bool:
+        """sketchtools._sketch_click in the Eraser with Shift: hide the building edge under the mouse (unless the
+        building is inside a closed group, in which case _hide_at hides the group)."""
+        hit = self._model_hit(x, y)
+        if hit is None or hit.get("mid") is not None or hit.get("bid") is None:
+            return False
+        bid = hit["bid"]
+        prj = self.project
+        if prj.groups and prj.pick_target("building", bid, getattr(self, "edit_context", None)) is not None:
+            return False
+        edge = self._su_edge_near(x, y, bid)
+        if edge is None:
+            return False
+        a, b = edge
+        try:
+            prj.mark_edge(bid, a, b, "hidden")
+        except ValueError:
+            return False
+        self._after_model_change(select=[bid])
+        msg = "Edge hidden (Shift+Eraser) · Ctrl+Shift+click or Edit > Unhide All shows it again"
+        self._hint(msg)
+        self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
+        return True
+
+    def _soften_click(self, x, y, ctrl=False, shift=None) -> bool:
+        """sketchtools._sketch_click in the Eraser: Ctrl softens the line clicked, Ctrl+Shift or Alt unsoftens it."""
         alt = self._su_alt_held()
-        if not (ctrl or alt):
+        shift_on = self._shift_held() if shift is None else bool(shift)
+        unsoften = bool(alt or (ctrl and shift_on))
+        if not (ctrl or unsoften):
             return False
         hit = self._model_hit(x, y)
         bid = None if hit is None else hit.get("bid")
         if bid is None:
-            self._hint("Click on a line of a building" + (" to soften it" if not alt else " to show it again"))
+            self._hint("Click on a line of a building" + (" to unsoften it" if unsoften else " to soften it"))
             return True
         edge = self._su_edge_near(x, y, bid)
         if edge is None:
@@ -471,11 +498,11 @@ class SuKeys:
 
         a, b = edge
         now = (_solid_of(self.project.building(bid)).marks or {}).get(mark_key(a, b))
-        if alt:
+        if unsoften:
             kind, msg = (None, "Line back as it was") if now == "hard" else (
-                "hard", "Line shown again (it stays drawn) · Alt+click it again to put it back as it was")
+                "hard", "Line unsoftened (shown again) · Ctrl+Shift+click or Alt+click again to reset")
         else:
-            kind, msg = "soft", "Line softened: the faces each side read as one surface · Alt+click shows it again"
+            kind, msg = "soft", "Line softened: faces read as one surface · Ctrl+Shift+click (or Alt) unsoftens"
         try:
             self.project.mark_edge(bid, a, b, kind)
         except ValueError as e:

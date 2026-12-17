@@ -868,3 +868,14 @@ def resolve_inference(
             )
 
     return None
+
+
+from .line_align import (  # noqa: E402, F401
+    ALIGN_BADGE_COLORS,
+    ALIGN_COLORS,
+    ALIGN_LABELS,
+    OFF_AXIS_COLOR,
+    LineAlignment,
+    classify_line_alignment,
+)
+

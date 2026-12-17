@@ -307,6 +307,20 @@ def _axes(F: Polygon, turn: bool, flip: bool = False):
     return c, a, (-b if flip else b), L, Wd
 
 
+def oriented_spec(spec: RoofSpec, F0: Polygon, F1: Polygon) -> RoofSpec:
+    """Keep *spec*'s across-axis pointing the same way when the walls' top changes from *F0* to *F1*, so pushing a
+    gable end inward past square doesn't rotate the ridge 90 degrees or flip a shed roof backwards."""
+    if spec.kind in ("custom", "drawn", "flat", "spire") or F0 is None or F1 is None or F0.is_empty or F1.is_empty:
+        return spec
+    _c, _a, b0, _L, _W = _axes(F0, spec.turn, spec.flip)
+    turn = spec.turn
+    _c, a1, b1, _L, _W = _axes(F1, turn)
+    if abs(float(b0 @ a1)) > abs(float(b0 @ b1)) + 1e-9:
+        turn = not turn
+        _c, a1, b1, _L, _W = _axes(F1, turn)
+    return replace(spec, turn=turn, flip=bool(float(b0 @ b1) < 0.0))
+
+
 def _spec_transformed(spec: RoofSpec, F0: Polygon, F1: Polygon, a) -> RoofSpec:
     """*spec* for the roof moved by the 4x4 matrix *a* from walls *F0* to *F1*: its lengths scaled with it, and its
     across axis kept pointing the same way on the building (a shed's high side, a moved ridge, the saw-tooth's

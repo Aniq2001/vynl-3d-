@@ -1,16 +1,4 @@
-<svg
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="2"
-  stroke-linecap="round"
-  stroke-linejoin="round"
-  class="icon icon-tabler icons-tabler-outline icon-tabler-bucket"
->
-  <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
-  <path d="M12 7m-8 0a8 4 0 1 0 16 0a8 4 0 1 0 -16 0" />
-  <path d="M4 7c0 .664 .088 1.324 .263 1.965l2.737 10.035c.5 1.5 2.239 2 5 2s4.5 -.5 5 -2c.333 -1 1.246 -4.345 2.737 -10.035a7.45 7.45 0 0 0 .263 -1.965" />
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+  <!-- PostTerra SketchMapper's own icon (bucket), drawn by tools/draw_tool_icons.py -->
+  <path d="M11.500 4.500l9 9l-7 7l-9 -9zM11.500 4.500l-2 -2" stroke-width="1.6"/><path d="M6 11.500h13l1.500 2l-7 7z" fill="#F37021" fill-opacity="0.9" stroke="none"/><path d="M4 15.500c1.500 2 2.300 3.300 2.300 4.300a2.300 2.300 0 0 1 -4.600 0c0 -1 .8 -2.300 2.300 -4.300z" fill="#F37021" stroke="none"/>
 </svg>

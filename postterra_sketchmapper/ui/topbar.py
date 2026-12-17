@@ -109,9 +109,10 @@ class StepBar(QtWidgets.QWidget):
 
 # the top bar's sizes (made smaller on 17 December: it looked too full)
 BAR_H, BTN, ICON = 44, 26, 17
-# the commands of File with a button of their own after the file's name: (how the menu's words start, icon)
+# the menu's commands with a button of their own after the file's name: (how the menu's words start, icon)
 FILE_BUTTONS = (("New model", "file-plus"), ("Open project", "folder-open"), ("Save project", "device-floppy"),
-                ("Save as", "device-floppy-plus"), ("Import 3D model", "cube"))
+                ("Save as", "device-floppy-plus"), ("Import 3D model", "cube"),
+                ("TIFF / GeoTIFF Photo Studio", "photo-studio"), ("Put an aerial photo", "photo-on-ground"))
 
 
 class FestiveIcon(QtWidgets.QWidget):
@@ -249,7 +250,8 @@ class TopBar(QtWidgets.QWidget):
         self.retint("light")
 
     def _build_file_buttons(self) -> QtWidgets.QWidget:
-        """New, Open, Save, Save as and Import 3D model: the menu's own commands, one click away."""
+        """New, Open, Save, Save as, Import 3D model, the GeoTIFF Photo Studio and a photo under the design: the menu's
+        own commands, one click away."""
         self.file_bar = QtWidgets.QWidget()
         self.file_bar.setObjectName("FileButtons")
         row = QtWidgets.QHBoxLayout(self.file_bar)
@@ -263,9 +265,10 @@ class TopBar(QtWidgets.QWidget):
                 continue
             b = QtWidgets.QToolButton()
             b.setObjectName("FileButton")
-            b.setAccessibleName(words)
+            name = act.text().replace("&&", "\0").replace("&", "").replace("\0", "&").replace("…", "")
+            b.setAccessibleName(name)
             keys = act.shortcut().toString(QtGui.QKeySequence.NativeText)
-            b.setToolTip(words + (f"  ({keys})" if keys else ""))
+            b.setToolTip(name + (f"  ({keys})" if keys else ""))
             b.setIconSize(QtCore.QSize(ICON, ICON))
             b.setFixedSize(BTN, BTN)
             b.setCursor(Qt.PointingHandCursor)
@@ -292,6 +295,7 @@ class TopBar(QtWidgets.QWidget):
         if not (text or force) and panel.recently_closed():  # that click closed it (a popup closes on outside clicks)
             return
         panel.set_theme(self._theme)
+        panel.arrange = getattr(self, "arrange_menu", None)  # the short menu (ui/simple_tools.py)
         panel.popup(self.menu_btn, text)
 
     def add_panel_toggles(self, left: QtGui.QAction | None, right: QtGui.QAction | None = None) -> None:

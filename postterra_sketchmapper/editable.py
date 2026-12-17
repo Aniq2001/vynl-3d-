@@ -372,10 +372,20 @@ def _building(prj, m, shape: Shape):
     return _with_solid(b, shape.solid)
 
 
+def _unpainted(m) -> bool:
+    """Is the model a flat face as it was drawn, never painted?"""
+    from . import face_make
+
+    return str(m.source).startswith(face_make.SOURCE) and m.color is None and all(
+        p.image is None and p.color is not None and tuple(int(c) for c in p.color[:3]) == face_make.COLOUR
+        for p in m.parts)
+
+
 def make_editable(prj, mids, most: int = MOST_FACES, unique: bool = True) -> dict:
     """Each model of *mids* becomes a building of flat faces that all face tools work on. One undo step.
     *unique*: copies of a component that hold one become single first (not while one is open for editing: its other
     copies follow by themselves). {"ids": {model id: building id}, "open": ids, "left": [reasons]}."""
+    from . import panel_data
     from .solid_ops import _OneStep, _rehome, _unique_for
 
     rows, left = [], []
@@ -395,7 +405,10 @@ def make_editable(prj, mids, most: int = MOST_FACES, unique: bool = True) -> dic
             b = replace(b, id=max((x.id for x in prj.buildings), default=0) + 1)
             kinds, over = looks_of(m, shape, b)
             prj.buildings.append(b)
-            prj.building_textures[b.id] = kinds
+            if _unpainted(m):  # a face just drawn: it wears the design's own colours, as any new block
+                panel_data.type_new(prj, b.id)
+            else:
+                prj.building_textures[b.id] = kinds
             if over:
                 prj.building_face_textures[b.id] = over
             owner = prj.group(prj.owner_of("model", m.id))

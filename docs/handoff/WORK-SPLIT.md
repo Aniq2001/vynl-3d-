@@ -3,6 +3,15 @@
 Read this first, and write your line here before you edit. One writer per file at a time.
 Auto-sync commits every 5 minutes and live update ships each commit to installed copies, so every save must leave the app working.
 
+## Done, 2026-12-17, by Claude (second session): IngeTrazo's tools first, and batch 5
+The owner finds the app hard to use because it shows too much. Keep the everyday tools short; new extras go under More.
+- Short menu and tool bar: `ui/simple_menu.py` (LAYOUT says what shows where; what isn't named goes under "More" by
+  itself) and `ui/simple_tools.py` (RAIL). The window's real menus are not changed. Rename a command: rename it in
+  LAYOUT too (`tests/test_batch5_window.py` tells). Window > Short menu and tool bar switches it off.
+- Section Box (`ui/section_box_part.py`), Split with Plane, Split at the Section Plane, Split into Pieces, Edit 3D Text,
+  North, templates, New window, Save the selection as a design, Show only this tag (`batch5.py`, `ui/batch5_part.py`).
+- Tool icons are drawn by `tools/draw_tool_icons.py` (theme colour plus orange): change them there, not in the SVG files.
+
 ## Being built now, 2026-12-17, by Claude: what is still missing from SketchUp, SketchCraft and IngeTrazo
 Taken over from Antigravity's audits (they stopped at the monthly spending limit). Please do not start these again:
 - Files: IFC export, FBX export, a web page of the model, the section cut as SVG/DXF, SVG import.

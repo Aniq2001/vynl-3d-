@@ -39,6 +39,8 @@ from ..modeling import line_ray_param
 from ..solid import FaceError, Solid, face_axes, mark_key
 
 EDGE_PICK_PX = 8  # how near (screen pixels) the mouse must be to grab an edge with Move
+RECT_EDGE_PX = 12  # a Rectangle's corner this near an edge of the face is on it (screen pixels)
+RECT_FOOT_M = 1.0  # a wall whose foot is this near the ground stands on it
 POINT_PICK_PX = 7  # ... and to grab a point (it wins over the edges through it)
 LINE_LOCK_DEG = 10.0  # a line on a face this near level or upright (by hand) is made exactly so
 ROUND_WORDS = ("r", "round", "around")  # typed while a Line is under way: the line round every wall
@@ -500,6 +502,94 @@ class FaceTools:
 
         return p3, None
 
+    def _rect_edges_near(self, fd, p, screen=None):
+        """[(the point on the edge, the edge's direction)] of the edges of face *fd* within RECT_EDGE_PX pixels of
+        the mouse (*screen*; a hand's breadth at most without it), the nearest first."""
+        poly, o, u, v, q = self._face_2d(fd, p)
+        x0, y0, x1, y1 = poly.bounds
+        most = 0.2 * max(min(x1 - x0, y1 - y0), 0.05)  # a narrow band still has room for its own clicks
+        px = RECT_EDGE_PX
+        if screen is not None:
+            ren = self._view_at(*screen).renderer
+            px *= max(1.0, float(self.plotter.interactor.devicePixelRatioF() or 1.0))
+        found = []
+        for ring in (poly.exterior, *poly.interiors):
+            c = np.asarray(ring.coords)[:, :2]
+            for a, b in zip(c[:-1], c[1:]):
+                way = b - a
+                size = float(np.linalg.norm(way))
+                if size < 1e-6:
+                    continue
+                t = float(np.clip((np.array([q.x, q.y]) - a) @ way / size**2, 0.0, 1.0))
+                at = a + t * way
+                off = float(np.hypot(at[0] - q.x, at[1] - q.y))
+                if off > (most if screen is not None else min(most, 0.02)):
+                    continue
+                s = o + at[0] * u + at[1] * v
+                if screen is not None:
+                    ren.SetWorldPoint(*s, 1.0)
+                    ren.WorldToDisplay()
+                    if float(np.hypot(*(np.array(ren.GetDisplayPoint()[:2]) - np.asarray(screen, float)[:2]))) > px:
+                        continue
+                found.append((off, s, (way[0] * u + way[1] * v) / size))
+        return [(s, way) for _off, s, way in sorted(found, key=lambda e: e[0])]
+
+    def _rect_follow(self, x, y) -> None:
+        """A rectangle started on an edge two surfaces share goes on the one the mouse is over, as in SketchUp: from
+        the foot of a wall up the wall or out over the ground, from its top on the wall or on the roof."""
+        fd = self._face_draw
+        if self.click_mode != "rect" or self._in_plan(x, y):
+            return
+        ground = float(self.project.ground_z())
+        if fd is not None:
+            if fd.get("mode") != "rect" or not fd.get("on_edge"):
+                return
+            start, centre = np.asarray(fd["start"], float), bool(fd.get("centre"))
+        elif len(self._draw_pts) == 1:
+            start = np.array([*np.asarray(self._draw_pts[0], float)[:2], ground])
+            centre = bool(getattr(self, "_rect_from_centre", False))
+            key = (*start, len(self.project.buildings))
+            if getattr(self, "_rect_touch", (None, False))[0] != key:
+                at = Point(*start[:2])
+                self._rect_touch = key, any(b.polygon.distance(at) < 0.01 and b.polygon.boundary.distance(at) < 0.01
+                                            for b in self.project.buildings)
+            if not self._rect_touch[1]:
+                return  # on open ground: nothing to go up
+        else:
+            return
+        other = self._face_under(x, y)
+        if other is not None:
+            if fd is not None and other["bid"] == fd["bid"] and other["face"] == fd["face"]:
+                return
+            at = start.copy()
+            foot = float(other["solid"].vertices[:, 2].min())
+            if fd is None and abs(foot - ground) <= RECT_FOOT_M:
+                at[2] = foot  # the ground is drawn at the lowest building's foot
+            poly, o, u, v = other["solid"].polygon2d(other["face"])
+            n = np.asarray(other["normal"], float)
+            at = at - n * np.clip(float((at - o) @ n), -0.01, 0.01)
+            d = at - o
+            if abs(float(d @ n)) < 1e-6 and poly.boundary.distance(Point(float(d @ u), float(d @ v))) < 0.01:
+                inner = poly.representative_point()  # well inside: the face is found again from it
+                other.update(mode="rect", start=at, start_snap=None, centre=centre, on_edge=True,
+                             pos=o + inner.x * u + inner.y * v)
+                self._draw_pts, self._face_draw = [], other
+                self._hint("Click the opposite corner on the face, or type width,height · Esc cancels")
+                return
+        if fd is None:
+            return
+        n = np.asarray(fd["normal"], float)
+        foot = float(fd["solid"].vertices[:, 2].min())
+        if abs(float(n[2])) > 0.9 or start[2] - foot > 0.01 or abs(foot - ground) > RECT_FOOT_M:
+            return  # not at the foot of a wall
+        g = self._ground_point(x, y)
+        if g is None or float((np.asarray(g, float)[:2] - start[:2]) @ n[:2]) <= 0:
+            return  # over the sky, or what is seen behind the building
+        self._face_draw, self._draw_pts = None, [start[:2].copy()]
+        hint = self._rect_started(start[:2])
+        self._rect_from_centre = centre
+        self._hint(hint)
+
     def _face_rect_click(self, x, y):
         """Rectangle tool: True/False when the click was about a face, None to draw on the ground as before."""
         fd = self._face_draw
@@ -511,7 +601,13 @@ class FaceTools:
                 return None
             centre = bool(getattr(self, "_alt_held", lambda: False)())  # Alt: from the centre (ui/freerect.py)
             start_pt, start_snap = self._face_rect_snap(fd, fd["pos"])
-            fd.update(mode="rect", start=start_pt, start_snap=start_snap, centre=centre)
+            if start_snap is None:  # right on the edge it is shown on, not a few cm inside it (a thin strip is left)
+                near = self._rect_edges_near(fd, start_pt, (x, y))
+                if near:
+                    start_pt, start_snap = near[0][0], "On Edge"
+            poly, _o, _u, _v, at = self._face_2d(fd, start_pt)
+            fd.update(mode="rect", start=start_pt, start_snap=start_snap, centre=centre,
+                      on_edge=poly.boundary.distance(at) < 1e-3)
             self._face_draw = fd
             self._hint(("From the centre: click a corner on the same face" if centre else
                         "Click the opposite corner on the same face") + ", or type width,height · Esc cancels")
@@ -519,9 +615,9 @@ class FaceTools:
         p = self._on_face_plane(x, y, fd)
         if p is None:
             return False
-        return self._finish_face_rect(self._face_rect_size(fd, p))
+        return self._finish_face_rect(self._face_rect_size(fd, p, (x, y)))
 
-    def _face_rect_size(self, fd, p):
+    def _face_rect_size(self, fd, p, screen=None):
         snapped, snap_lbl = self._face_rect_snap(fd, p)
         fd["snap_label"] = snap_lbl
         fd["snap_pt"] = snapped
@@ -531,6 +627,23 @@ class FaceTools:
             step = self._snap_step()
             if step:
                 du, dv = round(du / step) * step, round(dv / step) * step
+            # a side near an edge of the face goes right on it, and none goes past the face (under the ground)
+            got = [False, False]
+            for s, way in self._rect_edges_near(fd, snapped, screen):
+                at = (float((s - fd["start"]) @ u), float((s - fd["start"]) @ v))
+                level, upright = abs(float(way @ v)) < 1e-6, abs(float(way @ u)) < 1e-6
+                if level and not got[1]:
+                    dv, got[1] = at[1], True
+                elif upright and not got[0]:
+                    du, got[0] = at[0], True
+                elif not level and not upright and not any(got):
+                    (du, dv), got = at, [True, True]
+                else:
+                    continue
+                fd["snap_label"], fd["snap_pt"] = "On Edge", s
+            ring = fd["solid"].vertices[fd["solid"].faces[fd["face"]][0]] - fd["start"]
+            du = float(np.clip(du, (ring @ u).min(), (ring @ u).max()))
+            dv = float(np.clip(dv, (ring @ v).min(), (ring @ v).max()))
         return du, dv
 
     @staticmethod
@@ -797,7 +910,7 @@ class FaceTools:
             return
         lift = fd["normal"] * 0.03  # just in front of the face
         if fd["mode"] == "rect":
-            du, dv = self._face_rect_size(fd, p)
+            du, dv = self._face_rect_size(fd, p, (x, y))
             a, du, dv = self._face_rect_corner(fd, du, dv)  # from the centre with Alt
             u, v = face_axes(fd["normal"])
             a = a + lift
@@ -1035,14 +1148,21 @@ class FaceTools:
         from ..project import _solid_of
 
         note = ""
-        if d.get("gaps"):
+        pointed = d.get("_lvl_kind") == "point"  # a point pointed at wins over the gap stop (ui/level_snap_tools.py)
+        closed = False
+        if d.get("gaps") and not pointed:
             gap, other = d["gaps"][0]
             if abs(t - gap) <= max(ROOF_EDGE_SNAP, 0.05 * gap):
-                t, note = gap, f" · meets {self._block_name(other)}: the gap is closed"
+                t, note, closed = gap, f" · meets {self._block_name(other)}: the gap is closed", True
             elif 0 < t < gap:
                 note = f" · {gap - t:.2f} m more to {self._block_name(other)}"
             elif t > gap:
                 note = f" · {t - gap:.2f} m into {self._block_name(other)}"
+        if not pointed and not closed and hasattr(self, "_level_magnet"):  # then the magnet (a parallel face near)
+            m = self._level_magnet(d, t)
+            if m is not None:
+                t, note = m[0], ""
+                d["_lvl_kind"], d["_lvl_note"] = "magnet", self._flush_note(m[1])
         bid = d["ids"][0]
         s0 = _solid_of(d["base"]["buildings"][bid])
         s = self.project.roof_edge_pulled(s0, d["pos"], t, soft=d.get("soft"))
@@ -1076,7 +1196,11 @@ class FaceTools:
     def _face_drag_update(self, d, o, ray, snap):
         prj = self.project
         d["_last_ray"] = (o, ray, snap)
-        t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
+        level_t = getattr(self, "_level_t", None)  # what the cursor points at gives the level (level_snap_tools)
+        if d["kind"] == "edge":  # an edge or a corner has its own snap (ui/edge_drags.py)
+            level_t = None
+        t = (level_t(d, o, ray, snap, magnet=not d.get("roofedge")) if level_t is not None
+             else snap(line_ray_param(d["pos"], d["dir"], o, ray)))
         if d.get("roofedge"):
             return self._roof_edge_update(d, t)
         if d.get("roofpush"):  # a free roof pushed or pulled alone (ui/roofobject.py)

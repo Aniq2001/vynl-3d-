@@ -122,7 +122,9 @@ Memory 12.4 / 15.7 GB  ▴ Command: [            ]  SNAP GRID ORTHO OSNAP   mess
   into it). Type a few words, in any order: every tool, camera tool, side panel and menu command that has them is listed
   under the box with its icon, where it lives and its key; words in a tool's description count too, so "door" finds
   Designs…. **Enter** runs the first one (↑ ↓ choose another), a click runs any row, **Esc** clears the box.
-* **Top bar**: **New**, **Open**, **Save**, **Save as** and **Import 3D model** have buttons after the file's name.
+* **Top bar**: **New**, **Open**, **Save**, **Save as**, **Import 3D model**, the
+  **TIFF / GeoTIFF Photo Studio** and **Put an aerial photo or GeoTIFF map under the design** have buttons after the
+  file's name.
   **☰** opens the **menu panel**: a search box across the top, the sections (File, Edit,
   Workflow, Tools, View, Help) down the left, and the chosen section's commands on the right with their icons and
   shortcuts; on/off settings are switches, one-of-several choices have a dot, and File starts with big **New, Open,
@@ -196,7 +198,9 @@ Memory 12.4 / 15.7 GB  ▴ Command: [            ]  SNAP GRID ORTHO OSNAP   mess
 * **Theme studio** (*Customize theme…* in the picker, or ☰ View → **Theme studio…**): change the colours, the glass
   (see-through, blur, Liquid / Frosted / Solid), the roundness of every corner, the font and its size, and the extras
   (snow, petals, leaves, ghosts, rising lights, feathers, lights, snow caps, star). Every change shows on the app at once and saves itself; the first change to a ready
-  theme makes "*name* (my copy)", so the ready ones stay as they are. **Undo changes** puts back the theme and layout
+  theme makes "*name* (my copy)", so the ready ones stay as they are. Colours › **Blocks** sets the colour of plain walls
+  and roofs (white to start with) in the open design and in new ones: painted faces keep their paint, and a design saved
+  before keeps its own colours. **Undo changes** puts back the theme, block colours and layout
   that showed when the studio opened and removes the copies made since. A warning shows when text would be hard to
   read on the panels. **Export… / Import…** pass a theme to another PC as a `.pttheme` file. The **Layout** section
   mirrors left and right (tool rail on the right, panels on the left), sets the card spacing and the rail icon size,
@@ -214,6 +218,24 @@ and a **Next: … →** button; ☰ **Workflow** (or **Alt+1 … Alt+4**) goes s
 | **Stickers** | The **sticker library** (below): click a sticker, then a wall or roof. On a building wall it **wraps round corners and over the roof edge** like vinyl (untick *Wrap round corners* in the sticker's panel to stop it at the edge). **Facade from photos…** puts a real building's facade from a photo onto a wall (below). *Surface material ▸* tiles brick, windows, glass, roof tiles, concrete or your own picture over all buildings or the selected ones. |
 | **Export** | The whole scene as **OBJ, GLB, glTF, STL, PLY, OFF, 3MF**, **Collada (DAE)** or **SketchUp (SKP)**; building **footprints** or **3D outlines** (roof and base rings plus every corner edge from roof to bottom) as **DXF** or **GeoJSON**, in real-world coordinates; **maps and GIS**: Google Earth (**KMZ**), File Geodatabase (**GDB**), Scene Layer Package (**SLPK**), Skyline TerraExplorer (**3DML**, needs TerraExplorer Pro); a screenshot; the project (`.ptsm`; older `.vynl` projects still open). |
 
+## Short menu and tool bar
+
+The tool bar and the ☰ menu show the everyday tools first: File, Edit, Camera, Draw, Tools, View, Map and scan,
+Ready-made, Window, Help. Every other command is under **More tools**, **More files** and **More views**, and the search
+box at the top finds them all. ☰ Window → **Short menu and tool bar** (or `SHORTMENU OFF`) brings back the long menus and
+the long tool bar described below. A tool bar you arranged yourself stays as you arranged it.
+
+* **Section Box** (`SECTIONBOX`): a box round the selection, or round the whole model, cuts away what is outside. Drag an
+  orange grip, or click it, move and click again; type a distance to be exact. Enter: done, the cut stays. ☰ View →
+  Sections switches it on and off or takes it away. It is saved with the design.
+* **Split with Plane** (`SPLITPLANE`): point at a wall and click to cut the building or model in two, straight through
+  there. Shift: a level cut. Type how far from the end. **Split at the Section Plane** cuts at any slope.
+* **Split into Pieces** (`PIECES`): every loose part of the selection becomes a thing of its own.
+* **Edit 3D Text…** (`EDITTEXT`): change the words, font or size of 3D Text you placed, where it stands now.
+* **North** (`NORTH`, `NORTH 30`): click a point, then where north is. The sun follows; the model doesn't move.
+* **New from template…**, **Save as template…**, **New window** and **Save the selection as a design…** (☰ File).
+* **Show only this tag** (right-click a tag, or `ONLYTAG name`), and **Show the tags as before** (`ALLTAGS`).
+
 ## Tool rail
 
 On a short screen (1366 x 768, or a laptop scaled to 125 % or more) the rail's buttons go two by two, like SketchUp's large tool set, so the whole window fits; on a taller window they stand in one column again.
@@ -221,13 +243,13 @@ On a short screen (1366 x 768, or a laptop scaled to 125 % or more) the rail's b
 | Tool | Key | Use |
 |---|---|---|
 | **Select** | Space | Click a building, model or sticker (Ctrl+click adds more). Drag any sticker to move it; a selected sticker gets grips to resize, stretch and turn it. |
-| **Rectangle** | R | Click two corners on the ground, or type them: `0,0` then `@12,8`. Started on a building's face (a roof, a wall) it draws on that face instead: click the opposite corner or type `width,height`; the rectangle becomes a face of its own. An arrow key first (**→**, **←** or **↑**, also for Circle, Equal-sided Polygon and the arcs) stands it on an upright or level plane: a flat face that stands alone. With New height 0 it is a flat face on the ground, too. |
+| **Rectangle** | R | Click two corners on the ground, or type them: `0,0` then `@12,8`. As in SketchUp it is a **flat face** until you pull it up with **Push/Pull** (P); so is everything else drawn on the ground. (Set *New height* in the Drawing section to get a block of that height at once.) Faces that overlap are cut where they cross, and a line from edge to edge of a face cuts it in two. Started on a building's face (a roof, a wall) it draws on that face instead: click the opposite corner or type `width,height`; the rectangle becomes a face of its own. An arrow key first (**→**, **←** or **↑**, also for Circle, Equal-sided Polygon and the arcs) stands it on an upright or level plane: a flat face that stands alone. |
 | **Polygon** | Shift+L | Click or type the corners (`@10<90` = 10 m at 90°); click the first corner or press Enter to finish. Press **A** and the next side is **curved**: an arc that carries on smoothly from the side before (the first side becomes a half circle); **L** makes the sides straight again (typing `a` / `l` in the command line does the same, as in AutoCAD's PLINE). |
-| **Circle** | C | Click the centre, then click or type the radius: a round building of the New height, drawn with *Circle sides* straight sides (Drawing section). |
+| **Circle** | C | Click the centre, then click or type the radius: a round flat face for Push/Pull, drawn with *Circle sides* straight sides (Drawing section). |
 | **Equal-sided Polygon** | | SketchUp's Polygon: click the centre, then click a corner or type the radius. Type `8s` for 8 sides (3 to 96), before or right after. The **Polygon** tool (Shift+L) still draws any outline, corner by corner. |
 | **Curve** | A | Press on a wall (or near a roof edge) and drag out or in: the wall bends into an arc. Type the exact bulge after the drag (`2`, or `-1.5` to bend it in); the status bar shows the arc's radius. The building keeps its colours and textures, and a bend so deep that walls would cross is refused. Works on plain blocks (a shaped roof first needs *Make block*). |
 | **Shapes** | | Opens the **Shapes** panel (below): ready building shapes to drop in, like Canva's shapes. |
-| **Line** | L | Click an edge of a face, then another edge of the same face: the line splits the face in two (corners and edge middles snap). Clicked on open ground it draws a new building's outline instead, as SketchUp's Line closes into a face (it carries on as Polygon). **↑** draws straight up (the 3D Line takes over where it must); **↓** with the mouse on an edge keeps the line parallel to it, again: square to it. |
+| **Line** | L | Click an edge of a face, then another edge of the same face: the line splits the face in two (corners and edge middles snap). Clicked on open ground it draws the outline of a new face instead, as SketchUp's Line does (it carries on as Polygon). **↑** draws straight up (the 3D Line takes over where it must); **↓** with the mouse on an edge keeps the line parallel to it, again: square to it. |
 | **Cut** | U | Doors, windows and openings on any wall (or roof): pick **Square**, **Circle**, **Curve** or **Free draw** in the chips at the top of the view (Tab goes to the next), draw the shape on the face, then move the mouse to push it in or pull it out and click, or type a depth (`0.3`) or `t` for a hole right through. Round shapes stay round. Each cut is one Undo step. |
 | **Roof** | Shift+R | A roof of its own on any building, apart from its walls: pick **Flat**, **Shed**, **Gable**, **Hip**, **Pyramid**, **Mansard**, **Gambrel**, **Butterfly**, **Saw-tooth** or **Draw** in the chips, then click a building. The bar under the chips sets the pitch, ridge height, eaves overhang, thickness (a flat roof's parapet) and turns the ridge; drag the ridge up, down or across, or an eaves edge out, and type `30°` or a length to make it exact. Tab changes the roof being edited; Delete takes it off. Each change is one Undo step. |
 | **Offset** | F | Click a face, move inwards and click, or type the distance: a copy of the face's outline inside it (a parapet, a frame, a roof light). Outside the face it goes outwards: on the wall round a window, or as a flat face that stands alone. With 3D lines selected (or a click on one) it makes parallel lines. |
@@ -235,7 +257,7 @@ On a short screen (1366 x 768, or a laptop scaled to 125 % or more) the rail's b
 | **Move** | M | Drag the selected buildings and models together. Their stickers come along. Grab an edge of a building instead (of a plain block: one that is not selected) and it moves that edge, up, down or sideways (arrow keys lock it; a shape that would cross itself is refused): a line across a flat roof raised 2 m makes a gable roof; grab a point (a corner, or where lines meet on the roof) and just that point goes. What stands on the ground stays on it. |
 | **Rotate** | Q | Drag around them to turn them (15° steps while Snap is on). Everything turns: press **→** or **←** to tilt models round the red or green axis (↑, ↓ or the same arrow again: back to blue; buildings stay upright); press a dimension, a guide line, the selected sticker or the section plane's edge to turn just that. Text labels put on a building or model turn with it. To turn round a point, click it (a corner, or a place beside the things), click the direction to start from, then click again or type the angle. |
 | **Scale** | S | Drag away from or towards the middle to resize (0.1 steps while Snap is on). |
-| **Eraser** | E | Click an edge, a line, a sticker or a text label to erase it, or drag over several (one undo step). An edge of a building splits away when it can, otherwise the building goes; an edge of a model or a group takes all of it. The middle of a face erases nothing: select the thing and press Delete. |
+| **Eraser** | E | Click an edge, a line, a sticker or a text label to erase it, or drag over several (one undo step). Only the line goes, never the block: two blocks that meet flush at the line become one, any other line of a block is just not drawn any more. A side of a flat face opens the face and its other sides stay as lines; a side two faces share makes them one. An edge of an imported model or a closed group takes all of it. The middle of a face erases nothing: select the thing and press Delete. |
 | **Measure** | T | Click two points for the distance (Show ▾ → *Clear measurements*). |
 | **Text** | X | Click a wall, roof or the ground and type a label; it stays in the project. |
 | **Section** | Y | Click a wall or roof to cut the model open there (the cut faces into the building); drag to move the cut. ☰ View → *Section plane* shows or hides the cut and the plane, or removes it. |
@@ -355,7 +377,7 @@ fold the left / right panels · **Ctrl+Space** command line.
   dashed guide line goes through the centre at that angle (15° steps while snapping is on); drawing snaps to it.
 * **Rotated Rectangle** (☰ Tools, the *Any angle* chip over the view while the Rectangle is on, or `ROTRECT`):
   click two corners for one side at any angle (or type its length, `length,angle`, `length<angle` or
-  `length,width,angle`), then click or type the width (on the side the mouse is): a building of the New height.
+  `length,width,angle`), then click or type the width (on the side the mouse is): a flat face for Push/Pull.
   The first side snaps to the red and green axes and to lines parallel or at right angles to a nearby edge; a
   dashed red / green / magenta guide and the lit edge show which.
 * **Turn axes** (the *Turn axes* chip, or `AXES`): click the new origin and a point along the new red axis, or type
@@ -601,7 +623,9 @@ Drawn and automatic buildings can be reshaped face by face. A building gets its 
   Designs › Roofs.
 * **Roof** (Shift+R): a building's roof is a piece of its own, on top of its walls. Pick a type in the chips at
   the top of the 3D view and click a building: it gets that roof (its walls, colours, textures, doors, windows and
-  cuts stay). That roof is then the one being edited: handles show on its ridge and eaves, and the bar under the
+  cuts stay). In a building made of many blocks (wings pulled out, towers pulled up) the roof goes on the block
+  clicked; when another block has a roof already, the clicked one becomes a building of its own, so both keep their
+  roofs (Ctrl+Z puts it back). That roof is then the one being edited: handles show on its ridge and eaves, and the bar under the
   chips shows its **Pitch**, **Ridge** height, **Eaves** overhang and **Thick**ness (a flat roof: its **Parapet**)
   and **Turn ridge**. Drag the ridge up or down for its height or across to move it over, or an eaves edge out or
   in for the overhang; the roof follows the mouse and changes once, at the release. Then type `30°` (or `30d`) for

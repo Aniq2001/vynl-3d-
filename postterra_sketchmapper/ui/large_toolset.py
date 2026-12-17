@@ -55,7 +55,7 @@ LARGE_TOOL_SET = (
 ICONS = {
     "select": "pointer", "lasso": "su-lasso", "paint": "bucket", "eraser": "eraser", "tag": "tag",
     "make_component": "components", "line": "line", "freehand": "su-freehand", "rect": "square",
-    "rrect": "su-rect-rotated", "circle": "circle", "polygon": "polygon", "arc": "su-arc", "arc2": "curve",
+    "rrect": "su-rect-rotated", "circle": "circle", "polygon": "polygon", "arc": "su-arc", "arc2": "su-arc-2pt",
     "arc3": "su-arc-3pt", "pie": "su-pie", "move": "arrows-move", "pushpull": "arrow-autofit-height",
     "rotate": "rotate-clockwise", "followme": "su-follow-me", "scale": "arrows-maximize", "offset": "offset",
     "flip": "su-flip", "mirror": "su-mirror", "tape": "ruler-measure", "dimension": "su-dimension",

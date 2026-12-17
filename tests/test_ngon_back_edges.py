@@ -12,6 +12,7 @@ def win(qapp, tmp_path, monkeypatch):
     from postterra_sketchmapper import gui
 
     w = gui.MainWindow()
+    w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w.synchronous = True
     monkeypatch.setattr(w, "_in_plan", lambda x, y: True)
     monkeypatch.setattr(w, "_ground_point", lambda x, y: np.array([x / 10.0, y / 10.0, 0.0]))

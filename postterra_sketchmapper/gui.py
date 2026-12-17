@@ -82,6 +82,8 @@ from .ui.scalegrips import ScaleGrips
 from .ui.photo_grips import PhotoGrips, is_only_photo_grounds, is_photo_ground
 from .ui.inference_tools import InferenceTools
 from .ui.pinpoint_tools import PinpointTools
+from .ui.level_snap_tools import LevelSnapTools
+from .level_snap import with_level_note
 from .ui.turntools import TurnTools
 from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other tools don't cover
 from .ui.arc3 import ThreePointArc  # SketchUp's 3 Point Arc
@@ -209,16 +211,19 @@ TOOLS = [
     ("select", "Select", "Space", "Click a building or sticker to select it (Ctrl+click adds, Shift+click adds or "
                                   "takes out, Ctrl+Shift+click takes out) · drag a box: left to right takes what "
                                   "is wholly inside, right to left whatever it touches"),
-    ("rect", "Rectangle", "R", "Click two corners on the ground to draw a new building, or on a face to draw on it · "
+    ("rect", "Rectangle", "R", "Click two corners on the ground to draw a flat face, or on a face to draw on it · then "
+                               "Push/Pull (P) pulls it up · "
                                "type width,height after the first corner · Alt at the first click: from the centre · "
                                "Tab: turned, at any angle · Esc cancels"),
-    ("poly", "Polygon", "Shift+L", "Click the corners of a new building · click the first corner or press Enter to finish"),
-    ("circle", "Circle", "C", "Click the centre, then click or type the radius: a round building of the New height"),
+    ("poly", "Polygon", "Shift+L", "Click the corners of a flat face on the ground · click the first corner or press Enter to "
+                                "finish · then Push/Pull (P) pulls it up into a block"),
+    ("circle", "Circle", "C", "Click the centre, then click or type the radius: a round flat face · then Push/Pull (P) "
+                              "pulls it up"),
     ("curve", "Curve", "A", "Press on a wall and drag out or in to bend it into a curve · then type the exact bulge · "
                             "while drawing a Polygon, A makes the next side curved and L straight again"),
     ("line", "Line", "L", "Click an edge of a face, then another edge: the line splits the face (clicks between "
                           "bend it) · on a wall, R runs a level line round every wall · then Push/Pull (P) a part "
-                          "in or out · click on open ground to draw a new building's outline"),
+                          "in or out · click on open ground to draw the outline of a new face"),
     ("offset", "Offset", "F", "Click a face, move inwards or outwards and click (or type the distance): a copy of its "
                               "outline · click a 3D line: parallel lines"),
     ("cut", "Cut", "U", "Draw a square, circle, curve or free shape on a wall, then push it in, pull it out or right "
@@ -497,7 +502,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, FaceEditing, SketchControls, MoreTools, ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, FaceEditing, SketchControls, MoreTools, ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, LevelSnapTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SafeSave, SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
@@ -527,6 +532,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         self._maximized_before_full = True
         self.setAcceptDrops(True)
         self.project = Project()
+        self._wear_block_colours()
         self.synchronous = False  # run "background" work inline (self-test)
         self.sounds = Sounds(self)  # off until View > Sounds is ticked
         self.arch_plan = store.arch_plan()  # the Plan view's architectural look (Show > Architectural plan)
@@ -1569,7 +1575,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         if studio is None:  # one window, kept: deleting a closed one before a restyle faults Qt at exit
             studio = ThemeStudio(self, self.apply_ui_theme, self.ui_layout, self.apply_ui_layout, th.active(),
                                  community=self.community, share=self.share_theme,
-                                 customize_toolbar=lambda: self.open_toolbar_customizer("rail"))
+                                 customize_toolbar=lambda: self.open_toolbar_customizer("rail"),
+                                 get_blocks=self.block_colours, set_blocks=self.set_block_colours)
             self._theme_studio = studio
         else:
             studio.restart(th.active())  # opened anew: Undo changes goes back to what shows now
@@ -1939,7 +1946,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         v.addLayout(row)
         self.show_outlines = QtWidgets.QCheckBox("Show edges")
         self.show_outlines.setChecked(True)
-        self.show_outlines.toggled.connect(lambda *_: self.render_outlines())
+        self.show_outlines.toggled.connect(lambda *_: (self._render_style_edges(), self.render_outlines()))
         v.addWidget(self.show_outlines)
 
         self.auto_btn = QtWidgets.QPushButton("Auto 3D model (one click)")
@@ -2362,8 +2369,9 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             self.snap.addItem(label, step)
         self.snap.setCurrentIndex(self.snap.findData(0.05))
         self.snap.setToolTip("Round drawn corners and drag distances; also snaps to existing corners and 15° turns")
-        self.new_h = spin(0.0, 500, 6.0, 0.5, 1, " m", "Height of buildings drawn with Rectangle, Circle or "
-                          "Polygon · 0: a flat face, for Push/Pull to raise")
+        self.new_h = spin(0.0, 500, 0.0, 0.5, 1, " m", "What you draw on the ground stays flat until you pull it up "
+                          "with Push/Pull (P) · set a height here to get a block of that height at once")
+        self.new_h.setSpecialValueText("Flat")  # 0, as in SketchUp
         f.addRow("Snap", self.snap)
         f.addRow("New height", self.new_h)
         self._sketch_drawing_rows(f)
@@ -2399,15 +2407,15 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         if _features.enabled("floorplan"):
             m.addAction(self.floorplan_pic_act)
         m.addAction("Auto Floor Plan Generator…", lambda *_: self.open_smart_automations(initial_search="Floor Plan"))
-        m.addAction("TIFF / GeoTIFF Photo Studio… (Cut & Enhance)", lambda *_: self.open_tiff_studio())
+        m.addAction("TIFF / GeoTIFF Photo Studio… (Cut && Enhance)", lambda *_: self.open_tiff_studio())
         def _open_bom(*_):
             from .ui import bom_dialog
             bom_dialog.open_bom_dialog(self)
-        m.addAction("Framing & BOM Calculator…", _open_bom)
+        m.addAction("Framing && BOM Calculator…", _open_bom)
         def _open_stages(*_):
             from .ui import stages_dialog
             stages_dialog.open_stages_dialog(self)
-        m.addAction("Build Stages & Guide…", _open_stages)
+        m.addAction("Build Stages && Guide…", _open_stages)
         try:  # 3D property showcase cards & offline photo/floorplan gallery
             from .ui import showcase_overlay
             showcase_overlay.add_menu_entry(m, self)
@@ -3164,6 +3172,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
                 self._drag = None
                 self._press_pos = None
                 self._clear_lock_line()
+                if hasattr(self, "_level_end"):
+                    self._level_end()  # the level snap's dotted line and dot (ui/level_snap_tools.py)
             if hasattr(self, "_infer_clear"):
                 self._infer_lock = None
                 self._infer_result = None
@@ -5895,7 +5905,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             hit = None if (self._in_plan(x, y) or not self.model_actors) else self._model_hit(x, y)
             if hit is None or hit.get("bid") is None or self._is_ground_model_hit(hit):
                 self.set_mode("poly")  # SketchUp's Line on open ground / GeoTIFF: closes into a new building
-                self._hint("Line on the ground draws a new building · click the corners, then the first corner or Enter")
+                self._hint("Line on the ground draws a new face · click the corners, then the first corner or Enter")
                 return self._poly_click(x, y)
         if self._in_plan(x, y):
             if mode in ("pushpull", "paint", "place", "move", "section", "line", "offset"):
@@ -5986,6 +5996,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
 
     # ---- drawing new buildings
     def _rect_click(self, x, y):
+        self._rect_follow(x, y)  # started on an edge: up the wall or over the ground, where the mouse is
         on_face = None if self._in_plan(x, y) else self._face_rect_click(x, y)  # started on a face: draw on it
         if on_face is not None:
             return on_face
@@ -6043,6 +6054,9 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             return True
         if self.click_mode != "poly" and not self._draw_pts and self._single_group() is not None:
             return self.open_selected_group()  # Enter opens the selected group, as in SketchUp
+        if self.click_mode == "poly" and len(self._draw_pts) == 2 and not getattr(self, "_poly_arc", False):
+            z = self._flat_z(self._draw_pts[0])
+            return self._pd_finish([[*p, z] for p in self._draw_pts], False)  # two points and Enter: a line
         ring = self._poly_ring()  # the corners, with the closing side curved when A is on
         if self.click_mode != "poly" or len(ring) < 3:
             return False
@@ -6195,6 +6209,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         self.plotter.render()
 
     def _update_preview(self, x, y):
+        self._rect_follow(x, y)
         if self._face_draw is not None:
             return self._face_preview(x, y)
         if self._tape_start is not None:
@@ -6472,6 +6487,9 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             return self._sticker_drag_update(x, y)
         if d["kind"] == "section":
             return self._section_drag_to(x, y)
+        d["_xy"] = (x, y)  # where the mouse is: what it points at gives a line drag its level (ui/level_snap_tools.py)
+        if d.get("kind") == "move" and "_lvl_scene0" not in d and hasattr(self, "_level_start"):
+            self._level_start(d)  # before anything moves (ui/level_snap_tools.py)
         o, ray = self._display_ray(x, y)
         step = self._snap_step()
 
@@ -6493,11 +6511,12 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             prj._defer_rebuild = gpu_sess
         try:
             if d["kind"] == "roof":
-                h = max(0.5, snap(d["h0"] + line_ray_param(d["pos"], d["dir"], o, ray)))
+                t = self._level_t(d, o, ray, lambda v: snap(d["h0"] + v) - d["h0"])  # level snap (level_snap_tools)
+                h = max(0.5, d["h0"] + t)
                 prj.set_building_height(d["ids"][0], h, checkpoint=False)
                 msg = f"Height {h:.2f} m"
             elif d["kind"] == "wall":
-                t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
+                t = self._level_t(d, o, ray, snap)  # what the cursor points at gives the level (level_snap_tools)
                 prj.push_pull_wall(d["ids"][0], d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
                 d["t"] = t  # how far: a double click on another face repeats it
                 if t:
@@ -6508,7 +6527,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             elif d["kind"] in ("face", "edge"):
                 msg = self._face_drag_update(d, o, ray, snap)
                 if d["kind"] == "face":  # it drew that one building itself; the change is made at the release
-                    self.statusBar().showMessage(msg)
+                    self.statusBar().showMessage(with_level_note(msg, d.get("_lvl_note")))
                     return
             elif d["kind"] in SHAPE_KINDS:  # a shape drawn on a face, moved or turned there (ui/freerect.py): it
                 self.statusBar().showMessage(self._shape_drag_update(d, o, ray, snap))  # drew that building itself
@@ -6568,6 +6587,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         finally:
             if defer_active:
                 prj._defer_rebuild = None
+        msg = with_level_note(msg, d.get("_lvl_note"))  # "level with ..." / "flush with ..." (ui/level_snap_tools.py)
         if defer_active:
             mat = drag_transform_matrix(prj, d)
             if mat is not None and gpu_sess.apply(mat):
@@ -6671,6 +6691,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             self._infer_lock = None
             self._infer_result = None
             self._infer_clear(render=True)
+        if hasattr(self, "_level_end"):  # the level snap's dotted line and dot (ui/level_snap_tools.py)
+            self._level_end()
         if d is None:
             return
         if d["kind"] == "photo_grip":  # direct corner/side/rotate handle on a ground photo (ui/photo_grips.py)
@@ -6729,6 +6751,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             self.stop_walkthrough(restore_camera=False)
         self._roof_project_changed()  # no roof drag, drawing or roof being edited (ui/rooftools.py)
         self.project.new_scene()
+        self._wear_block_colours()
+        self._sync_color_buttons()
         self.selected_models, self.hidden_models = set(), set()
         self.selected_roof = None
         self.edit_path, self._placing = [], None
@@ -7053,6 +7077,33 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         for btn, kind in ((self.wall_color, WALL), (self.roof_color, ROOF)):
             btn.rgb = tuple(self.project.colors[kind])
             btn._paint()
+        studio = getattr(self, "_theme_studio", None)
+        if studio is not None:
+            studio.sync_blocks()
+
+    def _wear_block_colours(self):
+        """A new design's blocks start in the person's block colours (Theme studio > Colours; white until picked)."""
+        mine = store.block_colours()
+        self.project.colors.update({WALL: mine["walls"], ROOF: mine["roof"]})
+
+    def block_colours(self) -> dict:
+        """What the Theme studio's Blocks row shows ("walls", "roof": this design's) and puts back on Undo changes
+        ("new_walls", "new_roof": the ones new designs start in)."""
+        mine = store.block_colours()
+        return {"walls": tuple(self.project.colors[WALL]), "roof": tuple(self.project.colors[ROOF]),
+                "new_walls": mine["walls"], "new_roof": mine["roof"]}
+
+    def set_block_colours(self, colours: dict):
+        """Colour this design's blocks (one undo step) and remember the colours for new designs; keys as in
+        :meth:`block_colours`. Painted faces keep their paint."""
+        store.set_block_colours(**{k: colours[f"new_{k}"] for k in ("walls", "roof") if f"new_{k}" in colours})
+        now = {kind: tuple(int(c) for c in colours[k]) for k, kind in (("walls", WALL), ("roof", ROOF))
+               if k in colours}
+        if any(tuple(self.project.colors[kind]) != rgb for kind, rgb in now.items()):
+            self.project.checkpoint()
+            self.project.colors.update(now)
+            self.render_model()
+        self._sync_color_buttons()
 
     # ------------------------------------------------------------------ export / project
     def _save_path(self, title, suffix, filt):
@@ -7585,6 +7636,7 @@ def selftest(screenshot: str) -> int:
     th.apply(app, appearance.theme_now()[0])
     win = MainWindow()
     win.synchronous = True
+    win.new_h.setValue(6.0)  # the checks below draw blocks; a flat face first is check_drawing_stays_flat_until_pulled
     from .selftest_more import FakeTiles
 
     win._map_opener = FakeTiles()  # no check may fetch real map tiles
@@ -7808,9 +7860,10 @@ def selftest(screenshot: str) -> int:
     assert not win.click_at(*_world_to_display(win.plotter, (609.9, 0.0, 5.0))), "a click on a wall erases nothing"
     assert prj.building(circle.id) is not None
     assert win.click_at(*_world_to_display(win.plotter, (610.0, 0.0, 14.0))), "the eraser missed the building's edge"
-    assert prj.building(circle.id) is None
+    gone = prj.building(circle.id).solid.marks  # its rim is gone, the building stays
+    assert len(gone) > 20 and set(gone.values()) == {"hidden"}, gone
     win.undo()
-    assert prj.building(circle.id) is not None
+    assert prj.building(circle.id).solid is None
     win.set_section((600.0, 0.0, 3.0), (1.0, 0.0, 0.0))
 
     def cuts():

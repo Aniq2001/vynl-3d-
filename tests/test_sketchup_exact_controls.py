@@ -78,6 +78,7 @@ def win(qapp):
     from postterra_sketchmapper.gui import MainWindow
 
     w = MainWindow()
+    w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w._may_close = lambda *a: True
     yield w
     w.close()
@@ -482,9 +483,10 @@ def test_eraser_modifier_triad_erase_shift_hide_ctrl_soften_ctrl_shift_unsoften(
     assert not win.click_at(100, 100, ctrl=False, shift=True)
     assert len(win.project.buildings) == 2
 
-    # 6. Normal click (no modifiers) on an edge of it -> Erase building (the middle of a face erases nothing)
+    # 6. Normal click (no modifiers) on an edge of it -> only that line goes, the building stays
     monkeypatch.setattr(win, "_er_on_edge", lambda x, y, hit, outline=True: ("building", hit["bid"]))
+    monkeypatch.setattr(win, "_er_segment", lambda *a, **k: (edge_a + [10, 0, 0], edge_b + [10, 0, 0], np.array([10.0, 0.0, 1.5])))
     hit_state["bid"] = b2.id
     assert win.click_at(100, 100, ctrl=False, shift=False)
-    assert win.project.building(b2.id) is None
+    assert set(_solid_of(win.project.building(b2.id)).marks.values()) == {"hidden"}
     assert win.project.building(b1.id) is not None

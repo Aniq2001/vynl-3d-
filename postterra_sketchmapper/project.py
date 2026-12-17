@@ -50,7 +50,8 @@ from .texturing import Decal, box_uv, make_decal, surface_kinds
 KIND_NAMES = {WALL: "walls", ROOF: "roof", FLOOR: "floor"}
 NAME_KINDS = {v: k for k, v in KIND_NAMES.items()}
 
-DEFAULT_COLORS = {WALL: (222, 214, 200), ROOF: (150, 82, 66), FLOOR: (110, 110, 110)}
+DEFAULT_COLORS = {WALL: (255, 255, 255), ROOF: (255, 255, 255), FLOOR: (110, 110, 110)}  # a new block is white
+OLD_COLORS = {WALL: (222, 214, 200), ROOF: (150, 82, 66), FLOOR: (110, 110, 110)}  # a file that names no colours
 UNDO_LIMIT = 50
 
 PROJECT_EXT = ".ptsm"  # new project files
@@ -2472,7 +2473,7 @@ class Project(GroupOps):
                     def roof_fn(_b0, nb, _rs=pushed_rs):
                         from . import roofs
 
-                        F, eave = roofs.walls_top(nb.solid, nb.polygon, nb.roof_z)
+                        F, eave = roofs.walls_top(nb.solid, nb.polygon, nb.roof_z, near=(_b0.roof.outline, _b0.roof.eave))
                         return replace(_b0.roof, solid=_rs, outline=F, eave=eave)
         if checkpoint:
             self.checkpoint()
@@ -2633,8 +2634,10 @@ class Project(GroupOps):
             raise ValueError(f"Building #{bid} is on a locked layer.")
         s0 = _solid_of(b0)
         out = fn(s0)
-        if s0.marks and out.marks is None:  # softened / hardened lines that are still there stay so
-            out = out.with_marks(out.carried_marks(s0.marks))
+        if s0.marks and out.marks is None:  # softened / hidden lines stay so, also when a pushed face moved them
+            from .line_erase import followed_marks
+
+            out = out.with_marks(followed_marks(s0, out))
         nb = _with_solid(b0, out)
         roof_note = ""
         if nb.roof is not None and roof_fn is not None:
@@ -2697,7 +2700,8 @@ class Project(GroupOps):
         if b.roof is not None and not b.roof.spec.locked:  # a free roof: where it is, not on the walls' top
             piece = roofs.build(spec, b.roof.outline, b.roof.eave)
         else:
-            piece = roofs.build(spec, *roofs.walls_top(b.solid, b.polygon, b.roof_z))
+            near = None if b.roof is None else (b.roof.outline, b.roof.eave)
+            piece = roofs.build(spec, *roofs.walls_top(b.solid, b.polygon, b.roof_z, near=near))
         zones = b.roof.solid.zones if b.roof is not None else None
         if not zones:
             return piece, 0, 0
@@ -2724,6 +2728,13 @@ class Project(GroupOps):
         out = self._put_roof(b0, replace(b1, roof=piece), checkpoint, note)
         self.last_recut = (kept0 + kept, lost0 + lost)
         return out
+
+    def put_roof_at(self, bid: int, spec, point, normal, checkpoint: bool = True) -> Building:
+        """set_roof on the block of building *bid* under *point* (the Roof tool's click): see roof_blocks.py."""
+        from . import roof_blocks
+
+        self.last_roof_note = ""
+        return roof_blocks.put(self, bid, spec, point, normal, checkpoint)
 
     def _walls_to_the_eaves(self, b: Building) -> tuple:
         """(building, kept, lost): *b*'s walls rebuilt as a block up to its eaves with its doors and windows pushed
@@ -2818,7 +2829,7 @@ class Project(GroupOps):
 
         b0, b1 = self._roof_piece(bid)
         r = b1.roof
-        F, eave = roofs.walls_top(b1.solid, b1.polygon, b1.roof_z)
+        F, eave = roofs.walls_top(b1.solid, b1.polygon, b1.roof_z, near=(r.outline, r.eave))
         if r.fits(F, eave):
             return b1
         if r.parametric:
@@ -3239,7 +3250,8 @@ class Project(GroupOps):
             return True
         from . import roofs
 
-        return bool(b.roof.fits(*roofs.walls_top(b.solid, b.polygon, b.roof_z)))
+        return bool(b.roof.fits(*roofs.walls_top(b.solid, b.polygon, b.roof_z,
+                                                  near=(b.roof.outline, b.roof.eave))))
 
     def _gable_over(self, b, point, normal) -> int | None:
         """The upright face of *b*'s roof (a gable's triangle) that stands on the wall face through *point*, on the same
@@ -3285,7 +3297,7 @@ class Project(GroupOps):
 
         walls = self.pushed_face(_solid_of(b0), wall_point, normal, distance, soft)
         nb = _with_solid(b0, walls)
-        F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z)
+        F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z, near=(b0.roof.outline, b0.roof.eave))
         rs = self.pushed_face(b0.roof.solid, roof_point, normal, distance)
         src_ft = base.get("face_textures", {}).get(b0.id) if base else None
         return self._put_roof(b0, replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave)), checkpoint,
@@ -3356,7 +3368,7 @@ class Project(GroupOps):
                     _rf, rpt, rn = hit_r
                     walls = self.pushed_face(_solid_of(b0), point, normal, distance, soft)
                     nb = _with_solid(b0, walls)
-                    F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z)
+                    F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z, near=(b0.roof.outline, b0.roof.eave))
                     rs = self.pushed_face(b0.roof.solid, rpt, rn, distance)
                     nb = replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave))
                     bm = extrude_buildings([nb])
@@ -3377,7 +3389,7 @@ class Project(GroupOps):
         else:
             walls = self.pushed_face(_solid_of(b0), q, n, distance, soft)
             nb = _with_solid(b0, walls)
-            F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z)
+            F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z, near=(b0.roof.outline, b0.roof.eave))
             rs = self.pushed_face(b0.roof.solid, point, n, distance)
             nb = replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave))
         bm = extrude_buildings([nb])
@@ -3406,9 +3418,13 @@ class Project(GroupOps):
                 if hit_r is not None:
                     _rf, rpt, rn = hit_r
                     return self._push_both(b0, point, rpt, rn, distance, soft, checkpoint, base=base)
+            from . import line_erase
+
             follow = bool(sits_flush and b0.roof is not None and b0.roof.parametric)
-            return self._face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft, copy),
-                                   checkpoint, base, follow_roof=follow)
+            sheet = line_erase.is_level_sheet(b0)
+            nb = self._face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft, copy),
+                                 checkpoint, base, follow_roof=follow)
+            return line_erase.settled_block(self, nb.id, b0.base_z) if sheet else nb  # a drawn face is a block now
         is_flush_merged = (
             not roof_alone
             and sits_flush
@@ -4794,7 +4810,8 @@ class Project(GroupOps):
         if r is None:
             return b, ""
         note = ""
-        F, eave = roofs.walls_top(b.solid, b.polygon, b.roof_z) if (r.spec.locked or force) else (r.outline, r.eave)
+        F, eave = (roofs.walls_top(b.solid, b.polygon, b.roof_z, near=(r.outline, r.eave)) if (r.spec.locked or force)
+                   else (r.outline, r.eave))
         if not r.fits(F, eave):  # (an unforced free roof always fits: it stays where it is)
             r, note = Project._refit_roof_piece(r, F, eave)
         walls_top_z = float(b.solid.vertices[:, 2].max()) if b.solid is not None else float(b.roof_z)
@@ -6269,7 +6286,7 @@ class Project(GroupOps):
         prj.map_size = (min(float(size), MAX_MAP_SIZE)
                         if isinstance(size, (int, float)) and math.isfinite(size) and size > 0 else 0.0)
         prj.outline_params = OutlineParams(**doc.get("outline_params", {}))
-        prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(DEFAULT_COLORS)
+        prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(OLD_COLORS)
         prj.buildings = [_building_from_row(b) for b in doc.get("buildings", [])]
         prj.building_mesh = extrude_buildings(prj.buildings) if doc.get("built_3d") else None
         prj.layers = [Layer.from_dict(lay) for lay in doc.get("layers", []) if isinstance(lay, dict) and "name" in lay]
@@ -6419,7 +6436,7 @@ class Project(GroupOps):
             prj.map_size = (min(float(size), MAX_MAP_SIZE)  # as the Location window's box allows
                             if isinstance(size, (int, float)) and math.isfinite(size) and size > 0 else 0.0)
             prj.outline_params = OutlineParams(**doc.get("outline_params", {}))
-            prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(DEFAULT_COLORS)
+            prj.colors = {NAME_KINDS[k]: tuple(v) for k, v in doc.get("colors", {}).items()} or dict(OLD_COLORS)
             prj.buildings = [_building_from_row(b) for b in doc.get("buildings", [])]
             built = doc.get("built_3d") or (version < 3 and bool(src) and legacy_model is None and bool(prj.buildings))
             prj.building_mesh = extrude_buildings(prj.buildings) if built else None

@@ -19,6 +19,7 @@ from PySide6.QtCore import Qt
 
 from .. import cad
 from .. import group_tags
+from .. import line_erase
 from ..cad import CadInputError
 from ..other_models import EXTS as OWN_EXTS
 from ..other_models import IFC_EXTS, NO_UNIT
@@ -1349,6 +1350,10 @@ class CadTools:
         for mid in sorted(self.selected_models):
             m = self.project.model(mid)
             if m is not None and mid not in self.hidden_models:
+                if line_erase.is_drawn_face(m):  # a flat shape: its own sides, not a box round it (it looks thick)
+                    for _m, e in self._model_edges(lambda q, m=m: q is m):
+                        boxes += [np.asarray(e.points)[c[1:]] for c in np.asarray(e.lines).reshape(-1, 3)]
+                    continue
                 lo, hi = kb.view_bounds(m, outfit)  # round the costume Khubaib wears in the view
                 boxes += _box_edges(np.asarray(lo) - 0.05, np.asarray(hi) + 0.05)
         if boxes:

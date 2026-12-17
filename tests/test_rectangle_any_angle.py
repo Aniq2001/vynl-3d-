@@ -104,6 +104,7 @@ def win(qapp, tmp_path, monkeypatch):
     from postterra_sketchmapper import gui
 
     w = gui.MainWindow()
+    w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w.synchronous = True
     w.snap.setCurrentIndex(max(0, w.snap.findData(0.0)))  # no snap step unless a test sets one
     yield w
@@ -310,8 +311,8 @@ def _face_view(w, monkeypatch, bid, f):
 
     s = w.project.view_solid(bid)
     n = s.normal(f)
-    o = s.vertices[s.faces[f][0][0]]
     u, v = face_axes(n)
+    o = min(s.vertices[s.faces[f][0]], key=lambda p: round(float(p @ u + p @ v), 6))  # its lower left corner
 
     def at(x, y):
         return o + x / 100.0 * u + y / 100.0 * v

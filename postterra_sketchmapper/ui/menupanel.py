@@ -26,6 +26,7 @@ SECTION_ICONS = {"file": "file", "map": "map", "3d warehouse": "building-warehou
 ACTION_ICONS = (
     ("new empty scene", "file-plus"), ("open project", "folder-open"), ("save project", "device-floppy"),
     ("save as", "device-floppy-plus"), ("new model", "file-plus"),
+    ("tiff / geotiff photo studio", "photo-studio"), ("put an aerial photo", "photo-on-ground"),
     ("open a scan", "focus-2"), ("import 3d model", "cube"), ("import dxf", "polygon"),
     ("export 3d model", "download"), ("export for maps", "map"), ("location on earth", "map"),
     ("sketchup files", "cube"), ("add a sample model", "cube"), ("try the demo scan", "player-play"),
@@ -417,6 +418,9 @@ class MenuPanel(QtWidgets.QWidget):
     def popup(self, anchor: QtWidgets.QWidget, text: str = "") -> None:
         """Open under *anchor* (left edges lined up), on the last used section, with the search box ready."""
         self.sections = read_menu(self.menu)
+        if getattr(self, "arrange", None) is not None:
+            self.sections = self.arrange(self.sections)
+        self.resize(720, max(520, 132 + 38 * len(self.sections)))  # every section's name shows
         self._drop_pages()
         self.current = min(self.current, max(len(self.sections) - 1, 0))
         self._build_side()

@@ -16,7 +16,7 @@ from PySide6.QtCore import Qt
 from shapely.geometry import LineString, Point
 
 from .. import _vtk as vtk
-from .. import cad, section_fill
+from .. import cad, line_erase, section_fill
 from ..cad import CadInputError
 from ..line_align import classify_line_alignment, solid_face_edge_dirs
 from ..modeling import (SHAPE_NAMES, edge_geometry, hard_corners, line_ray_param, nearest_edge, preset_shape,
@@ -513,16 +513,24 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         return default
 
     def _render_style_edges(self):
-        """Model edges for Hidden line, Wireframe and X-ray, and with Back Edges on."""
+        """Model edges for Hidden line, Wireframe and X-ray, and with Back Edges on; those of drawn flat faces always
+        (with Edges on), as a building's are."""
         self.plotter.remove_actor("style_edges", render=False)
-        if self.face_style not in EDGE_STYLES and not self._back_edges_wanted():
-            return
-        polys = [mesh for _m, mesh in self._model_edges(lambda m: not self._dashed_model(m))]  # ui/tag_dashes.py
+        self._style_edges_presented = bool(self.is_presenting)
+        polys = [mesh for _m, mesh in self._model_edges(self._style_edged)]
         if polys:
             edges = polys[0].merge(polys[1:]) if len(polys) > 1 else polys[0]
             colour = self._edge_colour_hex(self.view_style.outline)
             self.plotter.add_mesh(edges, color=colour, line_width=1.5, pickable=False, name="style_edges",
                                   reset_camera=False, lighting=False)
+
+    def _style_edged(self, m) -> bool:
+        """Are the edges of model *m* drawn now (by _render_style_edges)?"""
+        if self._dashed_model(m):  # (ui/tag_dashes.py draws those)
+            return False
+        if self.face_style in EDGE_STYLES or self._back_edges_wanted():
+            return True
+        return self.show_outlines.isChecked() and not self.is_presenting and line_erase.is_drawn_face(m)
 
     def _model_edge_meshes(self) -> list:
         """The edges of every model shown: where its faces fold by more than the Soften angle."""
@@ -1165,6 +1173,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             pts.extend(np.asarray(v, float) for v in new)
             if t is not None:
                 self._poly_tangent = t
+            if self._poly_meets_face():  # it closed against a drawn face, or cut one in two (ui/plane_draw.py)
+                return True
         self._poly_hint()
         return True
 
@@ -1717,7 +1727,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             return
         if d["erased"] > 1:
             self.statusBar().showMessage(f"{d['erased']} item(s) erased (Ctrl+Z to undo)")
-        elif d.get("erased_edge"):
+        elif d.get("erased_edge") or d.get("erased_line"):
             self.statusBar().showMessage("Erased face edge and healed surface (Ctrl+Z to undo)")
 
     def _erase_at(self, x, y):
@@ -2134,7 +2144,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
 
             prj = self.project
             d["_last_ray"] = (o, ray, snap)
-            t = snap(line_ray_param(d["pos"], d["dir"], o, ray))
+            level_t = getattr(self, "_level_t", None)  # snapped to what the cursor points at (level_snap_tools)
+            t = level_t(d, o, ray, snap) if level_t is not None else snap(line_ray_param(d["pos"], d["dir"], o, ray))
             bid = d["ids"][0]
             s0 = prj.view_solid(bid, base=d["base"])
             limit = self._sketch_face_push_limit(d, s0)
@@ -2147,6 +2158,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                         d["t"] = limit
                         d["sign"] = -1.0
                         d["limited"] = True
+                        d["_lvl_note"] = None  # clamped: not level with what was pointed at
                         self._live_show(bid, v, f, k, solid=s)
                         return f"Offset limited to {limit:.2f} m (carved through)"
                     if d.get("push_dir") is not None:
@@ -2163,6 +2175,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                     d["t"] = limit
                     d["sign"] = -1.0
                     d["limited"] = True
+                    d["_lvl_note"] = None  # clamped: not level with what was pointed at
                     self._live_show(bid, *solid_mesh(s), solid=s)
                     return f"Offset limited to {limit:.2f} m (carved through)"
             d["limited"] = False

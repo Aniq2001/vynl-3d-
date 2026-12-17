@@ -57,10 +57,11 @@ class Host(CutTools, QtWidgets.QWidget):
         self.hints.append(text)
 
     def _held_undone(self):
-        return False  # nothing follows the mouse (ui/click_drags.py)
+        """ui/click_drags.py: nothing follows the mouse here."""
+        return False
 
     def _select_drawn_roof(self, b, faces_before):
-        pass  # a roof made by the cut is selected (ui/roofobject.py): not part of cutting
+        """ui/roofobject.py: a roof shape pulled up is selected."""
 
     def _snap_step(self):
         return 0.0

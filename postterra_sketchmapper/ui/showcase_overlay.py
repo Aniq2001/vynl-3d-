@@ -1300,7 +1300,7 @@ class ShowcaseEditorDialog(QtWidgets.QDialog):
 # ------------------------------------------------------------------ Menu / Context helpers
 def add_menu_entry(menu: QtWidgets.QMenu, win: Any) -> QtGui.QAction:
     """Add ``Showcase & Property Cards…`` to *menu*, wired to ``win.open_showcase_editor()``."""
-    act = menu.addAction("Showcase & Property Cards…")
+    act = menu.addAction("Showcase && Property Cards…")
     act.triggered.connect(lambda *_: win.open_showcase_editor())
     return act
 

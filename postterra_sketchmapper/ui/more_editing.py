@@ -634,7 +634,7 @@ class MoreEditing:
         self._show_preview([line], [line[0] if at is None else np.array([at[0], at[1], self._me_z()])], [label])
 
     def _me_build(self, ring, what) -> bool:
-        """The ring as a new building of New height (one undo step)."""
+        """The ring as a flat face, or a building when New height is set (one undo step)."""
         try:
             poly = me.footprint_of(ring, what)
         except ValueError as e:

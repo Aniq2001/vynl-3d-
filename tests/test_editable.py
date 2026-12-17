@@ -102,9 +102,9 @@ def test_a_free_face_pushed_is_a_solid_of_that_height(prj, normal, d):
     assert len(b.solid.faces) == 1 and b.solid.area(0) == pytest.approx(7.5)
     n = b.solid.normal(0)
     prj.push_pull_face(b.id, b.solid.centroid(0), n, d)
-    b = prj.building(b.id)
-    assert b.solid.is_closed() and b.solid.volume() == pytest.approx(3.75)
-    reach = (b.solid.vertices - plane.origin) @ n
+    s = _solid_of(prj.building(b.id))  # (a level face pulled up is a plain block)
+    assert s.is_closed() and s.volume() == pytest.approx(3.75)
+    reach = (s.vertices - plane.origin) @ n
     assert (reach.min(), reach.max()) == pytest.approx((min(d, 0), max(d, 0)), abs=1e-9)
 
 

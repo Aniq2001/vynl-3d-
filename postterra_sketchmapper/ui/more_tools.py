@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 
 from .. import cad
+from .batch5_part import Batch5Part
 from .file_extras import FileExtras
 from .measure_make import MeasureMakeTools
 from .more_files import MoreFiles
@@ -20,16 +21,19 @@ from .more_realism import MoreRealism
 from .more_sheets import MoreSheets
 from .scan_tools import ScanTools
 from .scan_settings import ScanSettings
+from .section_box_part import SectionBoxPart
+from .simple_tools import SimpleTools
 
 log = logging.getLogger(__name__)
 
-PARTS: tuple = (MoreFiles, ScanSettings, MeasureMakeTools, MoreMaterials, ScanTools, MoreSheets,
+PARTS: tuple = (SectionBoxPart, Batch5Part, SimpleTools, MoreFiles, ScanSettings, MeasureMakeTools, MoreMaterials, ScanTools, MoreSheets,
                 MoreRealism, FileExtras, PanelExtras)  # the window parts with an entry point, in menu order
 ENTRY_POINTS: tuple = (
     "_install_more_files", "_install_scan_settings", "_install_more_measuring", "_install_more_editing", "_install_more_drawing",
     "_install_more_materials",
     "_install_more_scan", "_install_more_sheets", "_install_more_realism", "_install_file_extras", "_install_sketch_controls",
-    "_install_face_editing", "_install_panel_extras", "_install_more_looks")  # looks last: Shortcut keys lists every menu entry
+    "_install_face_editing", "_install_panel_extras", "_install_section_box", "_install_batch5",
+    "_install_simple_tools", "_install_more_looks")  # looks last: Shortcut keys lists every menu entry
 
 
 class MoreTools(*PARTS):

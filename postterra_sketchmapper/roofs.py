@@ -194,9 +194,10 @@ def _eave_edges(solid: Solid) -> tuple:
     return tuple(out)
 
 
-def walls_top(walls: Solid | None, polygon: Polygon, roof_z: float) -> tuple:
+def walls_top(walls: Solid | None, polygon: Polygon, roof_z: float, near: tuple | None = None) -> tuple:
     """(F, eave): the outline of the walls' top and its height: the walls' up-facing faces at their top height
-    (within 1 cm); a plain block (no solid), or a solid with no flat top, gives its polygon at *roof_z*."""
+    (within 1 cm); a plain block (no solid), or a solid with no flat top, gives its polygon at *roof_z*. With *near*
+    = (outline, eave) of a roof, the flat top under that roof, not a higher one beside it (a tower, another block)."""
     if walls is None:
         return orient(polygon, 1.0), float(roof_z)
     normals = walls.normals()
@@ -205,19 +206,38 @@ def walls_top(walls: Solid | None, polygon: Polygon, roof_z: float) -> tuple:
         return orient(polygon, 1.0), float(roof_z)
     zs = {f: float(walls.vertices[walls.faces[f][0], 2].mean()) for f in up}
     top = max(zs.values())
+    under = None if near is None or top - min(zs.values()) <= 0.01 else _under(walls, zs, near)
+    if under is not None:
+        top = under
     parts = [Polygon(walls.vertices[walls.faces[f][0], :2], [walls.vertices[h, :2] for h in walls.faces[f][1:]])
-             for f in up if zs[f] > top - 0.01]
+             for f in up if abs(zs[f] - top) < 0.01]
     polys = _polygons(shapely.union_all([p.buffer(0) for p in parts] + _cut_into_top(walls, top)), 1e-6)
     if not polys:
         return orient(polygon, 1.0), float(roof_z)
-    F = max(polys, key=lambda p: p.area).simplify(1e-6)
+    F = max(polys, key=lambda p: p.area if under is None else
+            (round(p.intersection(near[0]).area, 4), p.area)).simplify(1e-6)
     if F.interiors:  # a parapet's well (a lower roof of the building inside the ring) is covered; a courtyard isn't
         base = float(walls.vertices[:, 2].min())
         lower = [Polygon(walls.vertices[walls.faces[f][0], :2]).buffer(0) for f in up
-                 if base + 0.05 < zs[f] <= top - 0.01]
+                 if base + 0.05 < zs[f] <= top - 0.01 or zs[f] >= top + 0.01]  # (higher: a tower, poking through)
         keep = [r for r in F.interiors if not any(Polygon(r).intersection(q).area > 1e-6 for q in lower)]
         F = Polygon(F.exterior, keep)
     return orient(F, 1.0), top
+
+
+def _under(walls: Solid, zs: dict, near: tuple) -> float | None:
+    """The height of the flat faces (*zs*: face -> height) that lie most under the roof outline near[0] (near equals:
+    the one closest to its eave near[1]); None when none does."""
+    over: dict = {}
+    for f, z in zs.items():
+        face = walls.faces[f]
+        p = Polygon(walls.vertices[face[0], :2], [walls.vertices[h, :2] for h in face[1:]]).buffer(0)
+        key = next((k for k in over if abs(k - z) < 0.01), z)
+        over[key] = over.get(key, 0.0) + p.intersection(near[0]).area
+    most = max(over.values())
+    if most < 1e-3:
+        return None
+    return min((z for z, a in over.items() if a > 0.8 * most), key=lambda z: abs(z - float(near[1])))
 
 
 def _cut_into_top(walls: Solid, top: float) -> list:
@@ -1117,6 +1137,9 @@ def whole(b) -> Solid:
     if hit is not None and hit[0] is roof.solid:
         return hit[1]
     out = joined(walls if walls is not None else Solid.from_prism(b.polygon, b.base_z, b.roof_z), roof.solid)
+    marks = {**((walls.marks if walls is not None else None) or {}), **(roof.solid.marks or {})}
+    if marks and out.marks is None:  # lines hidden or softened with the Eraser stay so
+        out = out.with_marks(out.carried_marks(marks))
     holder._memo[key] = (roof.solid, out)
     return out
 

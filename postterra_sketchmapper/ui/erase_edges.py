@@ -1,11 +1,12 @@
 """The Eraser takes what its edge, line or label is clicked on (a part of the main window).
 
-A click in the middle of a face deletes nothing: it says how to delete the whole thing. A click right on an edge, or on
-the outline a thing has in the view, erases the thing: a model, a closed group, a building, or just the roof when the
-edge is on a roof. A line drawn on a face of a building goes alone, as before (sketchtools._coplanar_edge_at).
+A click in the middle of a face deletes nothing: it says how to delete the whole thing. A click right on a line of a
+building or its roof takes that line, never the block: two blocks that meet flush there become one, any other line is
+hidden (line_erase.py). A side of a drawn flat face opens the face, its other sides stay. Only a model or a closed group
+goes as a whole, as a component does in SketchUp. A line drawn on a face goes as before (sketchtools._coplanar_edge_at).
 
-A drag sweeps: guides, labels, dimensions, stickers and lines on faces go as the mouse crosses them; things whose edge
-it crosses light up, and go when the button is let go (Esc leaves them). With Ctrl it softens the edges it crosses,
+A drag sweeps: guides, labels, dimensions, stickers and lines go as the mouse crosses them; models and groups whose edge
+it crosses light up, and go when the button is let go (Esc puts all back). With Ctrl it softens the edges it crosses,
 with Shift it hides them, with Alt it shows them again. A sweep is one undo step."""
 from __future__ import annotations
 
@@ -14,6 +15,8 @@ import math
 import numpy as np
 from PySide6.QtCore import Qt
 
+from .. import line_erase
+from ..lines3d import is_lines, runs_of, segments
 from ..solid import mark_key
 from .facetools import solid_edge_lines
 from .more_drawing import _addr
@@ -22,6 +25,9 @@ from .sketchup_extras import project_to_display
 ERASE_PX = 6.0  # this near an edge (screen pixels) is on it
 HOW_TO_DELETE = ("Nothing erased: click right on an edge, a line or a label. To delete the whole thing, select it and "
                  "press Delete")
+LINE_GONE = {"joined": "Line erased: the two blocks are one now", "hidden": "Line erased: the block stays",
+             "shared": "Line erased: the two faces are one now", "open": "Line erased: the other lines stay",
+             "gone": "Line erased"}
 SWEEPS = {"soft": "softened", "hidden": "hidden", "hard": "shown again"}
 
 
@@ -117,8 +123,6 @@ class EraseEdges:
     def _er_on_edge(self, x, y, hit, outline=True):
         """The thing whose edge is under the mouse, as _er_key gives it, or None: an edge of the face that is hit, or
         (*outline*) where the thing ends in the view, the nearer one of the two sides."""
-        from ..lines3d import is_lines
-
         if self._in_plan(x, y):
             return self._er_plan_edge(x, y)
         key = self._er_key(hit)
@@ -162,6 +166,86 @@ class EraseEdges:
                            skip=self._hidden_now()[0])
         return None if hit is None else ("building", int(hit[0]))
 
+    # ------------------------------------------------------------------ one line of a block or a flat face
+    def _er_segment(self, key, x, y, hit):
+        """(start, end, the place under the mouse) of the line of the thing *key* at the mouse, or None."""
+        A, B = self._er_lines(key)
+        if not len(A):
+            return None
+        o, ray = self._display_ray(x, y)
+        tries = [] if self._er_key(hit) is None else [(hit, None)]
+        r = self._er_px()
+        for k in range(8):  # just beside it: the faces round the mouse
+            t = math.pi * k / 4
+            h = self._model_hit(x + r * math.cos(t), y + r * math.sin(t))
+            if self._er_key(h) is not None and self._er_key(h)[1] == key[1]:
+                tries.append((h, 2 * r))
+        for h, px in tries:
+            i = self._er_near(x, y, A, B, h, px)
+            if i is not None:
+                return A[i], B[i], self._er_at(A[i], B[i], o, ray)
+        return None
+
+    def _er_piece(self, mid, x, y):
+        """As _er_segment, for a 3D line: its piece nearest the mouse on the screen."""
+        A, B = segments(runs_of(self.project.model(mid)))
+        ren = self._renderer_at(x, y)
+        (a, fa), (b, fb) = project_to_display(ren, A), project_to_display(ren, B)
+        d, p = b - a, np.array([x, y], float)
+        t = np.clip(((p - a) * d).sum(axis=1) / np.maximum((d ** 2).sum(axis=1), 1e-12), 0.0, 1.0)
+        far = np.where(fa & fb, np.linalg.norm(a + d * t[:, None] - p, axis=1), np.inf)
+        if not len(far) or not np.isfinite(far.min()):
+            return None
+        i = int(np.argmin(far))
+        return A[i], B[i], self._er_at(A[i], B[i], *self._display_ray(x, y))
+
+    def _er_is_line_thing(self, key) -> bool:
+        """Do this thing's lines go one by one: a building, a drawn flat face or a 3D line not shut in a group?"""
+        if key[0] == "model":
+            m = self.project.model(key[1])
+            return m is not None and (is_lines(m) or line_erase.is_drawn_face(m)) and (
+                not self.project.groups or self._group_target("model", key[1]) is None)
+        return self._loose(key[1])
+
+    def _er_take_line(self, key, x, y, hit) -> bool:
+        """The line of *key* under the mouse goes, the rest of the thing stays. One undo step."""
+        prj = self.project
+        line = key[0] == "model" and is_lines(prj.model(key[1]))
+        if self._in_plan(x, y) and not line:
+            self.statusBar().showMessage("Nothing erased: erase lines in the 3D view. To delete the whole thing, select "
+                                         "it and press Delete")
+            return False
+        locked = prj.locked_items()
+        if key[1] in locked[1 if key[0] == "model" else 0]:
+            self.statusBar().showMessage("That is on a locked layer: unlock it to erase it")
+            return False
+        found = self._er_piece(key[1], x, y) if line else self._er_segment(key, x, y, hit)
+        if found is None:
+            self.statusBar().showMessage(HOW_TO_DELETE)
+            return False
+        a, b, q = found
+        chosen = (set(self._selected_building_ids()), set(self.selected_models))
+        try:
+            if line:
+                what = "open" if line_erase.erase_piece(prj, key[1], q) else "gone"
+            elif key[0] == "model":
+                got = line_erase.erase_side(prj, key[1], q, self._hidden_now()[1] | set(self.outside_context()[1]))
+                what = "shared" if got["what"] == "joined" else got["what"]
+            else:
+                off = set(self._hidden_now()[0]) | set(locked[0])
+                others = [i.id for i in prj.buildings if i.id not in off and self._loose(i.id)]
+                what = line_erase.erase_line(prj, key[1], a, b, q, others)
+        except ValueError as e:
+            self.statusBar().showMessage(str(e))
+            return False
+        if not what:
+            self.statusBar().showMessage(HOW_TO_DELETE)
+            return False
+        self._items_after_change([i for i in chosen[0] if prj.building(i) is not None],
+                                 {i for i in chosen[1] if prj.model(i) is not None}, "Erased a line")
+        self.statusBar().showMessage(LINE_GONE[what] + " (Ctrl+Z to undo)")
+        return True
+
     # ------------------------------------------------------------------ a click
     def _er_click(self, x, y, hit) -> bool:
         """sketchtools._erase_at, once labels, stickers and lines on faces are ruled out."""
@@ -172,6 +256,8 @@ class EraseEdges:
             if hit is not None:
                 self.statusBar().showMessage(HOW_TO_DELETE)
             return False
+        if self._er_is_line_thing(key):
+            return self._er_take_line(key, x, y, hit)
         return self._er_delete({key}, [])
 
     def _er_things(self, keys) -> tuple:
@@ -253,13 +339,20 @@ class EraseEdges:
         found = set()
         on = self._er_on_edge(x, y, hit, outline=False)
         if on is not None and self._coplanar_edge_at(x, y, hit=hit) is None:
-            found.add(on)
+            if not self._er_is_line_thing(on):
+                found.add(on)
+            elif self._er_take_line(on, x, y, hit):
+                d["erased"] += 1
+                d["erased_line"] = True
+                d["over"] = None
+                return
         o, ray = self._display_ray(x, y)
         here = float((np.asarray(hit["pos"], float) - o) @ ray) if key is not None else math.inf
         was = d["over"]
         if was is not None and was[0] != key:  # from one thing to the next: over the outline of the nearer one
             if abs(was[1] - here) > 0.01 * min(was[1], here):
                 found.add(was[0] if was[1] < here else key)
+                found = {k for k in found if k is not None and not self._er_is_line_thing(k)}
         d["over"] = (key, here)
         found.discard(None)
         if not found <= d["things"]:

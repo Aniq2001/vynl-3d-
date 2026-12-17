@@ -401,7 +401,13 @@ QToolButton#TrayFoldHeader { background: $glass_strong; border: 1px solid $glass
 QToolButton#TrayFoldHeader:hover { background: $glass_hover; border-color: $accent; }
 QToolButton#TrayFoldHeader:checked { background: $glass_strong; color: $text; border-color: $glass_edge; }
 #TopBar { background: transparent; }
-#TopBar QLabel#AppName { font-weight: 700; font-size: 10pt; }
+#TopBar QLabel#AppName { font-weight: 700; font-size: 9pt; }
+#TopBar #Segmented { border-radius: 10px; }
+#TopBar #Segmented QToolButton { padding: 2px 9px; font-size: 8.5pt; border-radius: 7px; }
+#TopBar #Segmented #GlassPill { border-radius: 7px; }
+#TopBar QPushButton[primary="true"] { padding: 2px 10px; font-size: 8.5pt; border-radius: 8px; }
+#TopBar QLineEdit#FindBox { padding: 2px 8px; font-size: 8.5pt; border-radius: 9px; }
+#TopBar QLabel[muted="true"] { font-size: 8.5pt; }
 #TopBar QLabel#XmasStar { color: $highlight; font-size: 14pt; padding: 0px 1px 2px 2px; }
 #TopBar QToolButton#PanelToggle:checked { background: transparent; border-color: transparent; }
 #TopBar QToolButton#PanelToggle:checked:hover { background: $glass_hover; border-color: $glass_edge; }

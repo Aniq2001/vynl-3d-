@@ -3255,7 +3255,8 @@ class Project(GroupOps):
                 continue
             e = np.roll(P, -1, axis=0) - P
             if np.any((np.abs(e[:, 2]) > 0.02) & (np.hypot(e[:, 0], e[:, 1]) > 0.02)):
-                return f
+                under = self._wall_point_below_roof_face(b, f, P.mean(axis=0))  # (a lifted roof stands clear of it)
+                return f if _solid_of(b).face_at(under, n) is not None else None
         return None
 
     def _roof_stays(self, b0, point, normal, distance: float):

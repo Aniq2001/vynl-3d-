@@ -207,7 +207,7 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                 "badge": "3D EDIT",
                 "intro": "Turn 2D footprints and split faces into detailed 3D architecture with exact precision.",
                 "items": [
-                    "<b>Push/Pull</b> ([[P]]): Drag roofs up/down or walls in/out, then type an exact distance (e.g. "
+                    "<b>Push/Pull</b> ([[P]]): Drag walls in/out (the roof stays; select a roof first to push or pull it), then type an exact distance (e.g. "
                     "<code>3.2</code>). Tap or hold [[Ctrl]] to Copy-Pull a fresh segment leaving the original edge line.",
                     "<b>Offset</b> ([[F]]): Click a face, move inward/outward, and click or type the exact offset distance.",
                     "<b>Move</b> ([[M]]), <b>Rotate</b> ([[Q]]), <b>Scale</b> ([[S]]): Tap [[Ctrl]] in Move/Rotate to "

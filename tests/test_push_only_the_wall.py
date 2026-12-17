@@ -154,3 +154,14 @@ def test_a_shape_drawn_on_the_roof_can_be_pulled_out_at_once(win):  # noqa: F811
     assert win._face_edit(lambda: win.project.draw_on_face(b.id, (24, 9.5, 3), (1, 0, 0),
                                                            [(24, 8, 2), (24, 10, 2), (24, 10, 4), (24, 8, 4)]), "drawn")
     assert roofs.whole(win.project.building(b.id)).is_closed()
+
+
+def test_a_buildings_lines_do_not_show_through_its_roof(win):  # noqa: F811
+    import vtk
+
+    seen_from_the_east(win)
+    win.render_outlines()
+    for actor in (win.outline_actor, win.highlight_actor):
+        f, units = vtk.reference(0.0), vtk.reference(0.0)
+        actor.GetMapper().GetCoincidentTopologyLineOffsetParameters(f, units)
+        assert -1.0 < float(units) < 0.0

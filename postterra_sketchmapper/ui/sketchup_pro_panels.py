@@ -994,6 +994,25 @@ class SketchUpProPanels:
             self.statusBar().showMessage("Two-Point Perspective: verticals stay straight (Orbit restores free 3D view)")
         return True
 
+    def _supro_keep_two_point_level(self, cam) -> bool:
+        """Keep the camera horizon strictly level (focal.z == pos.z, ViewUp == +Z) while Two-Point Perspective is
+        active, so panning and zooming never drift out of plumb."""
+        if not getattr(self, "_two_point_active", False) or cam is None or cam.GetParallelProjection():
+            return False
+        pos = np.array(cam.GetPosition(), float)
+        focal = np.array(cam.GetFocalPoint(), float)
+        dist = max(float(np.linalg.norm(focal - pos)), 1e-6)
+        horiz = np.array([focal[0] - pos[0], focal[1] - pos[1], 0.0], float)
+        hlen = float(np.linalg.norm(horiz))
+        if hlen > 1e-9:
+            horiz = horiz / hlen
+        else:
+            horiz = np.array([0.0, 1.0, 0.0], float)
+        cam.SetFocalPoint(float(pos[0] + horiz[0] * dist), float(pos[1] + horiz[1] * dist), float(pos[2]))
+        cam.SetViewUp(0.0, 0.0, 1.0)
+        cam.OrthogonalizeViewUp()
+        return True
+
     # ================================================================== 4. Hide / Unhide & Hidden Objects
     def _supro_after_visibility_change(self, msg: str = ""):
         self._snap_cache = None

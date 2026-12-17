@@ -414,6 +414,57 @@ class _WheelToZoom(QtCore.QObject):
         return False
 
 
+class _SpaceToSelect(QtCore.QObject):
+    """SketchUp's #1 shortcut: Space switches immediately to Select from any tool/mode whenever focus is not in an
+    active text input or editor (preserving empty-command-line / viewport / panel Space -> Select)."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+
+    def _widget_blocks_space(self, w) -> bool:
+        if w is None or not isinstance(w, QtWidgets.QWidget):
+            return False
+        cmd_edit = getattr(getattr(self.win, "cmd_bar", None), "edit", None)
+        if w is cmd_edit:
+            return bool(w.text().strip())
+        if isinstance(w, QtWidgets.QLineEdit):
+            return not w.isReadOnly()
+        if isinstance(w, (QtWidgets.QTextEdit, QtWidgets.QPlainTextEdit)):
+            return not w.isReadOnly()
+        if isinstance(w, QtWidgets.QAbstractSpinBox):
+            return not w.isReadOnly()
+        if isinstance(w, QtWidgets.QComboBox) and w.isEditable():
+            return True
+        return False
+
+    def eventFilter(self, obj, e):
+        t = e.type()
+        if t not in (QtCore.QEvent.KeyPress, QtCore.QEvent.ShortcutOverride):
+            return False
+        if e.key() != Qt.Key_Space or e.modifiers() != Qt.NoModifier:
+            return False
+        if not isinstance(obj, QtWidgets.QWidget) or obj.window() is not self.win:
+            return False
+        if getattr(self.win, "is_presenting", False):
+            return False
+        fw = QtWidgets.QApplication.focusWidget()
+        if self._widget_blocks_space(obj):
+            return False
+        if fw is not None and fw.window() is self.win and self._widget_blocks_space(fw):
+            return False
+        if t == QtCore.QEvent.ShortcutOverride:
+            e.accept()
+            return True
+        if e.isAutoRepeat():
+            return True
+        self.win.set_mode("select")
+        it = getattr(getattr(self.win, "plotter", None), "interactor", None)
+        if it is not None:
+            it.setFocus(Qt.ShortcutFocusReason)
+        return True
+
+
 class NavigationTools:
     """Mixed into MainWindow (see the module docstring)."""
 
@@ -435,6 +486,7 @@ class NavigationTools:
             "middle": iren.AddObserver("MiddleButtonPressEvent", self._nav_middle, _EARLY),
             "right": iren.AddObserver("RightButtonPressEvent", self._nav_right, _EARLY),
             "move": iren.AddObserver("MouseMoveEvent", self._nav_move, _EARLY),
+            "left_up_early": iren.AddObserver("LeftButtonReleaseEvent", self._nav_release_left_early, _EARLY),
             "left_up": iren.AddObserver("LeftButtonReleaseEvent", self._nav_release_left, _LATE),
             "MiddleButtonReleaseEvent": iren.AddObserver("MiddleButtonReleaseEvent", self._nav_release, _EARLY),
             "RightButtonReleaseEvent": iren.AddObserver("RightButtonReleaseEvent", self._nav_release, _EARLY),
@@ -442,6 +494,10 @@ class NavigationTools:
         self.plotter.ren_win.AddObserver("EndEvent", self._nav_frame_drawn)
         self._wheel_filter = _WheelToZoom(self)
         self.plotter.interactor.installEventFilter(self._wheel_filter)
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            self._space_filter = _SpaceToSelect(self)
+            app.installEventFilter(self._space_filter)
         self._nav_actions()
 
     def _nav_actions(self):
@@ -587,6 +643,9 @@ class NavigationTools:
         """After a camera move: near and far clipping that fit (close to a face its parts must not be cut away),
         then draw."""
         cam = ren.GetActiveCamera()
+        if (ren is self.main_view.renderer and getattr(self, "_two_point_active", False)
+                and hasattr(self, "_supro_keep_two_point_level")):
+            self._supro_keep_two_point_level(cam)
         if ahead is not None and not cam.GetParallelProjection():
             ren.SetNearClippingPlaneTolerance(0.0)  # VTK's own choice first
             ren.ResetCameraClippingRange()
@@ -679,28 +738,75 @@ class NavigationTools:
         """Stop the event from going on to the observers after ours (the tools, the old camera control)."""
         self.plotter.iren.interactor.GetCommand(self._nav_obs[name]).SetAbortFlag(1)
 
+    def _nav_set_pan_cursor(self, nav, on: bool):
+        it = self.plotter.interactor
+        if on:
+            if "cursor" not in nav:
+                nav["cursor"] = it.cursor().shape()
+            if it.cursor().shape() != Qt.ClosedHandCursor:
+                it.setCursor(Qt.ClosedHandCursor)
+        elif "cursor" in nav:
+            prev = nav.pop("cursor")
+            it.setCursor(prev) if prev != Qt.ArrowCursor else it.unsetCursor()
+
+    def _nav_is_panning(self, nav, obj) -> bool:
+        if nav["kind"] == "pan":
+            return True
+        if nav["kind"] != "orbit":
+            return False
+        if bool(getattr(obj, "GetShiftKey", lambda: 0)()):
+            return True
+        if nav.get("chord_left") or nav.get("chord_middle"):
+            return True
+        if nav["button"] == "middle" and bool(QtWidgets.QApplication.mouseButtons() & Qt.LeftButton):
+            return True
+        return False
+
+    def _nav_free_orbit_held(self, obj) -> bool:
+        """SketchUp Windows uses Ctrl to suspend gravity during Orbit; Alt is also supported."""
+        if bool(getattr(obj, "GetControlKey", lambda: 0)()) or bool(getattr(obj, "GetAltKey", lambda: 0)()):
+            return True
+        return bool(QtWidgets.QApplication.keyboardModifiers() & (Qt.ControlModifier | Qt.AltModifier))
+
     def _nav_left_early(self, obj, _event):
-        """The camera tools take the left button before any other tool."""
+        """The camera tools take the left button before any other tool; LMB during MMB orbit engages chord Pan."""
+        if self._nav is not None and self._nav["button"] == "middle" and self._nav["kind"] in ("orbit", "pan"):
+            self._nav["chord_left"] = True
+            self._nav_set_pan_cursor(self._nav, True)
+            self._abort_nav("left")
+            return
         if self.click_mode in CAMERA_MODES and not self.is_presenting:
-            kind = "pan" if self.click_mode == "orbit" and obj.GetShiftKey() else self.click_mode
+            kind = self.click_mode
             if kind == "zoom" and obj.GetShiftKey():  # SketchUp: Shift + drag in Zoom changes the field of view
                 kind = "fov"
             self._nav_begin(kind, obj, "left")
+            if kind == "orbit" and obj.GetShiftKey():
+                self._nav_set_pan_cursor(self._nav, True)
             self._abort_nav("left")
 
     def _nav_left_late(self, obj, _event):
         """A left press that no tool took: orbit (Shift: pan), as before, but with the level-horizon orbit."""
         if self._nav is None:
-            self._nav_begin("pan" if obj.GetShiftKey() else "orbit", obj, "left")
+            self._nav_begin("orbit", obj, "left")
+            if obj.GetShiftKey():
+                self._nav_set_pan_cursor(self._nav, True)
         self._abort_nav("left_late")
 
     def _nav_middle(self, obj, _event):
+        if self._nav is not None and self._nav["button"] == "left" and self._nav["kind"] == "orbit":
+            self._nav["chord_middle"] = True
+            self._nav_set_pan_cursor(self._nav, True)
+            self._abort_nav("middle")
+            return
         x, y = obj.GetEventPosition()
         if obj.GetRepeatCount():  # a double click with the middle button: centre the view there
             ren = self._renderer_at(x, y)
             cam = ren.GetActiveCamera()
             before = camera_state(cam)
             if centre_camera(cam, self._nav_point(ren, x, y)):
+                if (ren is self.main_view.renderer and getattr(self, "_two_point_active", False)
+                        and hasattr(self, "_supro_keep_two_point_level")):
+                    self._supro_keep_two_point_level(cam)
                 after = camera_state(cam)
                 anim = getattr(self, "_nav_anim", None)
                 if anim is not None and motion.enabled() and graphics.current().level != "low":
@@ -709,7 +815,9 @@ class NavigationTools:
                 else:
                     self._nav_done(ren)
         else:
-            self._nav_begin("pan" if obj.GetShiftKey() else "orbit", obj, "middle")
+            self._nav_begin("orbit", obj, "middle")
+            if obj.GetShiftKey() or bool(QtWidgets.QApplication.mouseButtons() & Qt.LeftButton):
+                self._nav_set_pan_cursor(self._nav, True)
         self._abort_nav("middle")
 
     def _nav_right(self, obj, _event):
@@ -728,13 +836,18 @@ class NavigationTools:
         ren, cam = nav["ren"], nav["ren"].GetActiveCamera()
         w, h = nav["size"]
         kind = nav["kind"]
-        if kind == "orbit" and (dx or dy) and obj.GetShiftKey() and nav["button"] == "left":  # Shift held: Pan
-            pan_camera(cam, dx, dy, nav["depth"], (w, h))
-            self._nav_done(ren)
-        elif kind == "orbit" and (dx or dy):
-            turn = free_orbit_camera if obj.GetAltKey() else orbit_camera  # Alt: no gravity (ui/su_keys.py)
-            turn(cam, nav["pivot"], -dx * ORBIT_DEGREES / max(w, 1), -dy * ORBIT_DEGREES / max(h, 1))
-            self._nav_done(ren)
+        if kind == "orbit":
+            panning = self._nav_is_panning(nav, obj)
+            self._nav_set_pan_cursor(nav, panning)
+            if panning and (dx or dy):  # Shift mid-drag (LMB or MMB) or MMB+LMB chord: Pan
+                pan_camera(cam, dx, dy, nav["depth"], (w, h))
+                self._nav_done(ren)
+            elif dx or dy:
+                if ren is self.main_view.renderer and getattr(self, "_two_point_active", False):
+                    self.set_two_point_perspective(False)
+                turn = free_orbit_camera if self._nav_free_orbit_held(obj) else orbit_camera
+                turn(cam, nav["pivot"], -dx * ORBIT_DEGREES / max(w, 1), -dy * ORBIT_DEGREES / max(h, 1))
+                self._nav_done(ren)
         elif kind == "fov" and dy:
             self._nav_fov(cam, dy)
             self._nav_done(ren)
@@ -750,11 +863,24 @@ class NavigationTools:
                                                     self._display_to_qt(x, y)).normalized())
         self._abort_nav("move")
 
+    def _nav_release_left_early(self, obj, _event):
+        if self._nav is not None and self._nav.get("chord_left"):
+            self._nav["chord_left"] = False
+            if not self._nav_is_panning(self._nav, obj):
+                self._nav_set_pan_cursor(self._nav, False)
+            self._abort_nav("left_up_early")
+
     def _nav_release_left(self, obj, _event):
         if self._nav is not None and self._nav["button"] == "left":
             self._nav_end(obj)
 
     def _nav_release(self, obj, event):
+        if event == "MiddleButtonReleaseEvent" and self._nav is not None and self._nav.get("chord_middle"):
+            self._nav["chord_middle"] = False
+            if not self._nav_is_panning(self._nav, obj):
+                self._nav_set_pan_cursor(self._nav, False)
+            self._abort_nav(event)
+            return
         if self._nav is not None and self._nav["button"] != "left":
             self._nav_end(obj)
         self._abort_nav(event)
@@ -834,9 +960,8 @@ class NavigationTools:
         if nav["kind"] != "zoomwin":
             self._camera_moving(False)
             self._nav_pacer.flush()
-        it = self.plotter.interactor
-        if nav["kind"] == "pan" and "cursor" in nav:
-            it.setCursor(nav["cursor"]) if nav["cursor"] != Qt.ArrowCursor else it.unsetCursor()
+        if "cursor" in nav:
+            self._nav_set_pan_cursor(nav, False)
         if nav["kind"] != "zoomwin":
             return
         if self._nav_band is not None:
@@ -851,6 +976,9 @@ class NavigationTools:
         cam = ren.GetActiveCamera()
         before = camera_state(cam)
         if zoom_window_camera(cam, point, max(bw / max(w, 1), bh / max(h, 1))):
+            if (ren is self.main_view.renderer and getattr(self, "_two_point_active", False)
+                    and hasattr(self, "_supro_keep_two_point_level")):
+                self._supro_keep_two_point_level(cam)
             after = camera_state(cam)
             ahead = float(np.linalg.norm(point - after["pos"]))
             anim = getattr(self, "_nav_anim", None)

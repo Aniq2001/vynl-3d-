@@ -506,3 +506,40 @@ def test_ptsm_save_open_and_obj_export_preserve_merged_wall_gable_texture(tmp_pa
     assert obj_path.is_file() and obj_path.stat().st_size > 0
     mtl_path = obj_path.with_suffix(".mtl")
     assert mtl_path.is_file() and "walls_Brick" in mtl_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("kind,expected_whole_faces", [("shed", 11), ("gable", 13)])
+def test_rotated_multi_inward_pushpull_keeps_flush_roof_walls_aligned_and_seam_merged(kind, expected_whole_faces):
+    """Regression: pushing multiple walls inward on a rotated Shed/Gable building must keep every flush roof
+    wall aligned to 0.0 m with the lower wall and keep roofs.whole() merged without a floating-point sliver cap."""
+    from shapely import affinity
+    from shapely.geometry import Point
+    from shapely.geometry.polygon import orient
+    from postterra_sketchmapper import roofs
+
+    prj = Project()
+    poly = affinity.rotate(box(0, 0, 13.90, 7.04), 27.0, origin="center")
+    b = prj.add_building(poly, 10.0)
+    prj.set_roof(b.id, RoofSpec(kind))
+
+    for edge_idx, dist in [(0, -0.87), (1, -0.58), (2, -0.98), (3, -0.50)]:
+        b0 = prj.building(b.id)
+        coords = np.asarray(orient(b0.polygon, 1.0).exterior.coords)
+        p, q = coords[edge_idx], coords[edge_idx + 1]
+        mid = (p + q) / 2.0
+        dvec = q - p
+        n = np.array([dvec[1], -dvec[0], 0.0]) / np.hypot(*dvec)
+        nb = prj.push_pull_face(b.id, np.array([mid[0], mid[1], 5.0]), n, dist)
+        F1, eave1 = roofs.walls_top(nb.solid, nb.polygon, nb.roof_z)
+        assert nb.roof.fits(F1, eave1)
+        rs = nb.roof.solid
+        for fi in range(len(rs.faces)):
+            if prj._flush(nb.roof, fi):
+                V = rs.vertices[rs.faces[fi][0]]
+                low = float(V[:, 2].min())
+                for pt in V[np.abs(V[:, 2] - low) < 1e-4]:
+                    assert float(F1.boundary.distance(Point(pt[0], pt[1]))) < 1e-4
+        w = roofs.whole(nb)
+        assert w.is_closed()
+        assert len(w.faces) == expected_whole_faces
+

@@ -33,6 +33,11 @@ class SimpleTools:
         view = self._menu_named("View")
         bars = next((a.menu() for a in view.actions() if a.menu() and a.text().replace("&", "") == "Toolbars"), view)
         bars.addAction(act)
+        own = next((a for m in self._menu_named("Tools").actions() if m.menu() and m.text().replace("&", "") == "Follow Me"
+                    for a in m.menu().actions() if a.text().startswith("Your own")), None)
+        for a, name in ((own, "su-follow-me"), (self.tool_actions.get("arc2"), "su-arc-2pt")):
+            if a is not None:
+                a.setProperty("tablerIcon", name)
         self._st_apply(short_menu_on())
 
         def run(text=""):

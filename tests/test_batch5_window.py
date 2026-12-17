@@ -26,6 +26,7 @@ def house(win, tmp_path, monkeypatch):
 
 
 def test_short_menu_has_every_named_command_and_loses_none(win):
+    win._tool_chosen("sectionbox")  # Edit › Repeat says "Repeat Section Box" now
     sections = read_menu(win.main_menu)
     missing = []
     short = simple_menu.arrange(sections, missing)

@@ -105,6 +105,8 @@ def arrange(sections: list, missing: list | None = None) -> list:
                 continue
             text, _, shown = line.partition("=")
             it = by_text.get(key(text) if "/" not in text else text.strip().lower()) or by_text.get(key(text))
+            if it is None:  # "Repeat" says what it repeats
+                it = next((i for k, i in by_text.items() if "/" not in k and k.startswith(key(text) + " ")), None)
             if it is None:
                 if missing is not None:
                     missing.append(f"{title}: {text}")

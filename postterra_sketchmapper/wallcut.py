@@ -865,9 +865,13 @@ def slice_building(prj, bid: int, p0, p1, face_normal, checkpoint: bool = True) 
     b_b = _building_from_solid(b0, sb, new_id=new_id, name=f"{b0.name} (2)" if b0.name else "")
     if checkpoint:
         prj.checkpoint()
+    old_ft = dict(getattr(prj, "building_face_textures", {}).get(bid, {}))
     prj.buildings = [b_a if b.id == bid else b for b in prj.buildings] + [b_b]
     if bid in prj.building_textures:
         prj.building_textures[new_id] = dict(prj.building_textures[bid])
+    if old_ft and hasattr(prj, "_migrate_face_textures"):
+        prj._migrate_face_textures(b0, b_a, source_textures=old_ft, target_id=bid)
+        prj._migrate_face_textures(b0, b_b, source_textures=old_ft, target_id=new_id)
     prj._rebuild()
     return b_a.id, b_b.id
 
@@ -1032,10 +1036,15 @@ def detach_cut_part(prj, bid: int, face_or_loop, depth: float | None = None, sep
 
     if checkpoint:
         prj.checkpoint()
+    old_ft = dict(getattr(prj, "building_face_textures", {}).get(bid, {}))
     if parent_update is not None:
         prj.buildings = [parent_update if b.id == bid else b for b in prj.buildings]
     prj.buildings.append(new_b)
     if bid in prj.building_textures:
         prj.building_textures[new_id] = dict(prj.building_textures[bid])
+    if old_ft and hasattr(prj, "_migrate_face_textures"):
+        if parent_update is not None:
+            prj._migrate_face_textures(b0, parent_update, source_textures=old_ft, target_id=bid)
+        prj._migrate_face_textures(b0, new_b, source_textures=old_ft, target_id=new_id)
     prj._rebuild()
     return new_b.id

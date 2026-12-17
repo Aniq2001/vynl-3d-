@@ -19,7 +19,7 @@ import numpy as np
 
 MIN_FACTOR = 0.01  # a grip never goes through its anchor: things get this small at most
 AXIS_NAMES = ("Red", "Green", "Blue")
-_UNIT = re.compile(r"[a-zA-Z'\"]")
+_UNIT = re.compile(r"[a-zA-Z'\"′″]")
 
 
 def _v(p) -> np.ndarray:
@@ -194,22 +194,34 @@ def typed(text: str, lo, hi, key, uniform: bool) -> np.ndarray:
             f[:] = k
         else:
             f[list(axes)] = k
-    if (f <= 0).any() or not np.isfinite(f).all():
-        raise ValueError("The scale factor must be more than 0.")
+    if not np.isfinite(f).all() or (np.abs(f) < 1e-6).any():
+        raise ValueError("The scale factor must be a non-zero number (e.g. 2, 0.5, or -1 to mirror).")
     return f
 
 
 def describe(f, lo, hi, key, uniform: bool) -> str:
-    """The status text, as SketchUp's: "Red scale 1.42 · 8.52 m", "Red, Blue scale 0.50, 1.20", "Scale 2.00"."""
+    """The status text, as SketchUp's: "Red scale 1.42 · 8.52 m", "Red scale -1.00 (Mirrored)",
+    "Red, Blue scale 0.50, 1.20", "Scale 2.00", "Scale -1.00 (Mirrored)"."""
     f = _v(f)
     if uniform:
-        return f"Scale {f[0]:.2f}"
+        if np.allclose(f, f[0], atol=1e-9):
+            suffix = " (Mirrored)" if f[0] < 0 else ""
+            return f"Scale {f[0]:.2f}{suffix}"
+        names = ", ".join(AXIS_NAMES)
+        suffix = " (Mirrored)" if (f < 0).any() else ""
+        return f"{names} scale " + ", ".join(f"{v:.2f}" for v in f) + suffix
     axes = _scaled_axes(key, uniform)
+    extra = tuple(i for i in range(3) if i not in axes and abs(f[i] - 1.0) > 1e-6)
+    if extra:
+        axes = tuple(sorted(set(axes) | set(extra)))
     names = ", ".join(AXIS_NAMES[i] for i in axes)
     if len(axes) == 1:
         i = axes[0]
+        if f[i] < 0:
+            return f"{names} scale {f[i]:.2f} (Mirrored)"
         return f"{names} scale {f[i]:.2f} · {(_v(hi) - _v(lo))[i] * f[i]:.2f} m"
-    return f"{names} scale " + ", ".join(f"{f[i]:.2f}" for i in axes)
+    suffix = " (Mirrored)" if any(f[i] < 0 for i in axes) else ""
+    return f"{names} scale " + ", ".join(f"{f[i]:.2f}" for i in axes) + suffix
 
 
 # ------------------------------------------------------------------ stretching what is in a project

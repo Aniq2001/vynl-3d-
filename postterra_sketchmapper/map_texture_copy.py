@@ -47,6 +47,8 @@ class MapTextureSample:
     source_key: str = ""
     fit: bool = False
     color: tuple[int, int, int] | None = None
+    model_id: int | None = None
+    _fingerprint: tuple | None = None
 
     @property
     def is_projected(self) -> bool:
@@ -262,8 +264,45 @@ def is_ground_map_model(model) -> bool:
     return len(faces) <= 4 and len(verts) <= 8 and max_xy >= 0.5
 
 
+def is_local_geotiff_model(model) -> bool:
+    """True for imported local GeoTIFF / TIFF / aerial ground photos (excludes online map-photo:* plates)."""
+    return is_ground_map_model(model) and _is_map_source(getattr(model, "source", "")) is None
+
+
+def _model_fingerprint(model) -> tuple:
+    """Fast geometry + pixel-content fingerprint for a ground map / GeoTIFF model (~15 us)."""
+    mid = int(getattr(model, "id", 0) or 0)
+    src = str(getattr(model, "source", "") or "")
+    mat_bytes = np.asarray(model.matrix, dtype=np.float64).tobytes()
+    parts = getattr(model, "parts", None) or ()
+    if not parts:
+        return (mid, src, mat_bytes, None)
+    part = parts[0]
+    v = np.asarray(part.vertices, dtype=np.float64)
+    uv = np.asarray(part.uv, dtype=np.float64) if getattr(part, "uv", None) is not None else None
+    raw_img = getattr(part, "image", None)
+    if raw_img is not None:
+        img = np.asarray(raw_img)
+        if img.ndim >= 2 and img.size > 0:
+            h, w = img.shape[:2]
+            sh = max(1, h // 16)
+            sw = max(1, w // 16)
+            sample_bytes = (
+                np.ascontiguousarray(img[::sh, ::sw]).tobytes()
+                + np.ascontiguousarray(img[-1:, -1:]).tobytes()
+            )
+            img_key = (id(raw_img), img.shape, str(img.dtype), hash(sample_bytes))
+        else:
+            img_key = (id(raw_img), img.shape, str(img.dtype), 0)
+    else:
+        img_key = None
+    v_key = v.tobytes() if v.size <= 256 else (id(part.vertices), v.shape, v[:4].tobytes())
+    uv_key = None if uv is None else (uv.tobytes() if uv.size <= 256 else (id(part.uv), uv.shape))
+    return (mid, src, mat_bytes, v.shape, v_key, uv_key, img_key)
+
+
 def find_ground_map_models(project, *, include_hidden: bool = False) -> list:
-    """Return all ground map / GeoTIFF models in *project.models*, sorted highest-res / newest first.
+    """Return all ground map / GeoTIFF models in *project.models*, local GeoTIFFs first, then highest-res / newest.
 
     Locked layers and locked groups are ALWAYS included so users can sample locked ground maps.
     """
@@ -283,13 +322,17 @@ def find_ground_map_models(project, *, include_hidden: bool = False) -> list:
             found.append(m)
 
     def _sort_key(m):
+        is_local = 1 if _is_map_source(getattr(m, "source", "")) is None else 0
         img = np.asarray(m.parts[0].image)
         pixels = int(img.shape[0]) * int(img.shape[1]) if img.ndim >= 2 else 0
         mid = int(getattr(m, "id", 0) or 0)
-        return (pixels, mid)
+        return (is_local, pixels, mid)
 
     found.sort(key=_sort_key, reverse=True)
     return found
+
+
+find_map_models = find_ground_map_models
 
 
 def sample_from_ground_model(model) -> MapTextureSample | None:
@@ -345,6 +388,8 @@ def sample_from_ground_model(model) -> MapTextureSample | None:
         source_key=source_key,
         fit=False,
         color=_mean_rgb(rgb),
+        model_id=int(getattr(model, "id", 0) or 0) or None,
+        _fingerprint=_model_fingerprint(model),
     )
 
 
@@ -570,15 +615,17 @@ def apply_sample_to_building(
     *,
     checkpoint: bool = True,
     max_px: int = DEFAULT_MAX_PX,
+    follow: bool | None = None,
 ) -> bool:
     """Apply *sample* to building *bid*'s *surface* ('roof', 'wall'/'walls', 'floor', or 'all').
 
     - For ``sample.kind == "projected_map"``: crops the exact orthographic pixels for the
       building's roof XY bounds (including overhanging ``b.roof``), rolls with
-      ``automodel.tiled_for_world_uv`` for exact 1:1 world-UV alignment, and assigns a
-      ``SurfaceTexture``. Works 100% offline!
-    - For ``sample.kind == "material"``: assigns tiled ``SurfaceTexture``.
-    - For ``sample.kind == "color"``: assigns a per-building solid-colour ``SurfaceTexture``.
+      ``automodel.tiled_for_world_uv`` for exact 1:1 world-UV alignment, assigns a
+      ``SurfaceTexture``, and marks ``(bid, surface)`` for live GeoTIFF tracking (unless
+      *follow* is False). Works 100% offline!
+    - For ``sample.kind == "material"``: assigns tiled ``SurfaceTexture`` and clears GeoTIFF tracking.
+    - For ``sample.kind == "color"``: assigns a per-building solid-colour ``SurfaceTexture`` and clears tracking.
 
     Respects locked buildings (returns False). Creates one undo checkpoint when *checkpoint* is True.
     """
@@ -595,6 +642,7 @@ def apply_sample_to_building(
     if hasattr(project, "locked_items") and b.id in project.locked_items()[0]:
         return False
 
+    bounds = None
     if sample.kind == "projected_map":
         bounds = _building_roof_bounds(b)
         if bounds is None:
@@ -625,9 +673,29 @@ def apply_sample_to_building(
 
     if checkpoint:
         project.checkpoint()
-    slot = project.building_textures.setdefault(int(b.id), {})
+    bid_i = int(b.id)
+    slot = project.building_textures.setdefault(bid_i, {})
     for k in surfs:
         slot[k] = tex
+    if sample.kind == "projected_map":
+        if follow is not False and hasattr(project, "set_geotiff_follow"):
+            project.set_geotiff_follow(bid_i, surfs, True)
+            if sample._fingerprint is not None and bounds is not None:
+                tex_cache = project.__dict__.setdefault("_geotiff_tex_cache", {})
+                bounds_key = tuple(round(float(v), 6) for v in bounds)
+                for k in surfs:
+                    tex_cache[(bid_i, k)] = (sample._fingerprint, bounds_key, id(tex))
+        elif follow is False and hasattr(project, "clear_geotiff_follow"):
+            project.clear_geotiff_follow(bid_i, surfs)
+    elif hasattr(project, "clear_geotiff_follow"):
+        project.clear_geotiff_follow(bid_i, surfs)
+    fov = getattr(project, "building_face_textures", {}).get(bid_i)
+    if fov and hasattr(project, "_face_key_kind"):
+        surf_set = set(surfs)
+        for fk in [fk for fk in list(fov) if project._face_key_kind(bid_i, fk) in surf_set]:
+            fov.pop(fk, None)
+        if not fov:
+            project.building_face_textures.pop(bid_i, None)
     return True
 
 
@@ -852,3 +920,117 @@ def retexture_selection_from_map(
 
     source_label = ", ".join(used_labels) if used_labels else samples[0].label
     return {"buildings": n_b, "models": n_m, "source": source_label}
+
+
+# --------------------------------------------------------------------------- live GeoTIFF texture follow
+def refresh_geotiff_textures(
+    project,
+    bids=None,
+    *,
+    force: bool = False,
+    max_px: int = DEFAULT_MAX_PX,
+) -> int:
+    """Keep all tracked GeoTIFF-following building surfaces aligned 1:1 with the GeoTIFF/map underneath.
+
+    Fast & cached: idle calls with unchanged GeoTIFF models and unchanged building XY bounds cost ~0 ms.
+    Never creates undo checkpoints and never clobbers wall textures or per-face overrides.
+    Returns the number of ``(bid, surface)`` texture slots updated.
+    """
+    from .project import SurfaceTexture
+
+    if project is None:
+        return 0
+    if not force and not getattr(project, "auto_geotiff_follow", True):
+        return 0
+    follow_map = getattr(project, "geotiff_follow_surfaces", None)
+    if not follow_map:
+        return 0
+
+    if bids is None:
+        target_bids = list(follow_map.keys())
+    else:
+        target_bids = [int(i) for i in bids if int(i) in follow_map]
+    if not target_bids:
+        return 0
+
+    ground_models = find_ground_map_models(project)
+    if not ground_models:
+        return 0
+
+    tex_cache = project.__dict__.setdefault("_geotiff_tex_cache", {})
+    sample_cache = project.__dict__.setdefault("_geotiff_sample_cache", {})
+
+    # Build/reuse cached MapTextureSamples keyed by (model.id, fingerprint)
+    active_mids = {int(getattr(m, "id", 0) or 0) for m in ground_models}
+    for k in [k for k in sample_cache if k[0] not in active_mids]:
+        sample_cache.pop(k, None)
+
+    entries: list[tuple[tuple, MapTextureSample]] = []
+    for m in ground_models:
+        mid = int(getattr(m, "id", 0) or 0)
+        fp = _model_fingerprint(m)
+        skey = (mid, fp)
+        sample = sample_cache.get(skey)
+        if sample is None:
+            # Drop older fingerprints for the same model id
+            for old_k in [k for k in sample_cache if k[0] == mid]:
+                sample_cache.pop(old_k, None)
+            sample = sample_from_ground_model(m)
+            if sample is not None:
+                sample._fingerprint = fp
+                sample_cache[skey] = sample
+        if sample is not None:
+            entries.append((fp, sample))
+    if not entries:
+        return 0
+
+    samples_only = [s for _fp, s in entries]
+    fp_by_sample = {id(s): fp for fp, s in entries}
+
+    updated = 0
+    for bid in target_bids:
+        surfs = follow_map.get(bid)
+        if not surfs:
+            continue
+        b = project.building(bid)
+        if b is None:
+            follow_map.pop(bid, None)
+            for ck in [k for k in tex_cache if k[0] == bid]:
+                tex_cache.pop(ck, None)
+            continue
+        bounds = _building_roof_bounds(b)
+        if bounds is None:
+            continue
+        chosen = _best_sample_for_bounds(samples_only, bounds)
+        chosen_fp = fp_by_sample[id(chosen)]
+        bounds_key = tuple(round(float(v), 6) for v in bounds)
+
+        b_slot = project.building_textures.get(bid, {})
+        dirty_surfs = []
+        for surf in sorted(surfs):
+            existing = b_slot.get(surf)
+            cache_key = (bid, surf)
+            if not force and existing is not None and tex_cache.get(cache_key) == (chosen_fp, bounds_key, id(existing)):
+                continue
+            dirty_surfs.append(surf)
+        if not dirty_surfs:
+            continue
+
+        crop = project_crop_for_bounds(chosen, bounds, max_px=max_px)
+        if crop is None:
+            continue
+        x0, y0, x1, y1 = bounds
+        w, h = x1 - x0, y1 - y0
+        rolled = tiled_for_world_uv(crop, x0, y0, w, h)
+        tex_name = (
+            mapphoto.NAMES[chosen.source_key]
+            if chosen.source_key in mapphoto.NAMES
+            else (chosen.label or "Projected map")
+        )
+        tex = SurfaceTexture(rolled, float(w), float(h), tex_name)
+        slot = project.building_textures.setdefault(bid, {})
+        for surf in dirty_surfs:
+            slot[surf] = tex
+            tex_cache[(bid, surf)] = (chosen_fp, bounds_key, id(tex))
+            updated += 1
+    return updated

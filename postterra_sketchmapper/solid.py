@@ -201,9 +201,10 @@ class CutZone:
         return self._moved(self.outline @ a[:3, :3].T + a[:3, 3], a[:3, :3], np.linalg.det(a[:3, :3]) < 0)
 
     def scaled_z(self, base: float, factor: float) -> "CutZone":
+        k = float(factor)
         out = self.outline.copy()
-        out[:, 2] = base + (out[:, 2] - base) * float(factor)
-        return self._moved(out, np.diag([1.0, 1.0, float(factor)]), False)
+        out[:, 2] = base + (out[:, 2] - base) * k
+        return self._moved(out, np.diag([1.0, 1.0, k]), k < 0)
 
     @functools.cached_property
     def _shape(self) -> tuple:
@@ -743,6 +744,79 @@ class Solid:
             if len(fs) != 2 or float(np.dot(normals[fs[0]], normals[fs[1]])) < cos:
                 out.append((a, b))
         return out
+
+    def coplanar_split_edges(self, angle_deg: float = 0.5, dist: float = 1e-3) -> list[tuple[int, int, int, int]]:
+        """Interior edges shared by exactly two distinct coplanar faces: ``[(u, v, f, g), ...]``."""
+        nf = len(self.faces)
+        if nf < 2:
+            return []
+        normals = self.normals()
+        offsets = [float(normals[f] @ self.vertices[self.faces[f][0][0]]) for f in range(nf)]
+        cos = math.cos(math.radians(angle_deg))
+        out = []
+        for (u, v), fs in self._edge_faces().items():
+            if len(fs) != 2 or fs[0] == fs[1]:
+                continue
+            f, g = (fs[0], fs[1]) if fs[0] < fs[1] else (fs[1], fs[0])
+            if float(normals[f] @ normals[g]) >= cos and abs(offsets[f] - offsets[g]) < dist:
+                out.append((int(u), int(v), int(f), int(g)))
+        return out
+
+    def erase_coplanar_edge(self, a, b, tol: float = 0.05) -> "Solid | None":
+        """Erase the interior coplanar split edge matching segment *(a, b)* (within *tol* metres) and heal the
+        two coplanar faces on either side back into one surface. Returns the healed Solid (with redundant
+        collinear vertices removed), or ``None`` if no coplanar split edge matches."""
+        edges = self.coplanar_split_edges()
+        if not edges:
+            return None
+        pa = np.asarray(a, float).reshape(3)
+        pb = np.asarray(b, float).reshape(3)
+        mid = 0.5 * (pa + pb)
+        ab_len = float(np.linalg.norm(pb - pa))
+
+        def seg_dist(p, s0, s1) -> float:
+            d = s1 - s0
+            L2 = float(d @ d)
+            if L2 < 1e-18:
+                return float(np.linalg.norm(p - s0))
+            t = float(np.clip(float((p - s0) @ d) / L2, 0.0, 1.0))
+            return float(np.linalg.norm(p - (s0 + t * d)))
+
+        best = None
+        for u, v, f, g in edges:
+            pu, pv = self.vertices[u], self.vertices[v]
+            end_d = min(
+                max(float(np.linalg.norm(pu - pa)), float(np.linalg.norm(pv - pb))),
+                max(float(np.linalg.norm(pu - pb)), float(np.linalg.norm(pv - pa))),
+            )
+            score = None
+            if end_d <= tol:
+                score = (0, end_d)
+            else:
+                da = seg_dist(pa, pu, pv)
+                db = seg_dist(pb, pu, pv)
+                if max(da, db) <= tol:
+                    score = (1, max(da, db))
+                elif ab_len > 1e-9:
+                    du = seg_dist(pu, pa, pb)
+                    dv = seg_dist(pv, pa, pb)
+                    if max(du, dv) <= tol:
+                        score = (2, max(du, dv))
+                elif seg_dist(mid, pu, pv) <= tol:
+                    score = (3, seg_dist(mid, pu, pv))
+            if score is not None and (best is None or score < best[0]):
+                best = (score, f, g)
+        if best is None:
+            return None
+        _score, f, g = best
+        healed = self.merged_coplanar(pairs={(min(f, g), max(f, g))})
+        if len(healed.faces) >= len(self.faces):
+            return None
+        healed = healed._strip_collinear()
+        if self.zones is not None or self.marks:
+            marks = healed.carried_marks(self.marks) if self.marks else None
+            healed = Solid(healed.vertices, healed.faces, self.zones, marks)
+        return healed
 
     def nearest_edge(self, point, max_dist: float = np.inf, skip_floor: bool = True):
         """(a, b, distance) of the edge nearest *point*, or None if none is within *max_dist*."""
@@ -1508,14 +1582,16 @@ class Solid:
         return out
 
     def scaled_z(self, base: float, factor: float) -> "Solid":
+        k = float(factor)
         V = self.vertices.copy()
-        V[:, 2] = base + (V[:, 2] - base) * float(factor)
-        zones = None if self.zones is None else [z.scaled_z(base, factor) for z in self.zones]
+        V[:, 2] = base + (V[:, 2] - base) * k
+        faces = tuple(tuple(loop[::-1] for loop in face) for face in self.faces) if k < 0 else self.faces
+        zones = None if self.zones is None else [z.scaled_z(base, k) for z in self.zones]
         def up(P):
             P = P.copy()
-            P[:, 2] = base + (P[:, 2] - base) * float(factor)
+            P[:, 2] = base + (P[:, 2] - base) * k
             return P
-        return Solid(V, self.faces, zones, self._moved_marks(up))
+        return Solid(V, faces, zones, self._moved_marks(up))
 
     # ------------------------------------------------------------------ helpers
     def _planar(self, f: int, tol: float = 1e-4) -> bool:
@@ -1686,11 +1762,374 @@ class Solid:
                 break
         return Solid(V, faces)._compact()
 
+    # ------------------------------------------------------------------ Intersect Faces & Reverse / Orient Faces
+    def intersect_faces(self, cutter_solids) -> "Solid":
+        """Non-destructively imprint and split faces of *self* along exact intersection lines with *cutter_solids*.
+
+        *cutter_solids* may be a single ``Solid``, a ``(V, F)`` triangle mesh tuple, or an iterable of them.
+        Neither *self* nor any cutter solid is deleted; affected faces are cleanly partitioned along the intersection
+        segments so the user can inspect or erase excess portions (roof valleys, dormers, pitched wall cuts).
+        """
+        return intersect_faces(self, cutter_solids)
+
+    def reverse_face(self, f: int) -> "Solid":
+        """Flip the loop winding (and therefore outward normal) of face *f*."""
+        return reverse_face(self, f)
+
+    def reverse_faces(self, faces=None) -> "Solid":
+        """Flip the loop winding of *faces* (or every face when *faces* is None)."""
+        return reverse_faces(self, faces)
+
+    def orient_faces(self) -> "Solid":
+        """Consistently orient all faces outward using connected-component edge propagation and signed volume."""
+        return orient_faces(self)
+
     def _compact(self) -> "Solid":
         used = sorted({i for face in self.faces for loop in face for i in loop})
         remap = {old: k for k, old in enumerate(used)}
         return Solid(self.vertices[used] if used else np.zeros((0, 3)),
                      [[[remap[i] for i in loop] for loop in face] for face in self.faces])
+
+
+def _tri_plane_segments(p0: np.ndarray, p1: np.ndarray, p2: np.ndarray,
+                        plane_o: np.ndarray, plane_n: np.ndarray, eps: float = 1e-7) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Exact intersection segment(s) between 3D triangle (p0, p1, p2) and plane (plane_o, plane_n)."""
+    d0 = float(np.dot(p0 - plane_o, plane_n))
+    d1 = float(np.dot(p1 - plane_o, plane_n))
+    d2 = float(np.dot(p2 - plane_o, plane_n))
+    if (d0 > eps and d1 > eps and d2 > eps) or (d0 < -eps and d1 < -eps and d2 < -eps):
+        return []
+    if abs(d0) <= eps and abs(d1) <= eps and abs(d2) <= eps:
+        segs = []
+        for a, b in ((p0, p1), (p1, p2), (p2, p0)):
+            if float(np.linalg.norm(b - a)) > 1e-6:
+                segs.append((a, b))
+        return segs
+    pts = []
+    for (pa, da), (pb, db) in (((p0, d0), (p1, d1)), ((p1, d1), (p2, d2)), ((p2, d2), (p0, d0))):
+        if abs(da) <= eps and abs(db) <= eps:
+            pts.append(pa)
+            pts.append(pb)
+        elif abs(da) <= eps:
+            pts.append(pa)
+        elif abs(db) <= eps:
+            pts.append(pb)
+        elif (da > 0.0) != (db > 0.0):
+            t = da / (da - db)
+            pts.append(pa + t * (pb - pa))
+    uniq = []
+    for pt in pts:
+        if not any(float(np.linalg.norm(pt - q)) < 1e-6 for q in uniq):
+            uniq.append(pt)
+    if len(uniq) < 2:
+        return []
+    if len(uniq) > 2:
+        best_pair, best_d = (uniq[0], uniq[1]), -1.0
+        for i in range(len(uniq)):
+            for j in range(i + 1, len(uniq)):
+                dist = float(np.linalg.norm(uniq[j] - uniq[i]))
+                if dist > best_d:
+                    best_d, best_pair = dist, (uniq[i], uniq[j])
+        uniq = list(best_pair)
+    if float(np.linalg.norm(uniq[1] - uniq[0])) <= 1e-6:
+        return []
+    return [(uniq[0], uniq[1])]
+
+
+def _extract_lines(geom, min_len: float = 1e-6) -> list[LineString]:
+    if geom is None or geom.is_empty:
+        return []
+    if isinstance(geom, LineString):
+        return [geom] if geom.length > min_len else []
+    if hasattr(geom, "geoms"):
+        out = []
+        for g in geom.geoms:
+            out.extend(_extract_lines(g, min_len))
+        return out
+    return []
+
+
+def _split_face_by_segments(poly_f: Polygon, segs_2d: list[tuple[tuple[float, float], tuple[float, float]]],
+                            tol: float = 1e-4) -> list[Polygon] | None:
+    """Partition planar 2D polygon *poly_f* along 2D line segments *segs_2d*.
+    Handles chords, T-junctions, roof valleys, and closed inner loops/islands (preserving holes).
+    Returns list of disjoint CCW Polygons covering *poly_f*, or None if no split occurred."""
+    if not segs_2d:
+        return None
+    if not poly_f.is_valid:
+        polys = _polygons(poly_f.buffer(0))
+        if not polys:
+            return None
+        poly_f = max(polys, key=lambda p: p.area)
+    poly_f = orient(poly_f, 1.0)
+    if poly_f.area <= 1e-8:
+        return None
+    bnd = poly_f.boundary
+    clip_region = poly_f.buffer(tol)
+
+    raw_ends = []
+    for a, b in segs_2d:
+        ls = LineString([a, b])
+        if ls.length <= 1e-6:
+            continue
+        inter = ls.intersection(clip_region)
+        for part in _extract_lines(inter, min_len=1e-6):
+            coords = list(part.coords)
+            for i in range(len(coords) - 1):
+                p, q = coords[i], coords[i + 1]
+                if math.hypot(q[0] - p[0], q[1] - p[1]) > 1e-6:
+                    raw_ends.append([np.array(p, float), np.array(q, float)])
+    if not raw_ends:
+        return None
+
+    # Snap endpoints near the face boundary onto the exact boundary so chords close cleanly
+    for pair in raw_ends:
+        for idx in (0, 1):
+            pt = Point(float(pair[idx][0]), float(pair[idx][1]))
+            if bnd.distance(pt) <= tol:
+                snapped = bnd.interpolate(bnd.project(pt))
+                pair[idx] = np.array([snapped.x, snapped.y], float)
+
+    # Weld nearby segment endpoints to each other so chains / closed inner loops seal cleanly
+    anchors: list[np.ndarray] = []
+    for pair in raw_ends:
+        for idx in (0, 1):
+            p = pair[idx]
+            matched = None
+            for anc in anchors:
+                if float(np.hypot(p[0] - anc[0], p[1] - anc[1])) <= tol:
+                    matched = anc
+                    break
+            if matched is None:
+                anchors.append(p)
+            else:
+                pair[idx] = matched
+
+    lines = [bnd]
+    for p, q in raw_ends:
+        if float(np.hypot(q[0] - p[0], q[1] - p[1])) > 1e-6:
+            lines.append(LineString([(float(p[0]), float(p[1])), (float(q[0]), float(q[1]))]))
+    if len(lines) == 1:
+        return None
+
+    noded = shapely.unary_union(lines)
+    raw_cells = [g for g in shapely.get_parts(shapely.polygonize(shapely.get_parts(noded)))
+                 if isinstance(g, Polygon) and g.is_valid and g.area > 1e-7]
+    if not raw_cells:
+        return None
+
+    # Process smallest polygons first so closed inner loops carve holes out of enclosing cells cleanly
+    covered = Polygon()
+    pieces: list[Polygon] = []
+    for cell in sorted(raw_cells, key=lambda g: g.area):
+        rem = cell.difference(covered) if not covered.is_empty else cell
+        for part in _polygons(rem, 1e-7):
+            if poly_f.contains(part.representative_point()):
+                pieces.append(orient(part, 1.0))
+        covered = shapely.union(covered, cell) if not covered.is_empty else cell
+
+    if not pieces:
+        return None
+    total_area = sum(p.area for p in pieces)
+    if abs(total_area - poly_f.area) > max(1e-4, 1e-3 * poly_f.area):
+        return None
+    if len(pieces) == 1 and len(pieces[0].interiors) == len(poly_f.interiors):
+        return None
+    return pieces
+
+
+def _cutter_mesh(item):
+    """Extract (V, F) triangle soup from a Solid or a (V, F) tuple."""
+    if item is None:
+        return None
+    if isinstance(item, Solid):
+        if not len(item.faces) or not len(item.vertices):
+            return None
+        v, f, _ = item.triangles()
+        return (v, f) if len(f) else None
+    if isinstance(item, (tuple, list)) and len(item) >= 2:
+        v = np.asarray(item[0], float).reshape(-1, 3)
+        f = np.asarray(item[1], np.int64).reshape(-1, 3)
+        return (v, f) if len(f) else None
+    return None
+
+
+def intersect_faces(target_solid: Solid, cutter_solids) -> Solid:
+    """Compute exact plane-plane intersection lines between *target_solid* faces and *cutter_solids* and
+    imprint/split affected faces non-destructively (neither solid is deleted)."""
+    if not isinstance(target_solid, Solid):
+        raise TypeError("target_solid must be a Solid")
+    if not len(target_solid.faces) or not len(target_solid.vertices):
+        return target_solid.copy()
+    if isinstance(cutter_solids, Solid) or (
+            isinstance(cutter_solids, tuple) and len(cutter_solids) == 2
+            and isinstance(cutter_solids[0], np.ndarray)):
+        raw_cutters = [cutter_solids]
+    else:
+        raw_cutters = list(cutter_solids or ())
+
+    t_lo, t_hi = target_solid.bounds
+    cutters = []
+    for item in raw_cutters:
+        if item is target_solid:
+            continue
+        mesh = _cutter_mesh(item)
+        if mesh is None:
+            continue
+        cv, cf = mesh
+        c_lo, c_hi = cv.min(axis=0), cv.max(axis=0)
+        if np.any(t_lo > c_hi + 1e-4) or np.any(t_hi < c_lo - 1e-4):
+            continue
+        tris = cv[cf]  # (M, 3, 3)
+        tri_lo = tris.min(axis=1)
+        tri_hi = tris.max(axis=1)
+        cutters.append((tris, tri_lo, tri_hi))
+    if not cutters:
+        return target_solid.copy()
+
+    normals = target_solid.normals()
+    parts: dict[int, list[Polygon]] = {}
+    for f, face in enumerate(target_solid.faces):
+        f_verts = target_solid.vertices[face[0]]
+        f_lo = f_verts.min(axis=0) - 1e-4
+        f_hi = f_verts.max(axis=0) + 1e-4
+        poly_f, o, u, v = target_solid.polygon2d(f)
+        n = normals[f]
+        segs_2d: list[tuple[tuple[float, float], tuple[float, float]]] = []
+        for tris, tri_lo, tri_hi in cutters:
+            mask = np.all(tri_hi >= f_lo, axis=1) & np.all(tri_lo <= f_hi, axis=1)
+            for idx in np.flatnonzero(mask):
+                p0, p1, p2 = tris[idx]
+                for a3, b3 in _tri_plane_segments(p0, p1, p2, o, n):
+                    da, db = a3 - o, b3 - o
+                    segs_2d.append(((float(da @ u), float(da @ v)), (float(db @ u), float(db @ v))))
+        if not segs_2d:
+            continue
+        split = _split_face_by_segments(poly_f, segs_2d)
+        if split is not None:
+            parts[f] = split
+
+    if not parts:
+        return target_solid.copy()
+    out = target_solid._replace_faces(parts)
+    if target_solid.zones is not None:
+        out = out.with_zones(target_solid.zones)
+    marks = out.carried_marks(target_solid.marks)
+    if marks is not None:
+        out = out.with_marks(marks)
+    return out
+
+
+def reverse_face(solid: Solid, f: int) -> Solid:
+    """Flip the loop winding of face *f* on *solid*, inverting its normal."""
+    if not isinstance(solid, Solid):
+        raise TypeError("solid must be a Solid")
+    fi = int(f)
+    if fi < 0 or fi >= len(solid.faces):
+        raise FaceError(f"Face index {fi} out of range (0..{len(solid.faces) - 1}).")
+    new_faces = [
+        [list(lp[::-1]) for lp in face] if i == fi else [list(lp) for lp in face]
+        for i, face in enumerate(solid.faces)
+    ]
+    return Solid(solid.vertices.copy(), new_faces, solid.zones, solid.marks)
+
+
+def reverse_faces(solid: Solid, faces=None) -> Solid:
+    """Flip the loop winding of the given *faces* (or all faces when *faces* is None)."""
+    if not isinstance(solid, Solid):
+        raise TypeError("solid must be a Solid")
+    if not solid.faces:
+        return solid.copy()
+    if faces is None:
+        sel = set(range(len(solid.faces)))
+    else:
+        sel = {int(i) for i in faces}
+        for fi in sel:
+            if fi < 0 or fi >= len(solid.faces):
+                raise FaceError(f"Face index {fi} out of range (0..{len(solid.faces) - 1}).")
+    if not sel:
+        return solid.copy()
+    new_faces = [
+        [list(lp[::-1]) for lp in face] if i in sel else [list(lp) for lp in face]
+        for i, face in enumerate(solid.faces)
+    ]
+    return Solid(solid.vertices.copy(), new_faces, solid.zones, solid.marks)
+
+
+def orient_faces(solid: Solid) -> Solid:
+    """Consistently orient all faces of *solid* outward using edge-consistency BFS and signed volume."""
+    if not isinstance(solid, Solid):
+        raise TypeError("solid must be a Solid")
+    nf = len(solid.faces)
+    if nf == 0:
+        return solid.copy()
+
+    # Map undirected edge (min, max) -> list of (face_idx, +1 if a<b else -1)
+    edge_uses: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for fi, face in enumerate(solid.faces):
+        for loop in face:
+            for a, b in _pairs(loop):
+                if a == b:
+                    continue
+                if a < b:
+                    edge_uses.setdefault((a, b), []).append((fi, 1))
+                else:
+                    edge_uses.setdefault((b, a), []).append((fi, -1))
+
+    adj: list[list[tuple[int, bool]]] = [[] for _ in range(nf)]
+    for uses in edge_uses.values():
+        if len(uses) == 2 and uses[0][0] != uses[1][0]:
+            (f1, d1), (f2, d2) = uses
+            # Manifold adjacent faces must traverse shared edge in opposite directions;
+            # if d1 == d2, one face must be flipped relative to the other.
+            same_dir = (d1 == d2)
+            adj[f1].append((f2, same_dir))
+            adj[f2].append((f1, same_dir))
+
+    visited = [False] * nf
+    flip = [False] * nf
+    for seed in range(nf):
+        if visited[seed]:
+            continue
+        comp = [seed]
+        visited[seed] = True
+        flip[seed] = False
+        q_idx = 0
+        while q_idx < len(comp):
+            cur = comp[q_idx]
+            q_idx += 1
+            for nb, must_differ in adj[cur]:
+                if not visited[nb]:
+                    visited[nb] = True
+                    flip[nb] = (not flip[cur]) if must_differ else flip[cur]
+                    comp.append(nb)
+
+        comp_faces = [
+            [list(lp[::-1]) for lp in solid.faces[f]] if flip[f] else [list(lp) for lp in solid.faces[f]]
+            for f in comp
+        ]
+        comp_solid = Solid(solid.vertices, comp_faces)
+        vol = comp_solid.volume()
+        if comp_solid.is_closed() or abs(vol) > 1e-6:
+            invert_comp = vol < 0.0
+        else:
+            verts_used = sorted({i for f in comp for lp in solid.faces[f] for i in lp})
+            center = solid.vertices[verts_used].mean(axis=0) if verts_used else np.zeros(3)
+            score = 0.0
+            for idx_local in range(len(comp)):
+                n_f = comp_solid.normal(idx_local)
+                c_f = comp_solid.centroid(idx_local)
+                score += comp_solid.area(idx_local) * float(np.dot(n_f, c_f - center))
+            invert_comp = score < 0.0
+        if invert_comp:
+            for f in comp:
+                flip[f] = not flip[f]
+
+    new_faces = [
+        [list(lp[::-1]) for lp in solid.faces[f]] if flip[f] else [list(lp) for lp in solid.faces[f]]
+        for f in range(nf)
+    ]
+    return Solid(solid.vertices.copy(), new_faces, solid.zones, solid.marks)
 
 
 def _flat_faces_tagged(V: np.ndarray, F: np.ndarray, tags: np.ndarray, merge_tags: set,

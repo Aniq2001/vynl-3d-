@@ -253,7 +253,8 @@ def _build_ruby_error(src: Path, rb_files: list[str]) -> UnsupportedRubyExtensio
         "PostTerra SketchMapper uses native Python extensions (.ptx, .zip, or .py) instead of Ruby.\n"
         "Many popular SketchUp extensions are already built in under Extensions: "
         "Solid Inspector, RoundCorner & Bevel, Pipe & Copy Along Path, Curtain Wall & Lattice, "
-        "1001bit Architectural Tools, CleanUp³, Selection Toys, and Material Area & Volume Calculator.\n"
+        "1001bit Architectural Tools, CleanUp³, Selection Toys, Material Area & Volume Calculator, "
+        "Joint Push Pull, JHS Powerbar, and Kitchen & Interior Designer.\n"
         "You can also create custom Python tools via Extensions -> Developer -> Create Sample Plugin "
         "or run scripts directly in the Python Console."
     )

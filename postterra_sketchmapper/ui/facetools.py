@@ -415,6 +415,91 @@ class FaceTools:
         return None if best is None else best[1:]
 
     # ------------------------------------------------------------------ Rectangle on a face, Line, Offset
+    def _face_rect_snap(self, fd, p):
+        """Snap 3D point *p* on face *fd* to coplanar wall guides & face references.
+
+        Priority within face snap tolerance:
+        1. Guide Intersection (``"Intersection"``) — Guide × Guide and Guide × Face boundary
+        2. Guide Point (``"Guide Point"``)
+        3. Face Endpoint / Midpoint (``"Endpoint"`` / ``"Midpoint"``)
+        4. On Guide (``"On Guide"``)
+        5. Fallback: raw *p* with ``None`` label (normal grid stepping applies).
+        """
+        from .sketchtools import face_guides_2d
+
+        p3 = np.asarray(p, float)[:3]
+        if fd is None or "solid" not in fd or "face" not in fd:
+            return p3, None
+        poly, o, u, v, q = self._face_2d(fd, p3)
+        q2 = np.array([q.x, q.y], float)
+        tol = self._line_tol(fd)
+        prj = getattr(self, "project", None)
+        guides = getattr(prj, "guides", None) or ()
+        gpts = getattr(prj, "guide_points", None) or ()
+        fg = (
+            face_guides_2d(guides, gpts, o, u, v, fd["normal"], poly_bounds=poly.bounds, poly=poly)
+            if (guides or gpts)
+            else {"lines": [], "intersections": [], "points": []}
+        )
+
+        # 1. Guide Intersection
+        best_ix = None
+        for pt in fg["intersections"]:
+            d = float(np.hypot(*(q2 - pt)))
+            if d <= tol and (best_ix is None or d < best_ix[0]):
+                best_ix = (d, pt)
+        if best_ix is not None:
+            pt = best_ix[1]
+            return o + float(pt[0]) * u + float(pt[1]) * v, "Intersection"
+
+        # 2. Guide Point
+        best_gp = None
+        for pt in fg["points"]:
+            d = float(np.hypot(*(q2 - pt)))
+            if d <= tol and (best_gp is None or d < best_gp[0]):
+                best_gp = (d, pt)
+        if best_gp is not None:
+            pt = best_gp[1]
+            return o + float(pt[0]) * u + float(pt[1]) * v, "Guide Point"
+
+        # 3. Face Endpoint / Midpoint
+        rings = [np.asarray(r.coords, float)[:, :2] for r in [poly.exterior, *poly.interiors]]
+        tol_em = min(tol, 0.20)
+        best_end = None
+        best_mid = None
+        for r in rings:
+            if len(r) < 2:
+                continue
+            pts_e = r[:-1]
+            ed = np.hypot(pts_e[:, 0] - q2[0], pts_e[:, 1] - q2[1])
+            k = int(np.argmin(ed))
+            if ed[k] <= tol_em and (best_end is None or ed[k] < best_end[0]):
+                best_end = (float(ed[k]), pts_e[k])
+            pts_m = (r[:-1] + r[1:]) / 2.0
+            md = np.hypot(pts_m[:, 0] - q2[0], pts_m[:, 1] - q2[1])
+            km = int(np.argmin(md))
+            if md[km] <= tol_em and (best_mid is None or md[km] < best_mid[0]):
+                best_mid = (float(md[km]), pts_m[km])
+        if best_end is not None and (best_mid is None or best_end[0] <= best_mid[0] + 0.15 * tol_em):
+            pt = best_end[1]
+            return o + float(pt[0]) * u + float(pt[1]) * v, "Endpoint"
+        if best_mid is not None:
+            pt = best_mid[1]
+            return o + float(pt[0]) * u + float(pt[1]) * v, "Midpoint"
+
+        # 4. On Guide (orthogonal projection onto nearest coplanar wall guide)
+        best_g = None
+        for gp, gu in fg["lines"]:
+            proj = gp + float(np.dot(q2 - gp, gu)) * gu
+            d = float(np.hypot(*(q2 - proj)))
+            if d <= tol and (best_g is None or d < best_g[0]):
+                best_g = (d, proj)
+        if best_g is not None:
+            pt = best_g[1]
+            return o + float(pt[0]) * u + float(pt[1]) * v, "On Guide"
+
+        return p3, None
+
     def _face_rect_click(self, x, y):
         """Rectangle tool: True/False when the click was about a face, None to draw on the ground as before."""
         fd = self._face_draw
@@ -425,7 +510,8 @@ class FaceTools:
             if fd is None:
                 return None
             centre = bool(getattr(self, "_alt_held", lambda: False)())  # Alt: from the centre (ui/freerect.py)
-            fd.update(mode="rect", start=fd["pos"], centre=centre)
+            start_pt, start_snap = self._face_rect_snap(fd, fd["pos"])
+            fd.update(mode="rect", start=start_pt, start_snap=start_snap, centre=centre)
             self._face_draw = fd
             self._hint(("From the centre: click a corner on the same face" if centre else
                         "Click the opposite corner on the same face") + ", or type width,height · Esc cancels")
@@ -436,11 +522,15 @@ class FaceTools:
         return self._finish_face_rect(self._face_rect_size(fd, p))
 
     def _face_rect_size(self, fd, p):
+        snapped, snap_lbl = self._face_rect_snap(fd, p)
+        fd["snap_label"] = snap_lbl
+        fd["snap_pt"] = snapped
         u, v = face_axes(fd["normal"])
-        du, dv = float(np.dot(p - fd["start"], u)), float(np.dot(p - fd["start"], v))
-        step = self._snap_step()
-        if step:
-            du, dv = round(du / step) * step, round(dv / step) * step
+        du, dv = float(np.dot(snapped - fd["start"], u)), float(np.dot(snapped - fd["start"], v))
+        if snap_lbl is None:
+            step = self._snap_step()
+            if step:
+                du, dv = round(du / step) * step, round(dv / step) * step
         return du, dv
 
     @staticmethod
@@ -495,7 +585,7 @@ class FaceTools:
         if p is None:
             return False
         if mode == "line":
-            return self._line_click(fd, p)
+            return self._line_click(fd, p, screen=(x, y))
         d = self._offset_distance(fd, p)
         if not d:
             return False
@@ -551,8 +641,54 @@ class FaceTools:
             msg += " · R: a level line round every wall at this height"
         self._hint(msg + " · Esc cancels")
 
-    def _line_click(self, fd, p):
+    def _face_line_close_hit(self, fd, p, screen=None) -> bool:
+        """True when the on-face Line cursor *p* is magnetically close to the starting point to close a loop."""
+        path = fd.get("path") if fd else None
+        if not path or len(path) < 3 or p is None:
+            return False
+        first = np.asarray(path[0], float)
+        last = np.asarray(path[-1], float)
+        cur = np.asarray(p, float)
+        edge_world = float(np.linalg.norm(first - last))
+        if edge_world < 1e-4:
+            return False
+        dist_world = float(np.linalg.norm(cur - first))
+        dist_last = float(np.linalg.norm(cur - last))
+        if dist_world <= 1e-6:
+            return True
+
+        if screen is not None and hasattr(self, "_pp_make_projector"):
+            ren = self._renderer_at(*screen) if hasattr(self, "_renderer_at") else getattr(getattr(self, "plotter", None), "renderer", None)
+            proj = self._pp_make_projector(ren)
+            if proj is not None:
+                interactor = getattr(getattr(self, "plotter", None), "interactor", None)
+                dpr = max(1.0, float(interactor.devicePixelRatioF() or 1.0)) if interactor is not None else 1.0
+                lift = np.asarray(fd["normal"], float) * 0.03
+                world_pts = np.array([cur, first, first + lift, last + lift], dtype=np.float64)
+                sxy, front = proj(world_pts)
+                scr = np.asarray(screen, float)[:2]
+                if (len(front) == 4 and np.all(front[:3]) and np.all(np.isfinite(sxy[:3]))
+                        and float(np.linalg.norm(sxy[0] - scr)) <= 4.0 * dpr):
+                    d_px = min(float(np.linalg.norm(scr - sxy[1])), float(np.linalg.norm(scr - sxy[2])))
+                    if bool(front[3]) and np.all(np.isfinite(sxy[3])):
+                        edge_px = float(np.linalg.norm(sxy[2] - sxy[3]))
+                        d_last_px = float(np.linalg.norm(scr - sxy[3]))
+                    else:
+                        edge_px = 1e6
+                        d_last_px = 1e6
+                    max_px = min(14.0 * dpr, max(4.0 * dpr, 0.45 * edge_px))
+                    return bool(d_px <= max_px and d_px < d_last_px and dist_last > 1e-4)
+
+        max_world = min(self._line_tol(fd), 0.45 * edge_world)
+        return bool(dist_world <= max_world and dist_world < dist_last)
+
+    def _line_click(self, fd, p, screen=None):
         path = fd["path"]
+        if self._face_line_close_hit(fd, p, screen=screen):  # back to the start: a shape
+            self._cancel_drawing()
+            return self._face_edit(lambda: self.project.draw_on_face(fd["bid"], fd["pos"], fd["normal"], path),
+                                   f"A {len(path)}-sided shape drawn on the face · Push/Pull (P) it in or out, or "
+                                   "Move (M) or Rotate (Q) it on the face")
         q, kind = self._line_point(fd, p, path[-1])
         if q is None:
             self._hint("Keep the line on the face it started on · Esc cancels")
@@ -661,19 +797,35 @@ class FaceTools:
             return
         lift = fd["normal"] * 0.03  # just in front of the face
         if fd["mode"] == "rect":
-            a, du, dv = self._face_rect_corner(fd, *self._face_rect_size(fd, p))  # from the centre with Alt
+            du, dv = self._face_rect_size(fd, p)
+            a, du, dv = self._face_rect_corner(fd, du, dv)  # from the centre with Alt
             u, v = face_axes(fd["normal"])
             a = a + lift
             ring = np.array([a, a + du * u, a + du * u + dv * v, a + dv * v, a])
-            self._show_preview([ring], [a + (du * u + dv * v) / 2], [f"{abs(du):.2f} × {abs(dv):.2f} m"])
+            snap_lbl = fd.get("snap_label")
+            snap_pt = fd.get("snap_pt")
+            lbl = f"{abs(du):.2f} × {abs(dv):.2f} m"
+            lines = [ring]
+            if snap_lbl is not None and snap_pt is not None:
+                lbl = f"{lbl} · {snap_lbl}"
+                c = np.asarray(snap_pt, float) + lift
+                r = 0.14
+                lines.append(np.array([c + r * u, c + r * v, c - r * u, c - r * v, c + r * u], float))
+            self._show_preview(lines, [a + (du * u + dv * v) / 2], [lbl])
         elif fd["mode"] == "line":
             path = fd["path"]
-            end, _kind = self._line_point(fd, p, path[-1])
-            if end is None:
-                end = p
+            closing = self._face_line_close_hit(fd, p, screen=(x, y))
+            if closing:
+                end = path[0]
+            else:
+                end, _kind = self._line_point(fd, p, path[-1])
+                if end is None:
+                    end = p
             pts = np.vstack([*path, end]) + lift
             a, b = pts[-2], pts[-1]
-            self._show_preview([pts], [(a + b) / 2], [f"{np.linalg.norm(b - a):.2f} m"])
+            length = float(np.linalg.norm(b - a))
+            label = f"Close · {length:.2f} m" if closing else f"{length:.2f} m"
+            self._show_preview([pts], [(a + b) / 2], [label])
         else:
             d = self._offset_distance(fd, p)
             if not d:
@@ -930,9 +1082,20 @@ class FaceTools:
         if d.get("roof_solid"):  # solid push/pull directly on b.roof.solid (edited/cut/vertical/angled roof face)
             return self._roof_solid_push_update(d, t)
         if d["kind"] == "face":  # only drawn while the mouse moves (one building); _face_drag_commit makes it
-            from ..outlines import solid_mesh
+            from .. import roofs
+            from ..outlines import extrude_buildings, solid_mesh
+            from ..project import _solid_of, _with_solid
 
             bid = d["ids"][0]
+            b0 = d["base"]["buildings"].get(bid) if d.get("base") else prj.building(bid)
+            if d.get("push_dir") is None and b0 is not None and b0.roof is not None:
+                v, f, k, s = prj.face_push_preview(bid, d["pos"], d["normal"], t, base=d["base"],
+                                                   soft=d.get("soft"), copy=d.get("pushcopy", False))
+                d["t"] = t
+                if t:
+                    d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way the face was dragged
+                self._live_show(bid, v, f, k, solid=s)
+                return self._face_push_status(d, t)
             s0 = prj.view_solid(bid, base=d["base"])  # its walls and its roof piece, as before the drag
             if d.get("push_dir") is not None:
                 s = push_solid_face(s0, d["pos"], d["normal"], t, soft=None,
@@ -971,7 +1134,7 @@ class FaceTools:
             )
         else:
             self.project.push_pull_face(bid, d["pos"], d["normal"], value, checkpoint=False, base=d["base"],
-                                        soft=d.get("soft"), copy=copy)
+                                        soft=d.get("soft"), copy=copy, roof_alone=bool(d.get("roof_alone", False)))
         d["t"] = value
         return self._face_moved(d, value, exactly)
 
@@ -985,7 +1148,7 @@ class FaceTools:
             d["roof_solid"] = True
             return self._apply_face_push(d, value, exactly)
         self.project.push_pull_face(bid, d["pos"], d["normal"], value, checkpoint=False, base=d["base"],
-                                    soft=d.get("soft"), copy=False)
+                                    soft=d.get("soft"), copy=False, roof_alone=True)
         d["t"] = value
         words = getattr(self, "_roof_push_words", None)
         return words(d, value, exactly) if words is not None else self._face_moved(d, value, exactly)

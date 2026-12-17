@@ -132,16 +132,16 @@ class CommandLineEdit(QtWidgets.QLineEdit):
         self.setCompleter(comp)
 
     def event(self, e):
-        if e.type() == QtCore.QEvent.ShortcutOverride and e.key() in (
-                Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape, Qt.Key_Up, Qt.Key_Down, Qt.Key_Space):
+        if e.type() == QtCore.QEvent.ShortcutOverride and (
+                e.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape, Qt.Key_Up, Qt.Key_Down)
+                or (e.key() == Qt.Key_Space and bool(self.text().strip()))):
             e.accept()
             return True
         return super().event(e)
 
     def keyPressEvent(self, e):
         key = e.key()
-        if key in (Qt.Key_Return, Qt.Key_Enter) or (key == Qt.Key_Space and not self.text().strip()
-                                                    and not e.modifiers()):
+        if key in (Qt.Key_Return, Qt.Key_Enter):
             text = self.text()
             if text.strip():
                 self.history.append(text.strip())
@@ -199,7 +199,7 @@ class CommandBar(QtWidgets.QWidget):
         self.prompt.setStyleSheet("font-weight: 600;")
         self.edit = CommandLineEdit()
         self.edit.setFont(mono)
-        self.edit.setPlaceholderText("Type a command (HELP lists them) or a point like 10,5 · Space jumps here")
+        self.edit.setPlaceholderText("Type a command (HELP lists them) or a point like 10,5 · Ctrl+Space jumps here")
         row.addWidget(self.history_btn)
         row.addWidget(self.prompt)
         row.addWidget(self.edit, 1)
@@ -858,10 +858,21 @@ class CadTools:
         wants_point = ask is not None and ask.kind in ("point", "points", "angle")
         if not (drawing or wants_point):
             changed = False
-            if self._marker_key is not None:
+            actors = self.plotter.actors
+            if (self._marker_key is not None
+                    or "osnap_marker" in actors
+                    or "osnap_label-labels" in actors):
                 self._clear_marker()
                 changed = True
-            if getattr(self, "_infer_render_key", None) is not None and hasattr(self, "_infer_clear"):
+            if ((getattr(self, "_axis_key", None) is not None
+                 or "axis_guide" in actors
+                 or "axis_label-labels" in actors)
+                    and hasattr(self, "_clear_axis_guide")):
+                self._clear_axis_guide()
+                changed = True
+            if ((getattr(self, "_infer_render_key", None) is not None
+                 or "infer_label-labels" in actors)
+                    and hasattr(self, "_infer_clear")):
                 self._infer_clear(render=False)
                 changed = True
             if changed:
@@ -889,7 +900,7 @@ class CadTools:
                 changed = True
             if getattr(self, "_axis_key", None) is not None:
                 self._axis_key = None
-                for name in ("axis_guide", "axis_label"):
+                for name in ("axis_guide", "axis_label", "axis_label-labels"):
                     self.plotter.remove_actor(name, render=False)
                 changed = True
             changed = self._infer_render(infer_res, z_surf, (x, y)) or changed
@@ -924,9 +935,66 @@ class CadTools:
         """Where a click at ground point *xy* really goes: smart inference / object snap, else grid snap & Ortho."""
         snap = None
         self._axis_hit = None
+        self._poly_closing = False
         lock = self._axis_lock_now(base) if base is not None and hasattr(self, "_axis_lock_now") else None
         infer_res = None
         is_rect_far = base is not None and getattr(self, "click_mode", None) == "rect" and not self.command_running
+
+        close_pt = self._poly_close_hit(xy, screen) if hasattr(self, "_poly_close_hit") else None
+        if close_pt is not None and lock is not None and base is not None:
+            on_lock = np.asarray(self._on_axis_line(base, close_pt, lock), float)[:2]
+            if float(np.linalg.norm(on_lock - close_pt)) > 1e-3:
+                close_pt = None
+        if close_pt is not None:
+            infer_lock = getattr(self, "_infer_lock", None)
+            if infer_lock is not None and not self.ortho_on and lock is None:
+                lo = np.asarray(infer_lock.origin, float)[:2]
+                ld = np.asarray(infer_lock.direction, float)[:2]
+                proj_p = lo + ld * float(np.dot(close_pt - lo, ld))
+                if float(np.linalg.norm(proj_p - close_pt)) > 1e-3:
+                    close_pt = None
+        if close_pt is not None:
+            self._poly_closing = True
+            pt = (float(close_pt[0]), float(close_pt[1]))
+            out = np.array(pt, float)
+            snap = cad.Snap(kind=cad.ENDPOINT, point=pt)
+            if getattr(self, "inference_on", True) and hasattr(self, "_infer_result"):
+                from .. import inference as inf
+
+                guides = ()
+                if base is not None:
+                    b2 = np.asarray(base, float)[:2]
+                    d = out - b2
+                    dist = float(np.linalg.norm(d))
+                    if dist > 1e-6:
+                        u_dir = d / dist
+                        tol_sin = math.sin(math.radians(inf.INFER_TOL_DEG))
+                        ang = self._infer_axes_angle() if hasattr(self, "_infer_axes_angle") else 0.0
+                        rad = math.radians(ang)
+                        ux = np.array([math.cos(rad), math.sin(rad)], float)
+                        uy = np.array([-math.sin(rad), math.cos(rad)], float)
+                        if abs(float(u_dir[0] * ux[1] - u_dir[1] * ux[0])) <= tol_sin:
+                            guides = (inf.InferenceGuide("axis_x", (float(b2[0]), float(b2[1])), pt, inf.INFER_COLORS["axis_x"]),)
+                        elif abs(float(u_dir[0] * uy[1] - u_dir[1] * uy[0])) <= tol_sin:
+                            guides = (inf.InferenceGuide("axis_y", (float(b2[0]), float(b2[1])), pt, inf.INFER_COLORS["axis_y"]),)
+                        elif len(getattr(self, "_draw_pts", ())) >= 2:
+                            prev_vec = np.asarray(self._draw_pts[-1], float)[:2] - np.asarray(self._draw_pts[-2], float)[:2]
+                            plen = float(np.linalg.norm(prev_vec))
+                            if plen > 1e-6:
+                                p_unit = prev_vec / plen
+                                if abs(float(np.dot(u_dir, p_unit))) <= tol_sin:
+                                    guides = (inf.InferenceGuide("perpendicular", (float(b2[0]), float(b2[1])), pt, inf.INFER_COLORS["perpendicular"]),)
+                self._infer_result = inf.InferenceResult(
+                    point=pt,
+                    kind="end",
+                    label="Start Point · Close",
+                    color=inf.INFER_COLORS["end"],
+                    guides=guides,
+                )
+            elif hasattr(self, "_infer_result"):
+                self._infer_result = None
+            self._snap_hit = snap
+            return out, snap
 
         if getattr(self, "inference_on", True) and hasattr(self, "_infer_resolve_ground"):
             prev_dir = None
@@ -1093,27 +1161,36 @@ class CadTools:
             lb, lm = self.project.hidden_items()
             hb |= set(lb)
             hm |= set(lm)
+        if hasattr(self, "edit_hidden_context"):
+            eb, em = self.edit_hidden_context()
+            hb |= set(eb)
+            hm |= set(em)
         return hb, hm
 
     def _show_marker(self, snap, z, screen) -> bool:
-        key = None if snap is None else (snap.kind, round(snap.point[0], 4), round(snap.point[1], 4))
+        closing = bool(getattr(self, "_poly_closing", False))
+        label = None if snap is None else ("Start Point · Close" if closing else cad.SNAP_LABELS.get(snap.kind, snap.kind))
+        key = None if snap is None else (snap.kind, round(snap.point[0], 4), round(snap.point[1], 4), label)
         if key == self._marker_key:
             return False
         self._marker_key = key
         self.plotter.remove_actor("osnap_marker", render=False)
         self.plotter.remove_actor("osnap_label", render=False)
+        if "osnap_label-labels" in self.plotter.actors:
+            self.plotter.remove_actor("osnap_label-labels", render=False)
         if snap is not None:
             s = self._pick_tolerance(screen, 7)
-            actor = self.plotter.add_mesh(_lines(_marker(snap.kind, *snap.point, z + 0.003, s)), color=SNAP_COLOUR,
+            colour = "#22c55e" if closing else SNAP_COLOUR
+            actor = self.plotter.add_mesh(_lines(_marker(snap.kind, *snap.point, z + 0.003, s)), color=colour,
                                           line_width=3, pickable=False, name="osnap_marker", reset_camera=False,
-                                          lighting=False)
+                                          lighting=False, render=False)
             if hasattr(self, "_pull_line_in_front"):
                 self._pull_line_in_front(actor)
             self.plotter.add_point_labels(np.array([[snap.point[0], snap.point[1], z + 0.003]]),
-                                          [cad.SNAP_LABELS.get(snap.kind, snap.kind)], name="osnap_label",
-                                          font_size=11, text_color="white", shape_color=SNAP_COLOUR,
+                                          [label], name="osnap_label",
+                                          font_size=11, text_color="white", shape_color=colour,
                                           shape_opacity=0.9, show_points=False, always_visible=True,
-                                          reset_camera=False)
+                                          reset_camera=False, render=False)
             sounds = getattr(self, "sounds", None)
             if sounds is not None:
                 sounds.play("tick")
@@ -1123,6 +1200,8 @@ class CadTools:
         self._marker_key = None
         self.plotter.remove_actor("osnap_marker", render=False)
         self.plotter.remove_actor("osnap_label", render=False)
+        if "osnap_label-labels" in self.plotter.actors:
+            self.plotter.remove_actor("osnap_label-labels", render=False)
 
     def _show_cmd_preview(self, lines, label_at, label):
         actor = self.plotter.add_mesh(_lines(lines), color="#00e5ff", line_width=3, pickable=False, name="cmd_preview",
@@ -1309,7 +1388,8 @@ class CadTools:
             raise CadInputError("The height must be more than 0")
         for i, bid in enumerate(bids):
             self.project.set_building_height(bid, h, checkpoint=(i == 0))
-        self._items_after_change(bids, [], f"Height set to {cad.format_length(h)} on {len(bids)} building(s)")
+        unit = getattr(self.project, "display_unit", "m")
+        self._items_after_change(bids, [], f"Height set to {cad.format_length(h, unit=unit)} on {len(bids)} building(s)")
 
     def _cmd_move(self):
         bids, mids = yield from self._select_step()
@@ -1317,8 +1397,9 @@ class CadTools:
         to = yield _Ask("point", "Second point (or type @dx,dy or a distance)", base=base)
         d = np.asarray(to, float) - np.asarray(base, float)
         self.project.move_items(bids, mids, float(d[0]), float(d[1]), float(d[2]))
+        unit = getattr(self.project, "display_unit", "m")
         self._items_after_change(bids, mids, f"Moved {len(bids) + len(mids)} object(s) "
-                                             f"{cad.format_length(float(np.linalg.norm(d)))}")
+                                             f"{cad.format_length(float(np.linalg.norm(d)), unit=unit)}")
 
     def _cmd_copy(self):
         bids, mids = yield from self._select_step()
@@ -1400,7 +1481,8 @@ class CadTools:
             raise CadInputError("OFFSET works on building footprints: select a building")
         dist = yield _Ask("number", "Offset distance (+ grows the walls out, - pulls them in)", default=1.0)
         self.project.offset_buildings(bids, float(dist))
-        self._items_after_change(bids, [], f"Walls of {len(bids)} building(s) offset by {cad.format_length(dist)}")
+        unit = getattr(self.project, "display_unit", "m")
+        self._items_after_change(bids, [], f"Walls of {len(bids)} building(s) offset by {cad.format_length(dist, unit=unit)}")
 
     def _cmd_erase(self):
         bids, mids = yield from self._select_step()
@@ -1416,7 +1498,8 @@ class CadTools:
         a = yield _Ask("point", "First point")
         b = yield _Ask("point", "Second point", base=a)
         info = cad.distance_info(tuple(a), tuple(b))
-        self.cmd_bar.log(f"Distance = {cad.format_length(info['distance'], 3)} · angle {info['angle']:.1f}° · "
+        unit = getattr(self.project, "display_unit", "m")
+        self.cmd_bar.log(f"Distance = {cad.format_length(info['distance'], 3, unit=unit)} · angle {info['angle']:.1f}° · "
                          f"ΔX {info['dx']:.3f}, ΔY {info['dy']:.3f}, ΔZ {info['dz']:.3f}")
         self._add_measurement(np.asarray(a, float), np.asarray(b, float))
 
@@ -1436,8 +1519,13 @@ class CadTools:
                                       pickable=False, name="cmd_area", reset_camera=False, lighting=False)
                 self.plotter.render()
         info = cad.area_info([tuple(p[:2]) for p in pts])
-        self.cmd_bar.log(f"Area = {info['area']:,.2f} m² · perimeter {cad.format_length(info['perimeter'])}")
-        self.statusBar().showMessage(f"Area {info['area']:,.2f} m², perimeter {info['perimeter']:.2f} m")
+        from .. import units as _units
+
+        unit = getattr(self.project, "display_unit", "m")
+        area_str = _units.format_area(info["area"], unit=unit)
+        perim_str = cad.format_length(info["perimeter"], unit=unit)
+        self.cmd_bar.log(f"Area = {area_str} · perimeter {perim_str}")
+        self.statusBar().showMessage(f"Area {area_str}, perimeter {perim_str}")
 
     def _cmd_zoom(self):
         how = yield _Ask("choice", "Zoom to", options=[("e", "Extents"), ("s", "Selected")], default="e")

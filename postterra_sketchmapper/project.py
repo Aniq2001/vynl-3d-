@@ -20,16 +20,22 @@ from shapely import affinity, wkt
 from shapely.geometry.polygon import orient
 
 from . import compact as compacting
+from . import animation as anim_engine
 from . import dimensions as dims
 from . import dims_follow
 from . import export as exp
 from . import features
+from . import lighting as scene_lighting
 from . import mapphoto
+from . import pbr_materials as pbr_mat
+from . import storeys as st_mod
+from . import units as units_mod
 from .geo import GeoFrame, Location
 from .groups import ComponentDef, Group, GroupOps, content_signature
 from .loaders import MODEL_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
 from .modeling import bend_edge, edge_geometry, push_pull_polygon, rotate_xy
 from .solid import ROOF_EDGE_THICKNESS, FaceError, Solid, _polygons
+from .storeys import Storey
 from .outlines import (FLOOR, ROOF, WALL, Building, BuildingMesh, GroundModel, OutlineParams, extrude_buildings,
                        outlines_from_mesh, outlines_from_points)
 from .wrap import wrap_decal
@@ -50,11 +56,17 @@ PROJECT_VERSION = 3
 # top-level key must add it here, or it would be kept AND written by that feature.
 KNOWN_KEYS = frozenset({
     "version", "source", "title", "description", "up_axis", "bin_layout", "offset", "location", "earth_dz",
-    "map_size", "map_terrain", "axes", "outline_params", "buildings", "built_3d", "colors", "textures", "building_textures",
-    "stickers", "layers", "current_layer", "tag_folders", "fog", "annotations", "scenes", "models", "groups",
-    "definitions", "dimensions", "guides", "guide_points", "scan_turn", "attached", "compact", "sheets", "survey_points", "contours",
-    "profiles", "rooms",
+    "map_size", "map_terrain", "axes", "outline_params", "buildings", "built_3d", "colors", "textures",
+    "building_textures", "building_face_textures", "geotiff_follow_surfaces", "auto_geotiff_follow",
+    "stickers", "layers", "current_layer", "tag_folders", "fog", "annotations", "text_labels", "scenes",
+    "animation_settings", "models",
+    "groups", "definitions", "dimensions", "guides", "guide_points", "scan_turn", "attached", "compact", "sheets",
+    "survey_points", "contours", "profiles", "rooms",
+    "display_unit", "storeys", "active_storey_id",
+    "pbr_overrides", "scene_lights", "lighting_preset",
+    "section_planes", "section_plane", "section_fill_enabled", "section_fill_color",
 })
+DEFAULT_SECTION_FILL_COLOR = "#262b33"
 DEFAULT_LAYER = "0"
 LAYER_DASHES = ("Default", "Dashed", "Dotted", "Dash-Dot", "Long Dash")
 LAYER_PALETTE = [(231, 111, 81), (42, 157, 143), (233, 196, 106), (69, 123, 157), (244, 162, 97),
@@ -238,6 +250,16 @@ def _kinds_of(kind: str) -> list:
     return kinds
 
 
+def _scene_from_doc(s: dict) -> dict:
+    """Normalize a scene entry loaded from project.json (backward-compatible include_in_animation default)."""
+    inc = s.get("include_in_animation", True)
+    return {
+        "name": str(s["name"]),
+        "camera": _plain(s.get("camera", {})),
+        "include_in_animation": True if inc is None else bool(inc),
+    }
+
+
 def _plain(value):
     """Camera settings as plain JSON-friendly values (lists and floats)."""
     if isinstance(value, dict):
@@ -251,21 +273,179 @@ def _plain(value):
     return value
 
 
+SCENE_FLAG_KEYS = (
+    "include_camera",
+    "include_hidden",
+    "include_tags",
+    "include_section",
+    "include_style",
+    "include_shadows",
+    "include_axes",
+)
+_SCENE_UNSET = object()
+
+
+def _normalize_scene_hidden(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {"buildings": [], "models": [], "roofs": []}
+
+    def _ids(vals):
+        out = set()
+        for v in vals or ():
+            try:
+                out.add(int(v))
+            except (TypeError, ValueError):
+                pass
+        return sorted(out)
+
+    return {
+        "buildings": _ids(raw.get("buildings")),
+        "models": _ids(raw.get("models")),
+        "roofs": _ids(raw.get("roofs")),
+    }
+
+
+def _normalize_scene_tags(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): bool(v) for k, v in raw.items()}
+
+
+def _normalize_scene_section(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {"active": False, "origin": None, "normal": None, "section_on": True, "plane_shown": True}
+    origin = raw.get("origin")
+    normal = raw.get("normal")
+    orig_l = [float(c) for c in origin][:3] if isinstance(origin, (list, tuple, np.ndarray)) and len(origin) >= 3 else None
+    norm_l = [float(c) for c in normal][:3] if isinstance(normal, (list, tuple, np.ndarray)) and len(normal) >= 3 else None
+    active = bool(raw.get("active", orig_l is not None and norm_l is not None))
+    if not active or orig_l is None or norm_l is None:
+        active, orig_l, norm_l = False, None, None
+    return {
+        "active": active,
+        "origin": orig_l,
+        "normal": norm_l,
+        "section_on": bool(raw.get("section_on", True)),
+        "plane_shown": bool(raw.get("plane_shown", True)),
+    }
+
+
+def _normalize_scene_style(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {"face_style": "textured", "xray": False, "back_edges": False}
+    face_style = str(raw.get("face_style", "textured") or "textured")
+    xray = bool(raw.get("xray", face_style == "xray"))
+    if xray and face_style not in ("textured", "shaded", "mono", "hidden", "wire", "xray"):
+        face_style = "xray"
+    out = {
+        "face_style": face_style,
+        "xray": xray,
+        "back_edges": bool(raw.get("back_edges", False)),
+    }
+    fog = raw.get("fog")
+    if isinstance(fog, dict):
+        col = fog.get("color", [210, 222, 234])
+        try:
+            rgb = [max(0, min(255, int(round(float(c))))) for c in list(col)[:3]]
+            if len(rgb) < 3:
+                rgb = [210, 222, 234]
+        except (TypeError, ValueError):
+            rgb = [210, 222, 234]
+        out["fog"] = {
+            "enabled": bool(fog.get("enabled", False)),
+            "start": float(fog.get("start", 25.0)),
+            "end": float(fog.get("end", 180.0)),
+            "use_bg": bool(fog.get("use_bg", True)),
+            "color": rgb,
+        }
+    return out
+
+
+def _normalize_scene_shadows(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {"enabled": False, "latitude": 40.0, "date": "", "day_of_year": 172, "time_step": 56, "hour": 14.0}
+    out = {"enabled": bool(raw.get("enabled", False))}
+    if "latitude" in raw and raw["latitude"] is not None:
+        out["latitude"] = float(raw["latitude"])
+    if "date" in raw and raw["date"] is not None:
+        out["date"] = str(raw["date"])
+    if "day_of_year" in raw and raw["day_of_year"] is not None:
+        out["day_of_year"] = int(raw["day_of_year"])
+    if "time_step" in raw and raw["time_step"] is not None:
+        out["time_step"] = int(raw["time_step"])
+    if "hour" in raw and raw["hour"] is not None:
+        out["hour"] = float(raw["hour"])
+    elif "time_step" in out:
+        out["hour"] = float(out["time_step"]) / 4.0
+    if "angle" in raw and raw["angle"] is not None:
+        out["angle"] = float(raw["angle"])
+    return out
+
+
+def _normalize_scene_axes(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {"angle": 0.0, "origin": [0.0, 0.0]}
+    try:
+        angle = float(raw.get("angle", 0.0))
+        origin = [float(c) for c in raw.get("origin", (0.0, 0.0))][:2]
+        if len(origin) < 2:
+            origin = [0.0, 0.0]
+    except (TypeError, ValueError):
+        return {"angle": 0.0, "origin": [0.0, 0.0]}
+    if not all(math.isfinite(c) for c in (angle, *origin)):
+        return {"angle": 0.0, "origin": [0.0, 0.0]}
+    return {"angle": (angle + 180.0) % 360.0 - 180.0 if abs(angle) >= 1e-9 else 0.0, "origin": origin}
+
+
+def normalize_scene(raw: dict, default_id: str = "") -> dict:
+    """Normalize a scene dict loaded from disk or created in memory, 100% backward-compatible with legacy
+    camera-only scenes (missing state snapshot keys stay absent so legacy scenes do not clobber live state)."""
+    if not isinstance(raw, dict):
+        raw = {}
+    scene = {
+        "name": str(raw.get("name", "Scene") or "Scene"),
+        "camera": _plain(raw.get("camera", {})),
+        "include_in_animation": bool(raw.get("include_in_animation", True)),
+    }
+    sid = str(raw.get("id") or default_id or "").strip()
+    if sid:
+        scene["id"] = sid
+    for flag in SCENE_FLAG_KEYS:
+        scene[flag] = bool(raw.get(flag, True))
+    if "hidden" in raw and raw["hidden"] is not None:
+        scene["hidden"] = _normalize_scene_hidden(raw["hidden"])
+    if "tags" in raw and raw["tags"] is not None:
+        scene["tags"] = _normalize_scene_tags(raw["tags"])
+    if "section" in raw:
+        scene["section"] = _normalize_scene_section(raw["section"])
+    if "style" in raw and raw["style"] is not None:
+        scene["style"] = _normalize_scene_style(raw["style"])
+    if "shadows" in raw and raw["shadows"] is not None:
+        scene["shadows"] = _normalize_scene_shadows(raw["shadows"])
+    if "axes" in raw:
+        scene["axes"] = _normalize_scene_axes(raw["axes"])
+    return scene
+
+
 def _building_row(b: Building) -> dict:
     row = {"id": b.id, "wkt": b.polygon.wkt, "base_z": b.base_z, "roof_z": b.roof_z, "top_z": b.top_z,
            "name": b.name, "layer": b.layer, "solid": None if b.solid is None else b.solid.to_dict()}
     if b.roof is not None:  # only then: files with no roof pieces stay as they were
         row["roof"] = b.roof.to_dict()
+    if getattr(b, "storey_id", None) is not None:
+        row["storey_id"] = int(b.storey_id)
     return row
 
 
 def _building_from_row(b: dict) -> Building:
     from .roofs import RoofPiece
 
+    sid = b.get("storey_id")
     return Building(polygon=wkt.loads(b["wkt"]), base_z=b["base_z"], roof_z=b["roof_z"], id=b["id"],
                     top_z=b.get("top_z"), name=b.get("name", ""), layer=str(b.get("layer", DEFAULT_LAYER)),
                     solid=Solid.from_dict(b["solid"]) if b.get("solid") else None,
-                    roof=RoofPiece.from_dict(b["roof"]) if b.get("roof") else None)  # as saved, never rebuilt
+                    roof=RoofPiece.from_dict(b["roof"]) if b.get("roof") else None,  # as saved, never rebuilt
+                    storey_id=int(sid) if sid is not None else None)
 
 
 def _similarity(m) -> bool:
@@ -281,11 +461,23 @@ def _copy_guides(guides) -> list[dict]:
     """Copies of Tape Measure / Protractor guide lines {"p", "u", "z"} (plus optional 3D "p3", "u3") for undo."""
     out = []
     for g in guides:
-        row = {"p": np.array(g["p"], float)[:2], "u": np.array(g["u"], float)[:2], "z": float(g["z"])}
+        row = {}
+        if "p" in g and "u" in g:
+            row["p"] = np.array(g["p"], float)[:2]
+            row["u"] = np.array(g["u"], float)[:2]
+            row["z"] = float(g.get("z", 0.0))
         if g.get("p3") is not None:
             row["p3"] = np.array(g["p3"], float)[:3]
         if g.get("u3") is not None:
             row["u3"] = np.array(g["u3"], float)[:3]
+        if "p" not in row and "p3" in row:
+            p3 = row["p3"]
+            u3 = row.get("u3", np.array([1.0, 0.0, 0.0], float))
+            u2 = u3[:2].copy()
+            u2n = float(np.linalg.norm(u2))
+            row["p"] = p3[:2].copy()
+            row["u"] = (u2 / u2n) if u2n > 1e-9 else np.array([1.0, 0.0], float)
+            row["z"] = float(p3[2])
         out.append(row)
     return out
 
@@ -464,13 +656,26 @@ WALL_ZONE = 0.6  # m: a typed wall length moves what is this near the far wall w
 
 
 def _transform_building(b: Building, a: np.ndarray) -> Building:
-    """*b* under a transform that keeps walls vertical (move, turn about Z, uniform scale, vertical mirror)."""
+    """*b* under a transform that keeps walls vertical (move, turn about Z, uniform/negative scale, mirror)."""
     poly = affinity.affine_transform(b.polygon, [a[0, 0], a[0, 1], a[1, 0], a[1, 1], a[0, 3], a[1, 3]])
     zs, zo = float(a[2, 2]), float(a[2, 3])
-    return replace(b, polygon=orient(poly, 1.0), base_z=zs * b.base_z + zo, roof_z=zs * b.roof_z + zo,
-                   top_z=None if b.top_z is None else zs * b.top_z + zo,
-                   solid=None if b.solid is None else b.solid.transformed(a),
-                   roof=None if b.roof is None else b.roof.transformed(a))
+    z0, z1 = zs * b.base_z + zo, zs * b.roof_z + zo
+    base_z, roof_z = min(z0, z1), max(z0, z1)
+    new_solid = None if b.solid is None else b.solid.transformed(a)
+    if b.roof is None:
+        new_roof = None
+    else:
+        new_roof = b.roof.transformed(a)
+        if zs < 0 and new_roof.parametric:
+            new_roof = new_roof.with_solid(new_roof.solid)
+    if new_solid is not None:
+        top_z = float(new_solid.vertices[:, 2].max())
+    elif b.top_z is None:
+        top_z = None
+    else:
+        top_z = max(roof_z, zs * b.top_z + zo)
+    return replace(b, polygon=orient(poly, 1.0), base_z=base_z, roof_z=roof_z, top_z=top_z,
+                   solid=new_solid, roof=new_roof)
 
 
 def _with_solid(b: Building, solid: Solid) -> Building:
@@ -497,6 +702,174 @@ def _xy_matrix(m2x3) -> np.ndarray:
     return a
 
 
+def _norm_hex_color(color, default: str = DEFAULT_SECTION_FILL_COLOR) -> str:
+    """Normalize a hex string or RGB tuple/list to ``#rrggbb``."""
+    if isinstance(color, str):
+        s = color.strip()
+        if s.startswith("#"):
+            h = s[1:]
+            if len(h) == 3 and all(c in "0123456789abcdefABCDEF" for c in h):
+                return "#" + "".join(c * 2 for c in h.lower())
+            if len(h) == 6 and all(c in "0123456789abcdefABCDEF" for c in h):
+                return "#" + h.lower()
+        return default
+    try:
+        vals = list(color)
+        if len(vals) >= 3:
+            rgb = [max(0, min(255, int(round(float(v) * 255.0 if isinstance(v, float) and 0.0 <= v <= 1.0
+                                             and any(0.0 < x < 1.0 for x in vals[:3]) else float(v)))))
+                   for v in vals[:3]]
+            return f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
+    except (TypeError, ValueError):
+        pass
+    return default
+
+
+def _section_symbol_for_index(idx: int) -> str:
+    """0 -> 'A', ..., 25 -> 'Z', 26 -> 'AA', ..."""
+    n = max(0, int(idx))
+    chars = []
+    while True:
+        chars.append(chr(ord("A") + (n % 26)))
+        n = n // 26 - 1
+        if n < 0:
+            break
+    return "".join(reversed(chars))
+
+
+def _norm_vec3(v, name: str) -> list[float]:
+    arr = np.asarray(v, dtype=float).reshape(-1)
+    if len(arr) < 3 or not np.all(np.isfinite(arr[:3])):
+        raise ValueError(f"Invalid 3D vector for {name}.")
+    return [float(arr[0]), float(arr[1]), float(arr[2])]
+
+
+def _norm_unit3(v) -> list[float]:
+    arr = np.asarray(v, dtype=float).reshape(-1)
+    if len(arr) < 3 or not np.all(np.isfinite(arr[:3])):
+        raise ValueError("Invalid section plane normal.")
+    vec = arr[:3]
+    L = float(np.linalg.norm(vec))
+    if not math.isfinite(L) or L < 1e-12:
+        raise ValueError("Section plane normal cannot be zero.")
+    vec = vec / L
+    return [float(vec[0]), float(vec[1]), float(vec[2])]
+
+
+def _copy_section_plane(sp: dict) -> dict:
+    return {
+        "id": int(sp["id"]),
+        "name": str(sp["name"]),
+        "symbol": str(sp["symbol"]),
+        "origin": [float(c) for c in sp["origin"][:3]],
+        "normal": [float(c) for c in sp["normal"][:3]],
+        "active": bool(sp.get("active", True)),
+        "visible": bool(sp.get("visible", True)),
+    }
+
+
+def _section_plane_from_doc(raw, fallback_id: int = 1, fallback_symbol: str = "A") -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        origin = _norm_vec3(raw["origin"], "origin")
+        normal = _norm_unit3(raw["normal"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    try:
+        sid = int(raw.get("id", fallback_id))
+    except (TypeError, ValueError):
+        sid = fallback_id
+    if sid <= 0:
+        sid = fallback_id
+    sym = str(raw.get("symbol", "") or fallback_symbol).strip()[:8] or fallback_symbol
+    name = str(raw.get("name", "") or f"Section {sym}").strip() or f"Section {sym}"
+    return {
+        "id": sid,
+        "name": name,
+        "symbol": sym,
+        "origin": origin,
+        "normal": normal,
+        "active": bool(raw.get("active", True)),
+        "visible": bool(raw.get("visible", True)),
+    }
+
+
+def _load_section_planes_doc(doc: dict) -> list[dict]:
+    raw_list = doc.get("section_planes")
+    out: list[dict] = []
+    if isinstance(raw_list, list):
+        used_ids: set[int] = set()
+        for idx, item in enumerate(raw_list):
+            fb_id = max(used_ids, default=0) + 1
+            sp = _section_plane_from_doc(item, fallback_id=fb_id, fallback_symbol=_section_symbol_for_index(idx))
+            if sp is None:
+                continue
+            if sp["id"] in used_ids:
+                sp["id"] = fb_id
+            used_ids.add(sp["id"])
+            out.append(sp)
+        return out
+    # Backward compatibility with legacy single top-level "section_plane" dict
+    legacy = _section_plane_from_doc(doc.get("section_plane"), fallback_id=1, fallback_symbol="A")
+    if legacy is not None:
+        return [legacy]
+    return []
+
+
+def _copy_annotation(a: dict) -> dict:
+    out = {"text": str(a["text"]), "point": [float(c) for c in a["point"][:3]]}
+    if a.get("owner"):
+        out["owner"] = [str(a["owner"][0]), int(a["owner"][1])]
+    if a.get("anchor") is not None:
+        out["anchor"] = [float(c) for c in a["anchor"][:3]]
+    if a.get("leader_end") is not None:
+        out["leader_end"] = [float(c) for c in a["leader_end"][:3]]
+    if a.get("auto_kind"):
+        out["auto_kind"] = str(a["auto_kind"])
+    return out
+
+
+def _annotation_from_doc(a) -> dict | None:
+    if not isinstance(a, dict) or "text" not in a:
+        return None
+    pt_raw = a.get("point", a.get("leader_end", a.get("anchor")))
+    if pt_raw is None:
+        return None
+    try:
+        pt = _norm_vec3(pt_raw, "point")
+    except (TypeError, ValueError):
+        return None
+    out: dict = {"text": str(a["text"]), "point": pt}
+    if a.get("owner") and isinstance(a["owner"], (list, tuple)) and len(a["owner"]) >= 2:
+        try:
+            out["owner"] = [str(a["owner"][0]), int(a["owner"][1])]
+        except (TypeError, ValueError):
+            pass
+    if a.get("anchor") is not None:
+        try:
+            out["anchor"] = _norm_vec3(a["anchor"], "anchor")
+        except (TypeError, ValueError):
+            pass
+    if a.get("leader_end") is not None:
+        try:
+            out["leader_end"] = _norm_vec3(a["leader_end"], "leader_end")
+        except (TypeError, ValueError):
+            pass
+    if a.get("auto_kind"):
+        out["auto_kind"] = str(a["auto_kind"])
+    return out
+
+
+def _load_annotations_doc(doc: dict) -> list[dict]:
+    raw = doc.get("annotations")
+    if not isinstance(raw, list):
+        raw = doc.get("text_labels")
+    if not isinstance(raw, list):
+        return []
+    return [item for row in raw if (item := _annotation_from_doc(row)) is not None]
+
+
 def _labels_of(prj, bids, mids) -> dict:
     """The text labels on these buildings or models, for a pose (turning.py)."""
     from . import turning
@@ -505,8 +878,12 @@ def _labels_of(prj, bids, mids) -> dict:
 
 
 def _transform_sticker_frame(a: np.ndarray, center, normal) -> tuple:
-    c = a[:3, :3] @ np.asarray(center, float) + a[:3, 3]
-    n = a[:3, :3] @ np.asarray(normal, float)
+    m = np.asarray(a, float)[:3, :3]
+    c = m @ np.asarray(center, float) + a[:3, 3]
+    try:
+        n = np.linalg.inv(m).T @ np.asarray(normal, float)
+    except np.linalg.LinAlgError:
+        n = m @ np.asarray(normal, float)
     length = np.linalg.norm(n)
     return c, (n / length if length > 0 else np.asarray(normal, float))
 
@@ -580,19 +957,34 @@ class Project(GroupOps):
         self.fog: dict = {}  # SketchUp Fog settings {"enabled", "start", "end", "use_bg", "color"}
         self.textures: dict[str, SurfaceTexture] = {}  # surface name -> texture, all buildings
         self.building_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> overrides
+        self.building_face_textures: dict[int, dict[str, SurfaceTexture]] = {}  # building id -> {face_key: tex}
+        self.pbr_overrides: dict[str, dict] = {}  # surface/building/face/model key -> PBRProperties dict
+        self.scene_lights: list[scene_lighting.SceneLight] = []  # architectural 3D light fixtures
+        self.lighting_preset: str = scene_lighting.DEFAULT_LIGHTING_PRESET  # Daylight / Golden Hour / Evening Dusk / Night Interior
+        self.geotiff_follow_surfaces: dict[int, set[str]] = {}  # building id -> surfaces auto-following GeoTIFF/map
+        self.auto_geotiff_follow: bool = True  # live-update tracked roofs when buildings or GeoTIFFs change
+        self._geotiff_tex_cache: dict[tuple[int, str], tuple] = {}
+        self._geotiff_sample_cache: dict[tuple[int, tuple], object] = {}
         self.stickers: list[Sticker] = []
-        self.annotations: list[dict] = []  # text labels: {"text", "point": [x, y, z]}
+        self.annotations: list[dict] = []  # text labels / leader callouts
+        self.section_planes: list[dict] = []  # SketchUp named section planes
+        self.section_fill_enabled: bool = True
+        self.section_fill_color: str = DEFAULT_SECTION_FILL_COLOR
         self.dimensions: list[dict] = []  # dimensions that stay in the model (dimensions.py)
         self.measurements: list[dict] = []  # the Measure tool's distances {"a", "b"}: undone, never saved
         self.guides: list[dict] = []  # Tape Measure guide lines {"p": xy, "u": xy, "z"}: undone, never saved
         self.guide_points: list = []  # ... and guide points (xyz arrays)
         self.attached: dict[int, int] = {}  # model id -> the building it was made on (curtain walls, pipes ...)
-        self.scenes: list[dict] = []  # saved views: {"name", "camera": {position, focal_point, up, ...}}
+        self.scenes: list[dict] = []  # saved views: {"name", "camera": {position, focal_point, up, ...}, "include_in_animation"}
+        self.animation_settings: dict = anim_engine.default_animation_settings()  # walkthrough animation settings
         self.sheets: list[dict] = []  # drawing sheets (plain JSON-ready dicts), saved under "sheets"
         self.survey_points: list[dict] = []  # survey point lists (survey/model.py dicts), saved under "survey_points"
         self.contours: list[dict] = []  # contour items (survey/model.py dicts), saved under "contours"
         self.profiles: list[dict] = []  # long profiles (survey/model.py dicts), saved under "profiles"
         self.rooms: list = []  # rooms.Room (frozen), saved under "rooms" (room_ops.py)
+        self.display_unit: str = units_mod.DEFAULT_UNIT  # display unit mode (units.py): m, cm, mm, ft_in, ft
+        self.storeys: list[Storey] = []  # multi-storey levels (storeys.py), empty by default
+        self.active_storey_id: int | None = None  # active working storey id, or None
         self.extra_doc: dict = {}  # top-level keys of an opened file this copy does not know, written back as they were
         self.colors = dict(DEFAULT_COLORS)
         self.outline_params = OutlineParams()
@@ -611,10 +1003,12 @@ class Project(GroupOps):
 
     # ------------------------------------------------------------------ undo / redo
     def _side_state(self) -> str:
-        """What the file keeps but undo steps don't count as a change: scenes, fog, guides."""
+        """What the file keeps but undo steps don't count as a change: scenes, animation settings, fog, guides, display unit."""
         fog = self.fog if self.fog and self.fog.get("enabled") else {}
-        return json.dumps([self.scenes, fog, [_guide_to_doc(g) for g in self.guides],
-                           [np.asarray(q, float).tolist() for q in self.guide_points]], sort_keys=True, default=str)
+        anim = anim_engine.normalize_animation_settings(getattr(self, "animation_settings", None))
+        return json.dumps([self.scenes, anim, fog, [_guide_to_doc(g) for g in self.guides],
+                           [np.asarray(q, float).tolist() for q in self.guide_points],
+                           self.display_unit, self.active_storey_id], sort_keys=True, default=str)
 
     def mark_changed(self):
         """Count the project as changed, without an undo step."""
@@ -627,6 +1021,8 @@ class Project(GroupOps):
             if key not in ("rev", "scan_turn"):
                 setattr(out, key, value)
         out.scenes, out._undo, out._redo, out._building_blocks = copy.deepcopy(self.scenes), [], [], {}
+        out.animation_settings = anim_engine.normalize_animation_settings(self.animation_settings)
+        out._geotiff_tex_cache, out._geotiff_sample_cache = {}, {}
         return out
 
     def mark_saved(self):
@@ -639,6 +1035,12 @@ class Project(GroupOps):
             "building_mesh": self.building_mesh,
             "textures": dict(self.textures),
             "building_textures": {bid: dict(d) for bid, d in self.building_textures.items()},
+            "building_face_textures": {bid: dict(d) for bid, d in self.building_face_textures.items()},
+            "pbr_overrides": copy.deepcopy(self.pbr_overrides) if self.pbr_overrides else {},
+            "scene_lights": [lt.copy() for lt in self.scene_lights],
+            "lighting_preset": self.lighting_preset,
+            "geotiff_follow_surfaces": {bid: set(s) for bid, s in self.geotiff_follow_surfaces.items()},
+            "auto_geotiff_follow": bool(self.auto_geotiff_follow),
             "stickers": [_copy_sticker(st) for st in self.stickers],
             "colors": dict(self.colors),
             "models": [_copy_model(m) for m in self.models],
@@ -646,7 +1048,10 @@ class Project(GroupOps):
             "current_layer": self.current_layer,
             "tag_folders": list(self.tag_folders),
             "fog": copy.deepcopy(self.fog) if self.fog else {},
-            "annotations": [dict(a, point=list(a["point"])) for a in self.annotations],
+            "annotations": [_copy_annotation(a) for a in self.annotations],
+            "section_planes": [_copy_section_plane(sp) for sp in self.section_planes],
+            "section_fill_enabled": bool(self.section_fill_enabled),
+            "section_fill_color": str(self.section_fill_color),
             "dimensions": [dims.copy_dimension(d) for d in self.dimensions],
             "measurements": [{"a": list(m["a"]), "b": list(m["b"])} for m in self.measurements],
             "guides": _copy_guides(self.guides), "guide_points": [np.array(q, float) for q in self.guide_points],
@@ -654,11 +1059,15 @@ class Project(GroupOps):
             "groups": [g.copy() for g in self.groups],
             "definitions": [replace(d) for d in self.definitions],
             "compact": self.compact,
+            "scenes": copy.deepcopy(self.scenes),
             "sheets": copy.deepcopy(self.sheets) if self.sheets else [],
             "survey_points": copy.deepcopy(self.survey_points) if self.survey_points else [],
             "contours": copy.deepcopy(self.contours) if self.contours else [],
             "profiles": copy.deepcopy(self.profiles) if self.profiles else [],
             "rooms": list(self.rooms),
+            "display_unit": self.display_unit,
+            "storeys": [replace(st) for st in self.storeys],
+            "active_storey_id": self.active_storey_id,
             "scan_turn": getattr(self.data, "turned", None),  # Turn the scan (turning.py): the matrix, not the points
             "rev": self._rev,
         }
@@ -668,6 +1077,16 @@ class Project(GroupOps):
         self.building_mesh = s["building_mesh"]
         self.textures = dict(s["textures"])
         self.building_textures = {bid: dict(d) for bid, d in s["building_textures"].items()}
+        self.building_face_textures = {bid: dict(d) for bid, d in s.get("building_face_textures", {}).items()}
+        self.pbr_overrides = copy.deepcopy(s["pbr_overrides"]) if s.get("pbr_overrides") else {}
+        self.scene_lights = [lt.copy() for lt in s.get("scene_lights", [])]
+        self.lighting_preset = scene_lighting.normalize_lighting_preset(
+            s.get("lighting_preset", scene_lighting.DEFAULT_LIGHTING_PRESET)
+        )
+        self.geotiff_follow_surfaces = {int(bid): set(v) for bid, v in s.get("geotiff_follow_surfaces", {}).items() if v}
+        self.auto_geotiff_follow = bool(s.get("auto_geotiff_follow", True))
+        self._geotiff_tex_cache = {}
+        self._geotiff_sample_cache = {}
         self.stickers = [_copy_sticker(st) for st in s["stickers"]]
         self.colors = dict(s["colors"])
         self.models = [_copy_model(m) for m in s.get("models", [])]
@@ -675,7 +1094,10 @@ class Project(GroupOps):
         self.current_layer = s.get("current_layer", DEFAULT_LAYER)
         self.tag_folders = list(s.get("tag_folders", []))
         self.fog = copy.deepcopy(s["fog"]) if s.get("fog") else {}
-        self.annotations = [dict(a, point=list(a["point"])) for a in s.get("annotations", [])]
+        self.annotations = [_copy_annotation(a) for a in s.get("annotations", [])]
+        self.section_planes = [_copy_section_plane(sp) for sp in s.get("section_planes", [])]
+        self.section_fill_enabled = bool(s.get("section_fill_enabled", True))
+        self.section_fill_color = str(s.get("section_fill_color", DEFAULT_SECTION_FILL_COLOR))
         self.dimensions = [dims.copy_dimension(d) for d in s.get("dimensions", [])]
         self.measurements = [{"a": list(m["a"]), "b": list(m["b"])} for m in s.get("measurements", [])]
         self.guides = _copy_guides(s.get("guides", []))
@@ -684,11 +1106,16 @@ class Project(GroupOps):
         self.groups = [g.copy() for g in s.get("groups", [])]
         self.definitions = [replace(d) for d in s.get("definitions", [])]
         self.compact = s.get("compact")
+        if "scenes" in s:
+            self.scenes = copy.deepcopy(s["scenes"])
         self.sheets = copy.deepcopy(s["sheets"]) if s.get("sheets") else []
         self.survey_points = copy.deepcopy(s["survey_points"]) if s.get("survey_points") else []
         self.contours = copy.deepcopy(s["contours"]) if s.get("contours") else []
         self.profiles = copy.deepcopy(s["profiles"]) if s.get("profiles") else []
         self.rooms = list(s.get("rooms", []))
+        self.display_unit = units_mod.normalize_unit(s.get("display_unit", self.display_unit))
+        self.storeys = [replace(st) for st in s.get("storeys", [])]
+        self.active_storey_id = s.get("active_storey_id")
         self._put_scan_turn(s.get("scan_turn"))
         self._rev = s.get("rev", self._rev)
         self._dims_seen = None  # these dimensions fit these buildings
@@ -793,6 +1220,13 @@ class Project(GroupOps):
         self.stickers = []
         self.textures = {}
         self.building_textures = {}
+        self.building_face_textures = {}
+        self.pbr_overrides = {}
+        self.scene_lights = []
+        self.lighting_preset = scene_lighting.DEFAULT_LIGHTING_PRESET
+        self.geotiff_follow_surfaces = {}
+        self._geotiff_tex_cache = {}
+        self._geotiff_sample_cache = {}
         self._ground = None
         self._undo.clear()
         self._redo.clear()
@@ -825,6 +1259,13 @@ class Project(GroupOps):
         self.stickers = []
         self.textures = {}
         self.building_textures = {}
+        self.building_face_textures = {}
+        self.pbr_overrides = {}
+        self.scene_lights = []
+        self.lighting_preset = scene_lighting.DEFAULT_LIGHTING_PRESET
+        self.geotiff_follow_surfaces = {}
+        self._geotiff_tex_cache = {}
+        self._geotiff_sample_cache = {}
         self._ground = None
         self._undo.clear()
         self._redo.clear()
@@ -839,37 +1280,291 @@ class Project(GroupOps):
         self.tag_folders = []
         self.fog = {}
         self.annotations = []
+        self.section_planes = []
+        self.section_fill_enabled = True
+        self.section_fill_color = DEFAULT_SECTION_FILL_COLOR
         self.dimensions = []  # dimensions that stay in the model (dimensions.py)
         self.measurements = []  # the Measure tool's distances
         self.guides, self.guide_points = [], []  # and its guides (a new or opened design has none)
         self.attached = {}
         self.scenes = []
+        self.animation_settings = anim_engine.default_animation_settings()
         self.sheets = []
         self.survey_points = []
         self.contours = []
         self.profiles = []
         self.rooms = []
+        self.display_unit = units_mod.DEFAULT_UNIT
+        self.storeys = []
+        self.active_storey_id = None
+        self.pbr_overrides = {}
+        self.scene_lights = []
+        self.lighting_preset = scene_lighting.DEFAULT_LIGHTING_PRESET
         self.extra_doc = {}
         self._dims_seen = None
         self.file_path = None  # a new design: Save asks for its name
         self._saved_side = self._side_state()
 
+    # ------------------------------------------------------------------ section planes
+    @property
+    def section_plane(self) -> dict | None:
+        """Backward-compatible single active section plane (or None if none active)."""
+        for sp in self.section_planes:
+            if sp.get("active", True):
+                return sp
+        return None
+
+    @section_plane.setter
+    def section_plane(self, value):
+        if value is None:
+            self.section_planes = []
+            return
+        sp = _section_plane_from_doc(value, fallback_id=1, fallback_symbol="A")
+        if sp is None:
+            raise ValueError("Invalid section plane.")
+        self.section_planes = [sp]
+
+    def _next_section_id(self) -> int:
+        return max((int(sp["id"]) for sp in self.section_planes), default=0) + 1
+
+    def _next_section_symbol(self) -> str:
+        used = {str(sp.get("symbol", "")).upper() for sp in self.section_planes}
+        idx = 0
+        while True:
+            sym = _section_symbol_for_index(idx)
+            if sym not in used:
+                return sym
+            idx += 1
+
+    def section_plane_by_id(self, sid: int) -> dict | None:
+        sid = int(sid)
+        for sp in self.section_planes:
+            if int(sp["id"]) == sid:
+                return sp
+        return None
+
+    def active_section_planes(self) -> list[dict]:
+        return [sp for sp in self.section_planes if sp.get("active", True)]
+
+    def add_section_plane(
+        self,
+        origin,
+        normal,
+        name: str | None = None,
+        symbol: str | None = None,
+        *,
+        active: bool = True,
+        visible: bool = True,
+        checkpoint: bool = True,
+    ) -> dict:
+        """Add a named section plane (one undo step unless *checkpoint* is False). Returns its dict."""
+        o = _norm_vec3(origin, "origin")
+        n = _norm_unit3(normal)
+        sym = (str(symbol).strip()[:8] if symbol is not None else "") or self._next_section_symbol()
+        nm = (str(name).strip() if name is not None else "") or f"Section {sym}"
+        if checkpoint:
+            self.checkpoint()
+        sp = {
+            "id": self._next_section_id(),
+            "name": nm,
+            "symbol": sym,
+            "origin": o,
+            "normal": n,
+            "active": bool(active),
+            "visible": bool(visible),
+        }
+        self.section_planes.append(sp)
+        return sp
+
+    def update_section_plane(
+        self,
+        sid: int,
+        *,
+        name: str | None = None,
+        symbol: str | None = None,
+        origin=None,
+        normal=None,
+        active: bool | None = None,
+        visible: bool | None = None,
+        checkpoint: bool = True,
+    ) -> dict:
+        """Modify an existing section plane by id (one undo step unless *checkpoint* is False)."""
+        sp = self.section_plane_by_id(sid)
+        if sp is None:
+            raise ValueError(f"There is no section plane #{sid}.")
+        new_o = _norm_vec3(origin, "origin") if origin is not None else None
+        new_n = _norm_unit3(normal) if normal is not None else None
+        if checkpoint:
+            self.checkpoint()
+            sp = self.section_plane_by_id(sid)
+        if name is not None and str(name).strip():
+            sp["name"] = str(name).strip()
+        if symbol is not None and str(symbol).strip():
+            sp["symbol"] = str(symbol).strip()[:8]
+        if new_o is not None:
+            sp["origin"] = new_o
+        if new_n is not None:
+            sp["normal"] = new_n
+        if active is not None:
+            sp["active"] = bool(active)
+        if visible is not None:
+            sp["visible"] = bool(visible)
+        return sp
+
+    def set_section_plane_active(self, sid: int, active: bool, *, checkpoint: bool = True) -> dict:
+        return self.update_section_plane(sid, active=bool(active), checkpoint=checkpoint)
+
+    def set_section_plane_visible(self, sid: int, visible: bool, *, checkpoint: bool = True) -> dict:
+        return self.update_section_plane(sid, visible=bool(visible), checkpoint=checkpoint)
+
+    def reverse_section_plane(self, sid: int, *, checkpoint: bool = True) -> dict:
+        sp = self.section_plane_by_id(sid)
+        if sp is None:
+            raise ValueError(f"There is no section plane #{sid}.")
+        rev = [-float(c) for c in sp["normal"][:3]]
+        return self.update_section_plane(sid, normal=rev, checkpoint=checkpoint)
+
+    def remove_section_plane(self, sid: int, *, checkpoint: bool = True) -> dict:
+        sid = int(sid)
+        idx = next((i for i, sp in enumerate(self.section_planes) if int(sp["id"]) == sid), None)
+        if idx is None:
+            raise ValueError(f"There is no section plane #{sid}.")
+        if checkpoint:
+            self.checkpoint()
+        return self.section_planes.pop(idx)
+
+    def clear_section_planes(self, *, checkpoint: bool = True) -> int:
+        n = len(self.section_planes)
+        if not n:
+            return 0
+        if checkpoint:
+            self.checkpoint()
+        self.section_planes = []
+        return n
+
+    def set_section_fill(self, enabled: bool | None = None, color=None, *, checkpoint: bool = True):
+        """Toggle live 3D section cut fill and/or set its poche colour (one undo step)."""
+        new_enabled = self.section_fill_enabled if enabled is None else bool(enabled)
+        new_color = self.section_fill_color if color is None else _norm_hex_color(color, self.section_fill_color)
+        if new_enabled == self.section_fill_enabled and new_color == self.section_fill_color:
+            return
+        if checkpoint:
+            self.checkpoint()
+        self.section_fill_enabled = new_enabled
+        self.section_fill_color = new_color
+
+    def set_section(self, origin, normal, *, checkpoint: bool = True) -> dict:
+        """Backward-compatible single-section helper: updates the active/first plane or creates Section A."""
+        target = self.section_plane or (self.section_planes[0] if self.section_planes else None)
+        if target is None:
+            return self.add_section_plane(origin, normal, active=True, visible=True, checkpoint=checkpoint)
+        return self.update_section_plane(target["id"], origin=origin, normal=normal, active=True, checkpoint=checkpoint)
+
     # ------------------------------------------------------------------ text labels and scenes
-    def add_annotation(self, text: str, point) -> int:
-        """A text label at a point (one undo step). Returns its index. A label put on a building or a model goes
-        with it when it is moved, turned, scaled or mirrored (turning.py)."""
+    @property
+    def text_labels(self) -> list[dict]:
+        """Backward-compatible alias for :attr:`annotations`."""
+        return self.annotations
+
+    def add_annotation(
+        self,
+        text: str,
+        point,
+        *,
+        anchor=None,
+        leader_end=None,
+        auto_kind: str | None = None,
+        owner=None,
+    ) -> int:
+        """A text label or leader-arrow callout (one undo step). Returns its index. A label put on a building or
+        a model goes with it when it is moved, turned, scaled or mirrored (turning.py)."""
         from . import turning
 
         text = str(text).strip()
         if not text:
             raise ValueError("A text label needs some text.")
+        pt = _norm_vec3(leader_end if leader_end is not None else point, "point")
+        anc = _norm_vec3(anchor, "anchor") if anchor is not None else None
+        lend = _norm_vec3(leader_end, "leader_end") if leader_end is not None else (
+            list(pt) if anc is not None else None
+        )
         self.checkpoint()
-        label = {"text": text, "point": [float(c) for c in np.asarray(point, float)[:3]]}
-        owner = turning.label_owner(self, label["point"])
+        label: dict = {"text": text, "point": pt}
+        if anc is not None:
+            label["anchor"] = anc
+        if lend is not None:
+            label["leader_end"] = lend
+        if auto_kind:
+            label["auto_kind"] = str(auto_kind)
         if owner is not None:
-            label["owner"] = owner
+            label["owner"] = [str(owner[0]), int(owner[1])]
+        else:
+            found_owner = turning.label_owner(self, anc if anc is not None else pt)
+            if found_owner is not None:
+                label["owner"] = found_owner
         self.annotations.append(label)
         return len(self.annotations) - 1
+
+    def add_text_callout(
+        self,
+        text: str,
+        anchor,
+        leader_end=None,
+        *,
+        auto_kind: str | None = None,
+        normal=None,
+        owner=None,
+    ) -> int:
+        """Add a SketchUp-style leader-arrow text callout anchored on geometry (one undo step)."""
+        from . import section_fill as sf
+
+        anc = _norm_vec3(anchor, "anchor")
+        lend = _norm_vec3(leader_end, "leader_end") if leader_end is not None else sf.default_leader_end(
+            anc, normal=normal
+        ).tolist()
+        return self.add_annotation(
+            text,
+            lend,
+            anchor=anc,
+            leader_end=lend,
+            auto_kind=auto_kind or "note",
+            owner=owner,
+        )
+
+    def update_annotation(
+        self,
+        index: int,
+        text: str | None = None,
+        *,
+        anchor=None,
+        leader_end=None,
+        point=None,
+    ) -> dict:
+        """Edit the text or leader endpoints of an existing text label/callout (one undo step)."""
+        if not 0 <= index < len(self.annotations):
+            raise ValueError("There is no such text label.")
+        new_text = None
+        if text is not None:
+            new_text = str(text).strip()
+            if not new_text:
+                raise ValueError("A text label needs some text.")
+        new_anc = _norm_vec3(anchor, "anchor") if anchor is not None else None
+        new_lend = _norm_vec3(leader_end, "leader_end") if leader_end is not None else None
+        new_pt = _norm_vec3(point, "point") if point is not None else None
+        self.checkpoint()
+        a = self.annotations[index]
+        if new_text is not None:
+            a["text"] = new_text
+        if new_anc is not None:
+            a["anchor"] = new_anc
+        if new_lend is not None:
+            a["leader_end"] = new_lend
+            a["point"] = list(new_lend)
+        elif new_pt is not None:
+            a["point"] = new_pt
+            if "leader_end" in a:
+                a["leader_end"] = list(new_pt)
+        return a
 
     def remove_annotation(self, index: int):
         if not 0 <= index < len(self.annotations):
@@ -916,6 +1611,32 @@ class Project(GroupOps):
         self._view_checkpoint()
         del self.measurements[index]
 
+    def remove_measurements(self, indices) -> int:
+        """Several measurements go together (one undo step). Returns how many went."""
+        idxs = sorted({int(i) for i in indices if 0 <= int(i) < len(self.measurements)}, reverse=True)
+        if not idxs:
+            return 0
+        self._view_checkpoint()
+        for i in idxs:
+            del self.measurements[i]
+        return len(idxs)
+
+    def remove_measurements_and_guides(self, measure_indices=(), line_indices=(), point_indices=()) -> int:
+        """Several measurements and/or guides go together in one undo step. Returns how many went."""
+        ms = sorted({int(i) for i in measure_indices if 0 <= int(i) < len(self.measurements)}, reverse=True)
+        lines = sorted({int(i) for i in line_indices if 0 <= int(i) < len(self.guides)}, reverse=True)
+        points = sorted({int(i) for i in point_indices if 0 <= int(i) < len(self.guide_points)}, reverse=True)
+        if not ms and not lines and not points:
+            return 0
+        self._view_checkpoint()
+        for i in ms:
+            del self.measurements[i]
+        for i in lines:
+            del self.guides[i]
+        for i in points:
+            del self.guide_points[i]
+        return len(ms) + len(lines) + len(points)
+
     def clear_measurements(self, undo: bool = True) -> bool:
         """Every measurement goes (one undo step, or none: *undo* False when a change of its own was just made)."""
         if not self.measurements:
@@ -952,6 +1673,14 @@ class Project(GroupOps):
         else:
             self.guides.append({"p": p_arr[:2].copy(), "u": u_arr[:2].copy(), "z": float(z)})
         return len(self.guides) - 1
+
+    def add_guide_3d(self, p3, u3) -> int:
+        """A full 3D Tape Measure / wall ruler / protractor guide line through *p3* along direction *u3* (one undo step)."""
+        p_arr = np.asarray(p3, float).ravel()
+        u_arr = np.asarray(u3, float).ravel()
+        if len(p_arr) < 3 or len(u_arr) < 3:
+            raise ValueError("3D guide requires 3D point and direction.")
+        return self.add_guide(p_arr[:3], u_arr[:3])
 
     def add_guide_point(self, q) -> int:
         self._view_checkpoint()
@@ -1034,18 +1763,145 @@ class Project(GroupOps):
                 out.append(i)
         return out
 
-    def add_scene(self, camera: dict, name: str = "") -> dict:
-        """Remember a view (camera position, target, up, zoom) as a named scene."""
+    def _next_scene_id(self) -> str:
+        taken = {str(s.get("id", "")) for s in self.scenes}
+        n = len(self.scenes) + 1
+        while f"scene-{n}" in taken:
+            n += 1
+        return f"scene-{n}"
+
+    def _find_scene_index(self, index_or_id) -> int:
+        if isinstance(index_or_id, int) and not isinstance(index_or_id, bool):
+            if 0 <= index_or_id < len(self.scenes):
+                return index_or_id
+            raise IndexError(f"Scene index {index_or_id} is out of range.")
+        key = str(index_or_id)
+        for i, s in enumerate(self.scenes):
+            if str(s.get("id", "")) == key or s.get("name") == key:
+                return i
+        raise KeyError(f"No scene matching {index_or_id!r}.")
+
+    def add_scene(
+        self,
+        camera: dict,
+        name: str = "",
+        include_in_animation: bool = True,
+        *,
+        hidden: dict | None = _SCENE_UNSET,
+        tags: dict | None = _SCENE_UNSET,
+        section: dict | None = _SCENE_UNSET,
+        style: dict | None = _SCENE_UNSET,
+        shadows: dict | None = _SCENE_UNSET,
+        axes: dict | None = _SCENE_UNSET,
+        include_camera: bool = True,
+        include_hidden: bool = True,
+        include_tags: bool = True,
+        include_section: bool = True,
+        include_style: bool = True,
+        include_shadows: bool = True,
+        include_axes: bool = True,
+        checkpoint: bool = False,
+    ) -> dict:
+        """Remember a view (camera plus architectural scene states: hidden, tags, section, style/fog, shadows, axes)."""
+        if checkpoint:
+            self.checkpoint()
         taken = {s["name"] for s in self.scenes}
         n = len(self.scenes) + 1
         while not name and f"Scene {n}" in taken:
             n += 1
-        scene = {"name": str(name).strip() or f"Scene {n}", "camera": _plain(camera)}
+        raw = {
+            "id": self._next_scene_id(),
+            "name": str(name).strip() or f"Scene {n}",
+            "camera": _plain(camera),
+            "include_in_animation": bool(include_in_animation),
+            "include_camera": bool(include_camera),
+            "include_hidden": bool(include_hidden),
+            "include_tags": bool(include_tags),
+            "include_section": bool(include_section),
+            "include_style": bool(include_style),
+            "include_shadows": bool(include_shadows),
+            "include_axes": bool(include_axes),
+        }
+        if hidden is not _SCENE_UNSET:
+            raw["hidden"] = _normalize_scene_hidden(hidden)
+        if tags is not _SCENE_UNSET:
+            raw["tags"] = _normalize_scene_tags(tags)
+        else:
+            raw["tags"] = {lay.name: bool(lay.visible) for lay in self.layers}
+        if section is not _SCENE_UNSET:
+            raw["section"] = _normalize_scene_section(section)
+        if style is not _SCENE_UNSET:
+            raw["style"] = _normalize_scene_style(style)
+        if shadows is not _SCENE_UNSET:
+            raw["shadows"] = _normalize_scene_shadows(shadows)
+        if axes is not _SCENE_UNSET:
+            raw["axes"] = _normalize_scene_axes(axes)
+        else:
+            raw["axes"] = _normalize_scene_axes(self.axes)
+        scene = normalize_scene(raw, default_id=raw["id"])
         self.scenes.append(scene)
         return scene
 
-    def ground_z(self, xy=None) -> float:
-        """Ground height for new buildings: the scanned terrain if there is a point cloud."""
+    def update_scene(
+        self,
+        index_or_id,
+        *,
+        name: str | None = None,
+        camera: dict | None = _SCENE_UNSET,
+        hidden: dict | None = _SCENE_UNSET,
+        tags: dict | None = _SCENE_UNSET,
+        section: dict | None = _SCENE_UNSET,
+        style: dict | None = _SCENE_UNSET,
+        shadows: dict | None = _SCENE_UNSET,
+        axes: dict | None = _SCENE_UNSET,
+        include_camera: bool | None = None,
+        include_hidden: bool | None = None,
+        include_tags: bool | None = None,
+        include_section: bool | None = None,
+        include_style: bool | None = None,
+        include_shadows: bool | None = None,
+        include_axes: bool | None = None,
+        respect_flags: bool = True,
+        checkpoint: bool = True,
+    ) -> dict:
+        """Recapture viewport/project state or update property flags on an existing Scene (one undo step)."""
+        idx = self._find_scene_index(index_or_id)
+        if checkpoint:
+            self.checkpoint()
+        scene = self.scenes[idx]
+        for flag, val in (
+            ("include_camera", include_camera),
+            ("include_hidden", include_hidden),
+            ("include_tags", include_tags),
+            ("include_section", include_section),
+            ("include_style", include_style),
+            ("include_shadows", include_shadows),
+            ("include_axes", include_axes),
+        ):
+            if val is not None:
+                scene[flag] = bool(val)
+            else:
+                scene.setdefault(flag, True)
+        if name is not None and str(name).strip():
+            scene["name"] = str(name).strip()
+        if camera is not _SCENE_UNSET and (not respect_flags or scene.get("include_camera", True)):
+            scene["camera"] = _plain(camera)
+        if hidden is not _SCENE_UNSET and (not respect_flags or scene.get("include_hidden", True)):
+            scene["hidden"] = _normalize_scene_hidden(hidden)
+        if tags is not _SCENE_UNSET and (not respect_flags or scene.get("include_tags", True)):
+            scene["tags"] = _normalize_scene_tags(tags)
+        if section is not _SCENE_UNSET and (not respect_flags or scene.get("include_section", True)):
+            scene["section"] = _normalize_scene_section(section)
+        if style is not _SCENE_UNSET and (not respect_flags or scene.get("include_style", True)):
+            scene["style"] = _normalize_scene_style(style)
+        if shadows is not _SCENE_UNSET and (not respect_flags or scene.get("include_shadows", True)):
+            scene["shadows"] = _normalize_scene_shadows(shadows)
+        if axes is not _SCENE_UNSET and (not respect_flags or scene.get("include_axes", True)):
+            scene["axes"] = _normalize_scene_axes(axes)
+        return scene
+
+    def base_ground_z(self, xy=None) -> float:
+        """True base ground height (terrain / lowest building / mesh), ignoring any active working storey."""
         if self.is_point_cloud:
             if self._ground is None:
                 p, pts, cls = self.outline_params, self.data.points, self.data.classification
@@ -1058,6 +1914,255 @@ class Project(GroupOps):
         if self.is_mesh:
             return float(self.data.combined()[0][:, 2].min())
         return 0.0
+
+    def ground_z(self, xy=None) -> float:
+        """Working drawing height for new buildings: active storey elevation when set, else base ground."""
+        active = self.active_storey()
+        if active is not None:
+            return float(active.elevation)
+        return self.base_ground_z(xy)
+
+    # ------------------------------------------------------------------ display units & multi-storey levels
+    def set_display_unit(self, unit: str) -> str:
+        """Set the model display unit mode ('m', 'cm', 'mm', 'ft_in', 'ft')."""
+        norm = units_mod.normalize_unit(unit)
+        self.display_unit = norm
+        self.mark_changed()
+        return norm
+
+    def storey(self, sid: int | None) -> Storey | None:
+        if sid is None:
+            return None
+        target = int(sid)
+        return next((st for st in self.storeys if st.id == target), None)
+
+    def _need_storey(self, sid: int) -> Storey:
+        st = self.storey(sid)
+        if st is None:
+            raise ValueError(f"Unknown storey id {sid!r}")
+        return st
+
+    def active_storey(self) -> Storey | None:
+        return self.storey(self.active_storey_id)
+
+    def init_default_storeys(self, height: float = st_mod.DEFAULT_STOREY_HEIGHT, *,
+                             checkpoint: bool = True) -> list[Storey]:
+        """Ensure at least Ground Floor (0.0 m, h=3.0 m) exists and is active."""
+        if self.storeys:
+            if self.active_storey() is None:
+                self.active_storey_id = self.storeys[0].id
+            return list(self.storeys)
+        h = float(height)
+        if not math.isfinite(h) or h <= 0:
+            raise ValueError("Storey height must be greater than 0.")
+        if checkpoint:
+            self.checkpoint()
+        gf = Storey(id=1, name="Ground Floor", elevation=0.0, height=h, visible=True, locked=False)
+        self.storeys = [gf]
+        self.active_storey_id = gf.id
+        return list(self.storeys)
+
+    def add_storey(self, name: str | None = None, height: float = st_mod.DEFAULT_STOREY_HEIGHT,
+                   elevation: float | None = None, *, checkpoint: bool = True) -> Storey:
+        """Add a storey level (elevation defaults to top of highest existing storey, or 0.0 m)."""
+        h = float(height)
+        if not math.isfinite(h) or h <= 0:
+            raise ValueError("Storey height must be greater than 0.")
+        elev = st_mod.next_storey_elevation(self.storeys) if elevation is None else float(elevation)
+        if not math.isfinite(elev):
+            raise ValueError("Storey elevation must be a finite number.")
+        label = str(name or "").strip() or st_mod.next_storey_name(self.storeys)
+        if checkpoint:
+            self.checkpoint()
+        st = Storey(id=st_mod.next_storey_id(self.storeys), name=label, elevation=elev, height=h,
+                    visible=True, locked=False)
+        self.storeys = st_mod.sorted_storeys([*self.storeys, st])
+        if self.active_storey_id is None:
+            self.active_storey_id = st.id
+        return st
+
+    def remove_storey(self, sid: int, *, checkpoint: bool = True) -> Storey:
+        """Remove a storey level (buildings stay, detached from the removed storey_id)."""
+        target = self._need_storey(sid)
+        if checkpoint:
+            self.checkpoint()
+        self.storeys = [st for st in self.storeys if st.id != target.id]
+        self.buildings = [replace(b, storey_id=None) if getattr(b, "storey_id", None) == target.id else b
+                          for b in self.buildings]
+        if self.active_storey_id == target.id:
+            self.active_storey_id = self.storeys[0].id if self.storeys else None
+        return target
+
+    def set_active_storey(self, sid: int | None) -> Storey | None:
+        """Set the active working storey (or None to return to base ground elevation)."""
+        if sid is None:
+            self.active_storey_id = None
+            self.mark_changed()
+            return None
+        st = self._need_storey(sid)
+        self.active_storey_id = st.id
+        self.mark_changed()
+        return st
+
+    def set_storey_visible(self, sid: int, visible: bool, *, checkpoint: bool = True) -> Storey:
+        """Show or hide a storey level."""
+        st = self._need_storey(sid)
+        want = bool(visible)
+        if st.visible != want:
+            if checkpoint:
+                self.checkpoint()
+            updated = replace(st, visible=want)
+            self.storeys = [updated if s.id == st.id else s for s in self.storeys]
+            return updated
+        return st
+
+    def set_storey_locked(self, sid: int, locked: bool, *, checkpoint: bool = True) -> Storey:
+        """Lock or unlock a storey level."""
+        st = self._need_storey(sid)
+        want = bool(locked)
+        if st.locked != want:
+            if checkpoint:
+                self.checkpoint()
+            updated = replace(st, locked=want)
+            self.storeys = [updated if s.id == st.id else s for s in self.storeys]
+            return updated
+        return st
+
+    def solo_storey(self, sid: int, *, checkpoint: bool = True) -> Storey:
+        """Show only storey *sid* and hide all other storeys (one undo step)."""
+        target = self._need_storey(sid)
+        if checkpoint:
+            self.checkpoint()
+        self.storeys = [replace(s, visible=(s.id == target.id)) for s in self.storeys]
+        return self._need_storey(target.id)
+
+    def show_all_storeys(self, *, checkpoint: bool = True) -> None:
+        """Make every storey visible (one undo step)."""
+        if any(not s.visible for s in self.storeys):
+            if checkpoint:
+                self.checkpoint()
+            self.storeys = [replace(s, visible=True) for s in self.storeys]
+
+    def storey_buildings(self, sid: int) -> list[Building]:
+        """Buildings assigned to storey *sid* or whose base_z sits on that level."""
+        st = self._need_storey(sid)
+        return [b for b in self.buildings if st_mod.building_on_storey(b, st)]
+
+    def storey_rooms(self, sid: int) -> list:
+        """Rooms whose base_z sits on storey *sid*."""
+        st = self._need_storey(sid)
+        return [r for r in self.rooms if st_mod.room_on_storey(r, st)]
+
+    def _level_footprint(self, sid: int):
+        """Union of building and room outer footprints on storey *sid*."""
+        from . import rectpoly as rp
+
+        polys = [b.polygon for b in self.storey_buildings(sid)]
+        for r in self.storey_rooms(sid):
+            try:
+                pts = r.to_world(rp.offset(list(r.outline), r.thickness / 2.0))
+                polys.append(shapely.Polygon(pts))
+            except Exception:
+                continue
+        return st_mod.footprint_polygon(polys) if polys else None
+
+    def add_floor_slab(self, sid: int, footprint_or_from_level=None,
+                       thickness: float = st_mod.DEFAULT_SLAB_THICKNESS, *,
+                       name: str | None = None, top_at_elevation: bool = True,
+                       checkpoint: bool = True) -> Building:
+        """Create a structural floor/roof slab at storey *sid*'s Z elevation.
+
+        *footprint_or_from_level* may be a Shapely Polygon/MultiPolygon, a sequence of (x, y) points,
+        another storey id (int) to derive the slab footprint from, or None to derive from *sid*
+        (falling back to the storey immediately below *sid*).
+        """
+        st = self._need_storey(sid)
+        t = float(thickness)
+        if not math.isfinite(t) or t <= 0:
+            raise ValueError("Slab thickness must be greater than 0.")
+        poly = None
+        if footprint_or_from_level is None:
+            poly = self._level_footprint(st.id)
+            if poly is None:
+                below = [s for s in st_mod.sorted_storeys(self.storeys)
+                         if s.id != st.id and s.elevation < st.elevation + 1e-6]
+                for prev in reversed(below):
+                    poly = self._level_footprint(prev.id)
+                    if poly is not None:
+                        break
+        elif isinstance(footprint_or_from_level, (int, np.integer)) and not isinstance(footprint_or_from_level, bool):
+            poly = self._level_footprint(int(footprint_or_from_level))
+        else:
+            poly = st_mod.footprint_polygon(footprint_or_from_level)
+        if poly is None or poly.is_empty or poly.area <= 0:
+            raise ValueError("No valid footprint available for this level's floor slab.")
+        base_z = float(st.elevation - t) if top_at_elevation else float(st.elevation)
+        roof_z = base_z + t
+        if checkpoint:
+            self.checkpoint()
+        slab = Building(
+            polygon=orient(poly, 1.0),
+            base_z=base_z,
+            roof_z=roof_z,
+            id=max((x.id for x in self.buildings), default=0) + 1,
+            name=str(name or "").strip() or f"{st.name} Slab",
+            layer=self.current_layer,
+            storey_id=st.id,
+        )
+        self.buildings.append(slab)
+        self._rebuild()
+        return slab
+
+    def duplicate_storey_up(self, sid: int, name: str | None = None, *,
+                            checkpoint: bool = True) -> Storey:
+        """Copy all buildings and rooms on storey *sid* up by storey.height onto a new upper storey
+        in one undo step. Returns the newly created upper Storey."""
+        from . import rooms as rm
+
+        src = self._need_storey(sid)
+        dz = float(src.height)
+        new_elev = float(src.elevation + dz)
+        src_b = self.storey_buildings(src.id)
+        src_r = self.storey_rooms(src.id)
+        src_bids = {b.id for b in src_b}
+        src_st = [s for s in self.stickers if s.building_id is not None and s.building_id in src_bids]
+        if checkpoint:
+            self.checkpoint()
+        label = str(name or "").strip() or st_mod.next_storey_name(self.storeys)
+        dst = Storey(
+            id=st_mod.next_storey_id(self.storeys),
+            name=label,
+            elevation=new_elev,
+            height=src.height,
+            visible=True,
+            locked=False,
+        )
+        self.storeys = st_mod.sorted_storeys([*self.storeys, dst])
+        self.active_storey_id = dst.id
+        a = _translation(0.0, 0.0, dz)
+        next_b = max((b.id for b in self.buildings), default=0) + 1
+        bmap: dict[int, int] = {}
+        for b in src_b:
+            nb = replace(_transform_building(b, a), id=next_b, storey_id=dst.id)
+            next_b += 1
+            self.buildings.append(nb)
+            bmap[b.id] = nb.id
+            if b.id in self.building_textures:
+                self.building_textures[nb.id] = dict(self.building_textures[b.id])
+            if b.id in self.building_face_textures:
+                self.building_face_textures[nb.id] = dict(self.building_face_textures[b.id])
+        for st_item in src_st:
+            c, n = _transform_sticker_frame(a, st_item.center, st_item.normal)
+            self.stickers.append(replace(st_item, center=c, normal=n,
+                                         building_id=bmap.get(st_item.building_id), decal=None))
+        if src_r:
+            next_r = rm.next_id(self.rooms)
+            for r in src_r:
+                self.rooms.append(replace(r, id=next_r, base_z=float(r.base_z) + dz))
+                next_r += 1
+        if src_b:
+            self._rebuild()
+        return dst
 
     # ------------------------------------------------------------------ outlines
     def extract_outlines(self, params: OutlineParams | None = None, mesh_method: str = "footprint",
@@ -1078,6 +2183,9 @@ class Project(GroupOps):
                                                 regularize=mesh_regularize, angle_tol=p.angle_tol)
         self._forget_grouped_buildings()
         self.building_textures = {}
+        self.building_face_textures = {}
+        self.geotiff_follow_surfaces = {}
+        self._geotiff_tex_cache = {}
         for st in self.stickers:
             if st.model_id is None:
                 st.building_id = self._building_near(st.center)
@@ -1102,6 +2210,9 @@ class Project(GroupOps):
         self.buildings = res.buildings
         self._forget_grouped_buildings()
         self.building_textures = {}
+        self.building_face_textures = {}
+        self.geotiff_follow_surfaces = {}
+        self._geotiff_tex_cache = {}
         for bid, (img, w, h) in res.roof_images.items():
             self.building_textures.setdefault(bid, {})["roof"] = SurfaceTexture(img, w, h, "Scan colours")
         for bid, rgb in res.wall_colours.items():
@@ -1176,16 +2287,20 @@ class Project(GroupOps):
         st.building_id, st.model_id = self._owner_at(st.center)
 
     # ------------------------------------------------------------------ modelling tools
-    def add_building(self, polygon, height: float, base_z: float | None = None, checkpoint: bool = True):
-        """Draw a new building (footprint + height); it stands on the ground unless *base_z* is given."""
+    def add_building(self, polygon, height: float, base_z: float | None = None, checkpoint: bool = True,
+                     storey_id: int | None = None):
+        """Draw a new building (footprint + height); it stands on the active storey or ground unless *base_z* is given."""
         if polygon.is_empty or polygon.area <= 0:
             raise ValueError("A building needs a footprint with some area.")
         if checkpoint:
             self.checkpoint()
         c = polygon.representative_point()
+        active = self.active_storey()
         base = self.ground_z((c.x, c.y)) if base_z is None else float(base_z)
+        sid = storey_id if storey_id is not None else (active.id if base_z is None and active is not None else None)
         b = Building(polygon=shapely.geometry.polygon.orient(polygon, 1.0), base_z=base, roof_z=base + float(height),
-                     id=max((x.id for x in self.buildings), default=0) + 1, layer=self.current_layer)
+                     id=max((x.id for x in self.buildings), default=0) + 1, layer=self.current_layer,
+                     storey_id=sid)
         self.buildings.append(b)
         self._rebuild()
         return b
@@ -1195,11 +2310,17 @@ class Project(GroupOps):
         ids = {int(i) for i in ids}
         return {"buildings": {b.id: replace(b) for b in self.buildings if b.id in ids},
                 "stickers": {i: (np.array(st.center, float), np.array(st.normal, float))
-                             for i, st in enumerate(self.stickers) if st.building_id in ids}}
+                             for i, st in enumerate(self.stickers) if st.building_id in ids},
+                "face_textures": {bid: dict(self.building_face_textures[bid])
+                                  for bid in ids if bid in self.building_face_textures}}
 
-    def _apply_pose(self, base, poly_fn, sticker_fn, solid_fn=None, matrix=None):
+    def _apply_pose(self, base, poly_fn, sticker_fn, solid_fn=None, matrix=None,
+                    follow_roof: bool = False, roof_fn=None):
         """*matrix*: the 4x4 move the buildings make (a roof piece goes with them); without it a roof piece locked
-        to its walls is fitted to them again (_refit_roofs), and a free one stays where it is."""
+        to its walls (or sitting flush when *follow_roof* is True) is fitted to them again, and a free detached one
+        stays where it is."""
+        base_ft = base.get("face_textures") or {}
+        roof_note = ""
         for i, b in enumerate(self.buildings):
             if b.id in base["buildings"]:
                 b0 = base["buildings"][b.id]
@@ -1207,13 +2328,29 @@ class Project(GroupOps):
                     nb = _with_solid(b0, solid_fn(b0))
                 else:
                     nb = replace(b0, polygon=poly_fn(b0))
-                if b0.roof is not None and matrix is not None:
-                    nb = replace(nb, roof=b0.roof.transformed(matrix))
+                if b0.roof is not None:
+                    if matrix is not None:
+                        nb = replace(nb, roof=b0.roof.transformed(matrix))
+                    elif roof_fn is not None:
+                        new_roof = roof_fn(b0, nb)
+                        if new_roof is not None:
+                            nb = replace(nb, roof=new_roof)
+                    elif follow_roof or b0.roof.spec.locked:
+                        nb, note = self._refit_one_roof(nb, force=follow_roof)
+                        if note:
+                            roof_note = note
                 self.buildings[i] = nb
+                if matrix is None:
+                    src_ft = base_ft.get(b0.id) if b0.id in base_ft else self.building_face_textures.get(b0.id)
+                    if src_ft:
+                        self._migrate_face_textures(b0, nb, source_textures=src_ft, target_id=b0.id)
+                        self._sync_merged_face_textures(b0.id)
         for i, (c, n) in base["stickers"].items():
             if i < len(self.stickers):
                 self.stickers[i].center, self.stickers[i].normal = sticker_fn(c.copy(), n.copy())
         self._rebuild()
+        if roof_note:
+            self.last_roof_note = roof_note
 
     def move_buildings(self, ids, dx: float, dy: float, checkpoint: bool = True, base=None):
         if checkpoint:
@@ -1259,6 +2396,7 @@ class Project(GroupOps):
             base[follow] = ([x[1:] for x in found], room_ops.group_pose(self, [x[0] for x in found]))
         recesses, group_pose = base[follow]
         solid_fn = None
+        w_fk = f"wall:{ring}:{edge}"
         if b0.solid is not None:  # a shaped building: push the wall face standing on that edge
             mid = (np.asarray(p) + np.asarray(q)) / 2
             point = (mid[0], mid[1], b0.base_z + 0.25 * max(b0.roof_z - b0.base_z, 0.1))
@@ -1267,9 +2405,27 @@ class Project(GroupOps):
                 raise FaceError("Push/Pull that wall's face in the 3D view.")
             moved = room_ops.push_wall_face(b0.solid, f, distance, recesses)  # raises before anything changes
             solid_fn = lambda b: moved  # noqa: E731
+            w_fk = f"solid:{int(f)}"
             new_poly = None
         else:
             new_poly = push_pull_polygon(b0.polygon, ring, edge, distance)  # raises before anything changes
+        sits_flush = self._roof_sits_flush(b0)
+        follow_roof = bool(sits_flush and b0.roof is not None and b0.roof.parametric)
+        roof_fn = None
+        if sits_flush and b0.roof is not None and not b0.roof.parametric:
+            partner = self._merged_partner_for(b0, w_fk)
+            if partner and partner.startswith("roof_solid:"):
+                rf = int(partner.split(":", 1)[1])
+                try:
+                    pushed_rs = b0.roof.solid.push_pull(rf, distance)
+                except FaceError:
+                    pushed_rs = None
+                if pushed_rs is not None:
+                    def roof_fn(_b0, nb, _rs=pushed_rs):
+                        from . import roofs
+
+                        F, eave = roofs.walls_top(nb.solid, nb.polygon, nb.roof_z)
+                        return replace(_b0.roof, solid=_rs, outline=F, eave=eave)
         if checkpoint:
             self.checkpoint()
         seg = shapely.LineString([p, q])
@@ -1280,7 +2436,8 @@ class Project(GroupOps):
             return c, nn
 
         room_ops.move_groups(self, group_pose, (n[0] * distance, n[1] * distance))
-        self._apply_pose(base, lambda b: new_poly, move_sticker, solid_fn)
+        self._apply_pose(base, lambda b: new_poly, move_sticker, solid_fn,
+                         follow_roof=follow_roof, roof_fn=roof_fn)
 
     # ------------------------------------------------------------------ rooms (room_ops.py)
     def add_room(self, a, b, mode: str = "new", base_z: float = 0.0, thickness: float = 0.15, angle=None):
@@ -1415,7 +2572,7 @@ class Project(GroupOps):
         return self.building(b.id)
 
     # ------------------------------------------------------------------ SketchUp-style face editing
-    def _face_edit(self, bid: int, fn, checkpoint: bool = True, base=None) -> Building:
+    def _face_edit(self, bid: int, fn, checkpoint: bool = True, base=None, follow_roof: bool = False) -> Building:
         """Change a building's faces: *fn(solid)* returns the new Solid (a block becomes faces first). With *base*
         (building_pose, for drags) it starts from that copy every time. Raises before anything changes."""
         bid = int(bid)
@@ -1429,10 +2586,18 @@ class Project(GroupOps):
         if s0.marks and out.marks is None:  # softened / hardened lines that are still there stay so
             out = out.with_marks(out.carried_marks(s0.marks))
         nb = _with_solid(b0, out)
+        roof_note = ""
+        if nb.roof is not None and (follow_roof or nb.roof.spec.locked):
+            nb, roof_note = self._refit_one_roof(nb, force=follow_roof)
         if checkpoint:
             self.checkpoint()
         self.buildings = [nb if b.id == bid else b for b in self.buildings]
+        src_ft = base.get("face_textures", {}).get(bid) if base else None
+        self._migrate_face_textures(b0, nb, source_textures=src_ft)
+        self._sync_merged_face_textures(bid)
         self._rebuild()
+        if roof_note:
+            self.last_roof_note = roof_note
         return self.building(bid)  # as rebuilt: its roof piece fitted to the walls again
 
     # ------------------------------------------------------------------ roof pieces (roofs.py)
@@ -1460,10 +2625,13 @@ class Project(GroupOps):
         F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z)
         return replace(nb, roof=roofs.RoofPiece(roofs.RoofSpec("custom"), lid, F, eave))
 
-    def _put_roof(self, b0: Building, nb: Building, checkpoint: bool, note: str = "") -> Building:
+    def _put_roof(self, b0: Building, nb: Building, checkpoint: bool, note: str = "",
+                  source_textures: dict | None = None) -> Building:
         if checkpoint:
             self.checkpoint()
         self.buildings = [nb if b.id == b0.id else b for b in self.buildings]
+        self._migrate_face_textures(b0, nb, source_textures=source_textures)
+        self._sync_merged_face_textures(b0.id)
         self._rebuild()
         if note:
             self.last_roof_note = note
@@ -1591,6 +2759,27 @@ class Project(GroupOps):
         r = b1.roof
         return self._put_roof(b0, replace(b1, roof=replace(r, spec=replace(r.spec, locked=bool(locked)))), checkpoint)
 
+    def align_roof_to_walls(self, bid: int, checkpoint: bool = True) -> Building:
+        """Refit building *bid*'s roof flush onto its current walls' top (one undo step), keeping its locked/free
+        setting unchanged so both free and locked roofs can be snapped back flush to the walls anytime."""
+        from . import roofs
+
+        b0, b1 = self._roof_piece(bid)
+        r = b1.roof
+        F, eave = roofs.walls_top(b1.solid, b1.polygon, b1.roof_z)
+        if r.fits(F, eave):
+            return b1
+        if r.parametric:
+            new, note = self._refit_roof_piece(r, F, eave)
+        else:
+            dx = float(F.centroid.x - r.outline.centroid.x)
+            dy = float(F.centroid.y - r.outline.centroid.y)
+            dz = float(eave - r.eave)
+            moved = r.transformed(_translation(dx, dy, dz))
+            new = replace(moved, outline=F, eave=eave)
+            note = ""
+        return self._put_roof(b0, self._with_roof(b1, new), checkpoint, note)
+
     def set_roof_size(self, bid: int, width=None, length=None, height=None, checkpoint: bool = True) -> Building:
         """Building *bid*'s roof made *width* across its ridge and *length* along it (eaves to eaves), and *height*
         high (roof_alone.height_of): one undo step; the walls stay as they are. A locked roof's width and length are
@@ -1629,6 +2818,218 @@ class Project(GroupOps):
         """Soften (kind "soft": the line is not drawn), harden ("hard": drawn even on a soft fold) or reset (None)
         the edge from *a* to *b* of the building's walls (the Eraser with Ctrl / Alt). A block becomes faces."""
         return self._face_edit(bid, lambda s: s.marked(a, b, kind), checkpoint)
+
+    # ------------------------------------------------------------------ Intersect Faces & Reverse / Orient Faces
+    def intersect_faces(self, bids, scope: str = "model", checkpoint: bool = True) -> dict:
+        """Non-destructively imprint intersection lines onto faces of *bids* from overlapping buildings/roofs/models.
+
+        *scope* is ``"model"`` (intersect against every other building, roof, and imported 3D model in the project)
+        or ``"selection"`` (intersect only against other buildings/roofs within *bids*). Neither target nor cutter
+        solids are deleted; full undo/redo is supported.
+        """
+        from .solid import intersect_faces as _intersect_solid
+
+        scope = str(scope or "model").lower()
+        if scope not in ("model", "selection"):
+            raise ValueError(f"Unknown intersect_faces scope {scope!r}; expected 'model' or 'selection'.")
+        seen: set[int] = set()
+        target_ids: list[int] = []
+        for raw in (bids or ()):
+            i = int(raw)
+            if i not in seen and self.building(i) is not None:
+                seen.add(i)
+                target_ids.append(i)
+        if not target_ids:
+            raise ValueError("Select at least one building to intersect faces.")
+
+        pool_buildings = list(self.buildings) if scope == "model" else [self.building(i) for i in target_ids]
+        pool_buildings = [b for b in pool_buildings if b is not None]
+        wall_solids = {b.id: _solid_of(b) for b in pool_buildings}
+        roof_solids = {b.id: b.roof.solid for b in pool_buildings if b.roof is not None and b.roof.solid is not None}
+        model_meshes = [m.world_mesh() for m in self.models] if scope == "model" else []
+
+        updates: dict[int, tuple[Solid | None, Solid | None, int]] = {}
+        for bid in target_ids:
+            b = self.building(bid)
+            if b is None:
+                continue
+            w_cur = wall_solids[bid]
+            w_cutters = [s for oid, s in wall_solids.items() if oid != bid]
+            w_cutters.extend(roof_solids.values())
+            w_cutters.extend(model_meshes)
+            w_new = _intersect_solid(w_cur, w_cutters)
+            w_changed = (len(w_new.faces) != len(w_cur.faces) or len(w_new.vertices) != len(w_cur.vertices))
+
+            r_new = None
+            r_changed = False
+            if bid in roof_solids:
+                r_cur = roof_solids[bid]
+                r_cutters = list(wall_solids.values())
+                r_cutters.extend(s for oid, s in roof_solids.items() if oid != bid)
+                r_cutters.extend(model_meshes)
+                r_new = _intersect_solid(r_cur, r_cutters)
+                r_changed = (len(r_new.faces) != len(r_cur.faces) or len(r_new.vertices) != len(r_cur.vertices))
+
+            if w_changed or r_changed:
+                added = (len(w_new.faces) - len(w_cur.faces) if w_changed else 0) + (
+                    len(r_new.faces) - len(roof_solids[bid].faces) if r_changed else 0
+                )
+                updates[bid] = (w_new if w_changed else None, r_new if r_changed else None, max(0, added))
+
+        if not updates:
+            return {"modified": [], "faces_added": 0, "scope": scope}
+        if checkpoint:
+            self.checkpoint()
+        total_added = 0
+        modified: list[int] = []
+        for idx, b in enumerate(self.buildings):
+            if b.id not in updates:
+                continue
+            w_new, r_new, added = updates[b.id]
+            nb = b
+            if w_new is not None:
+                if w_new.zones is None and b.solid is not None and b.solid.zones:
+                    w_new = w_new.with_zones(b.solid.zones)
+                nb = replace(nb, solid=w_new)
+            if r_new is not None and nb.roof is not None:
+                nb = replace(nb, roof=nb.roof.with_solid(r_new))
+            self.buildings[idx] = nb
+            modified.append(b.id)
+            total_added += added
+        self._rebuild()
+        return {"modified": modified, "faces_added": total_added, "scope": scope}
+
+    def reverse_face(self, bid: int, point=None, normal=None, face: int | None = None,
+                     checkpoint: bool = True, roof_part: bool = False) -> Building:
+        """Flip the winding / outward normal of a single picked face on building *bid* (with undo/redo)."""
+        b = self.building(int(bid))
+        if b is None:
+            raise ValueError(f"There is no building #{bid}.")
+        idx = self.buildings.index(b)
+        use_roof = bool(roof_part and b.roof is not None and b.roof.solid is not None)
+        s = b.roof.solid if use_roof else _solid_of(b)
+        if face is not None:
+            fi = int(face)
+        else:
+            if point is None:
+                raise FaceError("Provide a face index or a 3D point on the face to reverse.")
+            p = np.asarray(point, float)[:3]
+            fi = s.face_at(p, normal, tol=0.05)
+            if fi is None:
+                fi = s.face_at(p, None, tol=0.05)
+            if fi is None:
+                raise FaceError("Click directly on a face of the building to reverse it.")
+        new_s = s.reverse_face(fi)
+        if checkpoint:
+            self.checkpoint()
+        if use_roof:
+            nb = replace(b, roof=b.roof.with_solid(new_s))
+        else:
+            if new_s.zones is None and b.solid is not None and b.solid.zones:
+                new_s = new_s.with_zones(b.solid.zones)
+            nb = replace(b, solid=new_s)
+        self.buildings[idx] = nb
+        self._rebuild()
+        return nb
+
+    def reverse_faces(self, bids, faces=None, checkpoint: bool = True) -> list[int]:
+        """Flip the winding / normals of *faces* (or all faces if None) on every building in *bids*."""
+        seen: set[int] = set()
+        target_ids: list[int] = []
+        for raw in (bids or ()):
+            i = int(raw)
+            if i not in seen and self.building(i) is not None:
+                seen.add(i)
+                target_ids.append(i)
+        if not target_ids:
+            raise ValueError("Select at least one building to reverse faces.")
+        prepared = []
+        for bid in target_ids:
+            b = self.building(bid)
+            s = _solid_of(b).reverse_faces(faces)
+            if s.zones is None and b.solid is not None and b.solid.zones:
+                s = s.with_zones(b.solid.zones)
+            new_roof = b.roof.with_solid(b.roof.solid.reverse_faces()) if (
+                faces is None and b.roof is not None and b.roof.solid is not None
+            ) else b.roof
+            prepared.append((bid, s, new_roof))
+        if checkpoint:
+            self.checkpoint()
+        by_id = {bid: (s, r) for bid, s, r in prepared}
+        for idx, b in enumerate(self.buildings):
+            if b.id in by_id:
+                s, r = by_id[b.id]
+                self.buildings[idx] = replace(b, solid=s, roof=r)
+        self._rebuild()
+        return target_ids
+
+    def orient_faces(self, bids, checkpoint: bool = True) -> list[int]:
+        """Consistently orient all faces of each building in *bids* outward (so exterior faces face out cleanly)."""
+        seen: set[int] = set()
+        target_ids: list[int] = []
+        for raw in (bids or ()):
+            i = int(raw)
+            if i not in seen and self.building(i) is not None:
+                seen.add(i)
+                target_ids.append(i)
+        if not target_ids:
+            raise ValueError("Select at least one building to orient faces.")
+        prepared = []
+        for bid in target_ids:
+            b = self.building(bid)
+            s = _solid_of(b).orient_faces()
+            if s.zones is None and b.solid is not None and b.solid.zones:
+                s = s.with_zones(b.solid.zones)
+            new_roof = b.roof.with_solid(b.roof.solid.orient_faces()) if (
+                b.roof is not None and b.roof.solid is not None
+            ) else b.roof
+            prepared.append((bid, s, new_roof))
+        if checkpoint:
+            self.checkpoint()
+        by_id = {bid: (s, r) for bid, s, r in prepared}
+        for idx, b in enumerate(self.buildings):
+            if b.id in by_id:
+                s, r = by_id[b.id]
+                self.buildings[idx] = replace(b, solid=s, roof=r)
+        self._rebuild()
+        return target_ids
+
+    def erase_face_edge(self, bid: int, a, b, *, roof_part: bool = False, checkpoint: bool = True) -> bool:
+        """Erase an interior coplanar split edge *(a, b)* on building *bid* (or its roof piece when *roof_part*
+        is True) and heal the two coplanar faces back into one surface. Returns True when an edge was erased."""
+        bid = int(bid)
+        bld = self.building(bid)
+        if bld is None or bid in self.locked_items()[0]:
+            return False
+        if roof_part:
+            if bld.roof is None or bld.roof.solid is None:
+                return False
+            s = bld.roof.solid
+            ns = s.erase_coplanar_edge(a, b)
+            if ns is None or len(ns.faces) >= len(s.faces):
+                return False
+            if s.marks and ns.marks is None:
+                ns = ns.with_marks(ns.carried_marks(s.marks))
+            if checkpoint:
+                self.checkpoint()
+            nb = replace(bld, roof=bld.roof.with_solid(ns))
+            self.buildings = [nb if x.id == bid else x for x in self.buildings]
+            self._rebuild()
+            return True
+        if bld.solid is None:
+            return False
+        s = bld.solid
+        ns = s.erase_coplanar_edge(a, b)
+        if ns is None or len(ns.faces) >= len(s.faces):
+            return False
+        if s.marks and ns.marks is None:
+            ns = ns.with_marks(ns.carried_marks(s.marks))
+        nb = _with_solid(bld, ns)
+        if checkpoint:
+            self.checkpoint()
+        self.buildings = [nb if x.id == bid else x for x in self.buildings]
+        self._rebuild()
+        return True
 
     def view_solid(self, bid: int, base=None) -> Solid:
         """Building *bid* as one solid, its walls and its roof piece (roofs.whole): where the face tools find faces
@@ -1776,7 +3177,19 @@ class Project(GroupOps):
             nb = replace(nb, roof=replace(b0.roof, solid=solids["roof"]))
         return self._put_roof(b0, nb, checkpoint)
 
-    def _push_both(self, b0, wall_point, roof_point, normal, distance: float, soft, checkpoint: bool):
+    @staticmethod
+    def _roof_sits_flush(b: Building | None) -> bool:
+        """Whether building *b* has a roof piece sitting flush on its walls (locked, or unlocked and still fitted
+        to the walls' top outline and eave height)."""
+        if b is None or b.roof is None:
+            return False
+        if b.roof.spec.locked:
+            return True
+        from . import roofs
+
+        return bool(b.roof.fits(*roofs.walls_top(b.solid, b.polygon, b.roof_z)))
+
+    def _push_both(self, b0, wall_point, roof_point, normal, distance: float, soft, checkpoint: bool, base=None):
         """A hand-made roof's face flush on a wall pushed with it: the wall under it and that face, by *distance*."""
         from . import roofs
 
@@ -1784,7 +3197,9 @@ class Project(GroupOps):
         nb = _with_solid(b0, walls)
         F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z)
         rs = self.pushed_face(b0.roof.solid, roof_point, normal, distance)
-        return self._put_roof(b0, replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave)), checkpoint)
+        src_ft = base.get("face_textures", {}).get(b0.id) if base else None
+        return self._put_roof(b0, replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave)), checkpoint,
+                              source_textures=src_ft)
 
     @staticmethod
     def _face(s: Solid, point, normal) -> int:
@@ -1793,30 +3208,121 @@ class Project(GroupOps):
             raise FaceError("Click on a face of the building.")
         return f
 
-    def push_pull_face(self, bid: int, point, normal, distance: float, checkpoint: bool = True, base=None,
-                       soft: float | None = None, copy: bool = False):
-        """Push/Pull the face under *point*: out along its normal (in, if *distance* is negative). With *soft* (the
-        Soften angle) the other facets of the curved or many-sided wall (or band) it is part of move with it, as one
-        surface with mitred corners (Solid.wall_run).
-        On a roof piece (roofs.py) it is a hand edit of the roof, except on a roof face standing flush on a wall (a
-        gable triangle): that pushes the wall, and the roof goes with it (made again from its settings, or a
-        hand-made roof's face pushed as far)."""
-        b0 = self._roof_target(bid, base)
-        f = self._roof_face(b0, point, normal)
-        if f is None:
-            return self._face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft, copy),
-                                   checkpoint, base)
-        if not b0.roof.spec.locked:  # a free roof: the roof alone, its walls stay (roof_alone.pushed)
-            return self._put_roof(b0, self.roof_pushed(bid, point, normal, distance, base), checkpoint)
-        if not self._flush(b0.roof, f):
-            return self.roof_face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft), checkpoint,
-                                       base)
+    def _wall_point_below_roof_face(self, b0: Building, f: int, point) -> np.ndarray:
+        """A point on *b0*'s lower wall face directly beneath flush roof face *f*."""
         n = b0.roof.solid.normal(f)
         q = np.asarray(point, float).copy()
         q[2] = b0.roof.eave - 0.01  # the wall under it, on the same plane
+        ws = _solid_of(b0)
+        if ws.face_at(q, n) is not None:
+            return q
+        partner = self._merged_partner_for(b0, f"roof_solid:{int(f)}")
+        if partner:
+            for fk, _k, _fn, fc, *_ in self._face_records(b0):
+                if fk == partner and ws.face_at(fc, n) is not None:
+                    return np.asarray(fc, float)
+        return q
+
+    def _flush_roof_partner_of_wall(self, b0: Building, point, normal):
+        """(roof_face_index, roof_face_centroid, normal) when the lower wall under *point*/*normal* has a 1-to-1
+        flush merged roof-wall face above it, else None."""
+        w_fk = self._face_key_for_building(b0, point, normal, roof_part=False)
+        if not w_fk or w_fk.startswith("roof_solid:"):
+            return None
+        partner = self._merged_partner_for(b0, w_fk)
+        if not partner or not partner.startswith("roof_solid:"):
+            return None
+        rf = int(partner.split(":", 1)[1])
+        rs = b0.roof.solid
+        if 0 <= rf < len(rs.faces):
+            pts = rs.vertices[rs.faces[rf][0]]
+            return rf, pts.mean(axis=0), rs.normal(rf)
+        return None
+
+    def face_push_preview(self, bid: int, point, normal, distance: float, base=None,
+                          soft: float | None = None, copy: bool = False):
+        """(V, F, kinds, view_solid) preview of ``push_pull_face`` on building *bid* with a roof piece, matching
+        the final commit (sitting-flush roof follows live; detached free roof stays put)."""
+        from . import roofs
+
+        b0 = self._roof_target(bid, base)
+        if b0.roof is None:
+            return None
+        sits_flush = self._roof_sits_flush(b0)
+        f = self._roof_face(b0, point, normal)
+        if f is None:
+            if sits_flush and not b0.roof.parametric and not copy:
+                hit_r = self._flush_roof_partner_of_wall(b0, point, normal)
+                if hit_r is not None:
+                    _rf, rpt, rn = hit_r
+                    walls = self.pushed_face(_solid_of(b0), point, normal, distance, soft)
+                    nb = _with_solid(b0, walls)
+                    F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z)
+                    rs = self.pushed_face(b0.roof.solid, rpt, rn, distance)
+                    nb = replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave))
+                    bm = extrude_buildings([nb])
+                    return bm.vertices, bm.faces, bm.kinds, roofs.whole(nb)
+            walls = self.pushed_face(_solid_of(b0), point, normal, distance, soft, copy)
+            nb = _with_solid(b0, walls)
+            if sits_flush and (b0.roof.parametric or b0.roof.spec.locked):
+                nb, _ = self._refit_one_roof(nb, force=True)
+            bm = extrude_buildings([nb])
+            return bm.vertices, bm.faces, bm.kinds, roofs.whole(nb)
+        # Flush merged roof-wall face (gable triangle, shed/parapet wall, etc.)
+        n = b0.roof.solid.normal(f)
+        q = self._wall_point_below_roof_face(b0, f, point)
         if b0.roof.parametric:
-            return self._face_edit(bid, lambda s: self.pushed_face(s, q, n, distance, soft), checkpoint, base)
-        return self._push_both(b0, q, point, n, distance, soft, checkpoint)
+            walls = self.pushed_face(_solid_of(b0), q, n, distance, soft, copy)
+            nb = _with_solid(b0, walls)
+            nb, _ = self._refit_one_roof(nb, force=True)
+        else:
+            walls = self.pushed_face(_solid_of(b0), q, n, distance, soft)
+            nb = _with_solid(b0, walls)
+            F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z)
+            rs = self.pushed_face(b0.roof.solid, point, n, distance)
+            nb = replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave))
+        bm = extrude_buildings([nb])
+        return bm.vertices, bm.faces, bm.kinds, roofs.whole(nb)
+
+    def push_pull_face(self, bid: int, point, normal, distance: float, checkpoint: bool = True, base=None,
+                       soft: float | None = None, copy: bool = False, roof_alone: bool = False):
+        """Push/Pull the face under *point*: out along its normal (in, if *distance* is negative). With *soft* (the
+        Soften angle) the other facets of the curved or many-sided wall (or band) it is part of move with it, as one
+        surface with mitred corners (Solid.wall_run).
+        When a roof sits flush on its walls (locked, or unlocked and still fitted to the walls' top), pushing a lower
+        wall or a flush merged roof-wall face (e.g. gable triangle, unless *roof_alone* is True) moves the wall and
+        updates the roof together while keeping roof slopes, overhangs, barge boards, and roof-only selection free."""
+        b0 = self._roof_target(bid, base)
+        sits_flush = self._roof_sits_flush(b0)
+        f = self._roof_face(b0, point, normal)
+        if f is None:
+            if sits_flush and b0.roof is not None and not b0.roof.parametric and not copy:
+                hit_r = self._flush_roof_partner_of_wall(b0, point, normal)
+                if hit_r is not None:
+                    _rf, rpt, rn = hit_r
+                    return self._push_both(b0, point, rpt, rn, distance, soft, checkpoint, base=base)
+            follow = bool(sits_flush and b0.roof is not None and b0.roof.parametric)
+            return self._face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft, copy),
+                                   checkpoint, base, follow_roof=follow)
+        is_flush_merged = (
+            not roof_alone
+            and sits_flush
+            and self._flush(b0.roof, f)
+            and (b0.roof.spec.locked or self._merged_partner_for(b0, f"roof_solid:{int(f)}") is not None)
+        )
+        if not is_flush_merged:
+            if not b0.roof.spec.locked:  # free roof (slope/overhang/barge, detached, or roof_alone): roof only
+                src_ft = base.get("face_textures", {}).get(b0.id) if base else None
+                return self._put_roof(b0, self.roof_pushed(bid, point, normal, distance, base), checkpoint,
+                                      source_textures=src_ft)
+            return self.roof_face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft), checkpoint,
+                                       base)
+        n = b0.roof.solid.normal(f)
+        q = self._wall_point_below_roof_face(b0, f, point)
+        if b0.roof.parametric:
+            return self._face_edit(bid, lambda s: self.pushed_face(s, q, n, distance, soft, copy), checkpoint, base,
+                                   follow_roof=True)
+        return self._push_both(b0, q, point, n, distance, soft, checkpoint, base=base)
 
     def pushed_face(self, s: Solid, point, normal, distance: float, soft: float | None = None,
                     copy: bool = False) -> Solid:
@@ -1989,6 +3495,7 @@ class Project(GroupOps):
         self.checkpoint()
         nb = replace(b, solid=None, top_z=None)
         self.buildings = [nb if x.id == b.id else x for x in self.buildings]
+        self._migrate_face_textures(b, nb)
         self._rebuild()
         return nb
 
@@ -2200,6 +3707,7 @@ class Project(GroupOps):
                         parts=[ground_part(image, local - middle)], matrix=_translation(middle[0], middle[1], z),
                         layer=self.current_layer, source=str(path.resolve()))
         self.models.append(m)
+        self._refresh_geotiff_textures()
         return m
 
     def import_dxf(self, drawing, layers=None, unit_scale: float | None = None, height: float = 6.0,
@@ -2485,6 +3993,10 @@ class Project(GroupOps):
         self.stickers = [st for st in self.stickers if st.building_id not in bids and st.model_id not in mids]
         for bid in bids:
             self.building_textures.pop(bid, None)
+            self.building_face_textures.pop(bid, None)
+            self.geotiff_follow_surfaces.pop(bid, None)
+            for ck in [k for k in self._geotiff_tex_cache if k[0] == bid]:
+                self._geotiff_tex_cache.pop(ck, None)
         owned = set(self._owned_dimensions(bids, mids))
         self.dimensions = [d for i, d in enumerate(self.dimensions) if i not in owned]
         self._tidy_groups()
@@ -2735,12 +4247,21 @@ class Project(GroupOps):
         return ({b.id for b in self.buildings if b.layer in names}, {m.id for m in self.models if m.layer in names})
 
     def hidden_items(self) -> tuple:
-        """(building ids, model ids) on hidden layers."""
-        return self._layer_flag_items(lambda lay: not lay.visible)
+        """(building ids, model ids) on hidden layers or hidden storeys."""
+        hb, hm = self._layer_flag_items(lambda lay: not lay.visible)
+        if self.storeys:
+            for st in self.storeys:
+                if not st.visible:
+                    hb = hb | {b.id for b in self.storey_buildings(st.id)}
+        return hb, hm
 
     def locked_items(self) -> tuple:
-        """(building ids, model ids) on locked layers or inside locked groups."""
+        """(building ids, model ids) on locked layers, locked storeys, or inside locked groups."""
         lb, lm = self._layer_flag_items(lambda lay: lay.locked)
+        if self.storeys:
+            for st in self.storeys:
+                if st.locked:
+                    lb = lb | {b.id for b in self.storey_buildings(st.id)}
         if any(g.locked for g in self.groups):
             gb, gm = self.locked_group_items()
             lb, lm = lb | gb, lm | gm
@@ -2806,6 +4327,7 @@ class Project(GroupOps):
         lb, lm = self.locked_items()
         scale = _scale_of(a)
         moved_buildings = False
+        moved_models = False
         for i, b in enumerate(self.buildings):
             if b.id in base.get("buildings", {}) and b.id not in lb:
                 self.buildings[i] = _transform_building(base["buildings"][b.id], a)
@@ -2813,6 +4335,7 @@ class Project(GroupOps):
         for m in self.models:
             if m.id in base.get("models", {}) and m.id not in lm:
                 m.matrix = a @ base["models"][m.id]
+                moved_models = True
         if base.get("roofs"):  # a roof alone (roof_pose): its walls stay
             from . import roof_alone
 
@@ -2856,6 +4379,8 @@ class Project(GroupOps):
         elif moved_buildings:
             self._rebuild()
         else:
+            if moved_models and self.geotiff_follow_surfaces:
+                self._refresh_geotiff_textures()
             self._refresh_stickers(only=moved)
 
     def _transform_items(self, bids, mids, make, checkpoint: bool, base) -> None:
@@ -2892,8 +4417,8 @@ class Project(GroupOps):
     def scale_items(self, bids, mids, factor: float, origin=None, checkpoint: bool = True, base=None):
         """Scale uniformly about (x, y) of *origin* (default: middle of the items' box) at the items' lowest z."""
         f = _num(factor, "scale factor")
-        if f <= 0:
-            raise ValueError("The scale factor must be more than 0.")
+        if abs(f) < 1e-6:
+            raise ValueError("The scale factor must be a non-zero number.")
         o = None if origin is None else _xy(origin, "base point")
 
         def make(base):
@@ -2948,6 +4473,10 @@ class Project(GroupOps):
                 new_b.append(nb.id)
                 if b.id in self.building_textures:
                     self.building_textures[nb.id] = dict(self.building_textures[b.id])
+                if b.id in self.building_face_textures:
+                    self.building_face_textures[nb.id] = dict(self.building_face_textures[b.id])
+                if b.id in self.geotiff_follow_surfaces:
+                    self.geotiff_follow_surfaces[nb.id] = set(self.geotiff_follow_surfaces[b.id])
             for m in src_m:
                 nm = ModelObject(id=next_m, name=self._unique_model_name(f"{m.name} copy"), parts=list(m.parts),
                                  matrix=a @ m.matrix, layer=m.layer, source=m.source, color=m.color)
@@ -3016,7 +4545,114 @@ class Project(GroupOps):
         self.building_mesh = self._building_mesh_now()
         self._refresh_stickers()
         dims_follow.follow(self)  # dimensions go with the corners they measure
+        self._refresh_geotiff_textures()
         return self.building_mesh
+
+    def set_geotiff_follow(self, bid: int, surfaces, enabled: bool = True) -> None:
+        """Enable or disable live GeoTIFF texture tracking for *bid*'s *surfaces*."""
+        bid_i = int(bid)
+        surfs = [str(s) for s in surfaces if str(s) in NAME_KINDS]
+        if not surfs:
+            return
+        if enabled:
+            self.geotiff_follow_surfaces.setdefault(bid_i, set()).update(surfs)
+        else:
+            self.clear_geotiff_follow(bid_i, surfs)
+
+    def clear_geotiff_follow(self, bid: int | None = None, surfaces=None) -> None:
+        """Stop live GeoTIFF texture tracking for *bid* (or all buildings) and *surfaces* (or all surfaces)."""
+        if bid is None:
+            if surfaces is None:
+                self.geotiff_follow_surfaces.clear()
+                self._geotiff_tex_cache.clear()
+                return
+            s_set = {str(s) for s in surfaces}
+            for b_id in list(self.geotiff_follow_surfaces):
+                slot = self.geotiff_follow_surfaces[b_id]
+                slot.difference_update(s_set)
+                if not slot:
+                    self.geotiff_follow_surfaces.pop(b_id, None)
+                for s in s_set:
+                    self._geotiff_tex_cache.pop((b_id, s), None)
+            return
+        bid_i = int(bid)
+        if surfaces is None:
+            self.geotiff_follow_surfaces.pop(bid_i, None)
+            for ck in [k for k in self._geotiff_tex_cache if k[0] == bid_i]:
+                self._geotiff_tex_cache.pop(ck, None)
+            return
+        s_set = {str(s) for s in surfaces}
+        slot = self.geotiff_follow_surfaces.get(bid_i)
+        if slot is not None:
+            slot.difference_update(s_set)
+            if not slot:
+                self.geotiff_follow_surfaces.pop(bid_i, None)
+        for s in s_set:
+            self._geotiff_tex_cache.pop((bid_i, s), None)
+
+    def is_geotiff_following(self, bid: int, surface: str = "roof") -> bool:
+        """True when building *bid*'s *surface* is tracked for live GeoTIFF texture following."""
+        return str(surface) in self.geotiff_follow_surfaces.get(int(bid), ())
+
+    def _refresh_geotiff_textures(self, bids=None, *, force: bool = False) -> int:
+        if not self.geotiff_follow_surfaces or (not force and not self.auto_geotiff_follow):
+            return 0
+        from . import map_texture_copy as mtc
+
+        return mtc.refresh_geotiff_textures(self, bids=bids, force=force)
+
+    @staticmethod
+    def _refit_roof_piece(r, F, eave: float) -> tuple:
+        """(piece, note): refit roof piece *r* onto walls' top (*F*, *eave*), preserving its ridge orientation and
+        recutting any roof CutZones. Falls back to shifting *r* vertically when hand-made or unable to rebuild."""
+        from . import roofs, wallcut
+
+        if r.fits(F, eave):
+            return r, ""
+        dz = eave - r.eave
+        new = None
+        if r.parametric:
+            spec = roofs.oriented_spec(r.spec, r.outline, F)
+            if spec.kind == "drawn":  # its ridge goes up and down with the eaves
+                spec = replace(spec, ridge=tuple((x, y, z + dz) for x, y, z in spec.ridge))
+            try:
+                new = roofs.build(spec, F, eave)
+                if r.solid.zones:
+                    up = _translation(0.0, 0.0, dz)
+                    s, _kept, _lost = wallcut.recut(new.solid, [c.transformed(up) for c in r.solid.zones],
+                                                    floor=-math.inf)
+                    new = replace(new, solid=s)
+            except (FaceError, ValueError):
+                new = None
+        if new is not None:
+            return new, ""
+        moved = r.moved_z(dz)
+        note = ""
+        if r.parametric or not moved.fits(F, eave):  # a hand-made roof just moved with the eaves fits
+            note = ("The roof no longer fits the walls, so it stays as it was. Pick a "
+                    "roof type to fit it again.")
+        new = replace(moved if not moved.parametric else moved.with_solid(moved.solid), outline=F, eave=eave)
+        return new, note
+
+    @staticmethod
+    def _refit_one_roof(b: Building, force: bool = False) -> tuple[Building, str]:
+        """Refit *b*'s roof piece onto *b*'s walls when locked or when *force* is True (e.g. a sitting-flush roof
+        following a merged wall Push/Pull). Preserves ``spec.locked``, ridge orientation, roof cuts via
+        ``wallcut.recut``, and updates ``top_z``. Returns ``(updated_building, note)``."""
+        from . import roofs
+
+        r = b.roof
+        if r is None:
+            return b, ""
+        note = ""
+        F, eave = roofs.walls_top(b.solid, b.polygon, b.roof_z) if (r.spec.locked or force) else (r.outline, r.eave)
+        if not r.fits(F, eave):  # (an unforced free roof always fits: it stays where it is)
+            r, note = Project._refit_roof_piece(r, F, eave)
+        walls_top_z = float(b.solid.vertices[:, 2].max()) if b.solid is not None else float(b.roof_z)
+        top = max(walls_top_z, r.top())
+        if r is not b.roof or b.top_z is None or abs(b.top_z - top) > 1e-9:
+            return replace(b, roof=r, top_z=top), note
+        return b, note
 
     def _refit_roofs(self):
         """Each roof piece locked to its walls (RoofSpec.locked) fitted to them again when they changed (a wall
@@ -3024,42 +4660,18 @@ class Project(GroupOps):
         edited by hand, or one its settings can't make there, stays as it was, moved up or down with the eaves, and
         last_roof_note says so. A free roof stays where it is (roof_alone.py). Never raises; also keeps each
         building's top_z (walls and roof together)."""
-        from . import roofs, wallcut
-
         self.last_roof_note = ""
         for i, b in enumerate(self.buildings):
-            r = b.roof
-            if r is None:
+            if b.roof is None:
                 continue
-            F, eave = roofs.walls_top(b.solid, b.polygon, b.roof_z) if r.spec.locked else (r.outline, r.eave)
-            if not r.fits(F, eave):  # (a free roof always fits: it stays where it is)
-                dz = eave - r.eave
-                new = None
-                if r.parametric:
-                    spec = r.spec
-                    if spec.kind == "drawn":  # its ridge goes up and down with the eaves
-                        spec = replace(spec, ridge=tuple((x, y, z + dz) for x, y, z in spec.ridge))
-                    try:
-                        new = roofs.build(spec, F, eave)
-                        if r.solid.zones:
-                            up = _translation(0.0, 0.0, dz)
-                            s, _kept, _lost = wallcut.recut(new.solid, [c.transformed(up) for c in r.solid.zones],
-                                                            floor=-math.inf)
-                            new = replace(new, solid=s)
-                    except (FaceError, ValueError):
-                        new = None
-                if new is None:
-                    moved = r.moved_z(dz)
-                    if r.parametric or not moved.fits(F, eave):  # a hand-made roof just moved with the eaves fits
-                        self.last_roof_note = ("The roof no longer fits the walls, so it stays as it was. Pick a "
-                                               "roof type to fit it again.")
-                    new = replace(moved if not moved.parametric else moved.with_solid(moved.solid), outline=F,
-                                  eave=eave)
-                r = new
-            walls_top_z = float(b.solid.vertices[:, 2].max()) if b.solid is not None else float(b.roof_z)
-            top = max(walls_top_z, r.top())
-            if r is not b.roof or b.top_z is None or abs(b.top_z - top) > 1e-9:
-                self.buildings[i] = replace(b, roof=r, top_z=top)
+            nb, note = self._refit_one_roof(b, force=False)
+            if note:
+                self.last_roof_note = note
+            if nb is not b:
+                self.buildings[i] = nb
+                if nb.roof is not b.roof and b.id in self.building_face_textures:
+                    self._migrate_face_textures(b, nb)
+                    self._sync_merged_face_textures(nb.id)
 
     def build_3d(self):
         self.checkpoint()
@@ -3092,14 +4704,31 @@ class Project(GroupOps):
         return np.vstack(V), np.vstack(F)
 
     # ------------------------------------------------------------------ stickers
+    def _building_wall_mesh(self, bid: int):
+        """(vertices, faces) of building *bid* in self.building_mesh, or None."""
+        bm = self.building_mesh
+        if bm is None or not len(bm.faces):
+            return None
+        mask = bm.building_ids == int(bid)
+        if not np.any(mask):
+            return None
+        return bm.vertices, bm.faces[mask]
+
     def _decal_for(self, st: Sticker, tm=None) -> Decal:
         if st.wrap and st.building_id is not None and self.building_mesh is not None:
             b = self.building(st.building_id)
             if b is not None:
+                wm = self._building_wall_mesh(b.id)
                 d = wrap_decal(b.polygon, b.base_z, b.roof_z, st.center, st.normal, st.width, st.height,
-                               st.rotation, offset=self.sticker_offset)
-                if d is not None and len(d.faces):
-                    return d  # otherwise (on the roof, say) it is projected as before
+                               st.rotation, offset=self.sticker_offset, wall_mesh=wm, fold_roof=(b.roof is None))
+                if d is not None:
+                    return d  # otherwise (on the roof, recessed face, or another building) projected below
+        if st.building_id is not None and self.building_mesh is not None and len(self.building_mesh.faces):
+            # Building sticker (e.g. wrap=False, roof, or recessed alcove): project onto buildings only (not door/
+            # window 3D models) with tight relief so recessed door/window openings stay open.
+            return make_decal(self.building_mesh.vertices, self.building_mesh.faces,
+                              st.center, st.normal, st.width, st.height, st.rotation,
+                              offset=self.sticker_offset, two_sided=st.two_sided, relief=0.02)
         tm = self.target_mesh() if tm is None else tm
         if tm is None:
             raise ValueError("Nothing to stick it on yet: draw a building or import a 3D model first.")
@@ -3168,13 +4797,590 @@ class Project(GroupOps):
                 st.decal = None if tm is None else self._decal_for(st, tm)
 
     # ------------------------------------------------------------------ surface materials
+    @staticmethod
+    def _face_records(b: Building) -> list[tuple]:
+        """[(face_key, kind_name, normal, centroid, lo, hi, is_roof_part)] for every face of *b*."""
+        from .outlines import solid_kinds
+
+        out = []
+        if b is None:
+            return out
+        if b.solid is not None:
+            s = b.solid
+            norms = s.normals()
+            sk = solid_kinds(s)
+            for fi, face in enumerate(s.faces):
+                pts = s.vertices[face[0]]
+                out.append((f"solid:{fi}", KIND_NAMES[int(sk[fi])], norms[fi], pts.mean(axis=0),
+                            pts.min(axis=0), pts.max(axis=0), False))
+        else:
+            poly = orient(b.polygon, 1.0)
+            z0, z1 = float(b.base_z), float(b.roof_z)
+            for ring_idx, ring in enumerate([poly.exterior, *poly.interiors]):
+                coords = np.asarray(ring.coords)[:, :2]
+                for e in range(len(coords) - 1):
+                    a, c = coords[e], coords[e + 1]
+                    dc = c - a
+                    length = float(np.hypot(dc[0], dc[1]))
+                    n = np.array([dc[1] / length, -dc[0] / length, 0.0], float) if length > 1e-12 else np.zeros(3)
+                    pts = np.array([[a[0], a[1], z0], [c[0], c[1], z0], [c[0], c[1], z1], [a[0], a[1], z1]], float)
+                    out.append((f"wall:{ring_idx}:{e}", "walls", n, pts.mean(axis=0),
+                                pts.min(axis=0), pts.max(axis=0), False))
+            if not poly.is_empty:
+                x0, y0, x1, y1 = poly.bounds
+                rp = poly.representative_point()
+                out.append(("roof:0", "roof", np.array([0.0, 0.0, 1.0], float), np.array([rp.x, rp.y, z1], float),
+                            np.array([x0, y0, z1], float), np.array([x1, y1, z1], float), False))
+                out.append(("floor:0", "floor", np.array([0.0, 0.0, -1.0], float), np.array([rp.x, rp.y, z0], float),
+                            np.array([x0, y0, z0], float), np.array([x1, y1, z0], float), False))
+        roof = getattr(b, "roof", None)
+        if roof is not None:
+            rs = roof.solid
+            rnorms = rs.normals()
+            rk = roof.kinds()
+            for fi, face in enumerate(rs.faces):
+                pts = rs.vertices[face[0]]
+                out.append((f"roof_solid:{fi}", KIND_NAMES[int(rk[fi])], rnorms[fi], pts.mean(axis=0),
+                            pts.min(axis=0), pts.max(axis=0), True))
+        return out
+
+    def _face_key_kind(self, b: Building | int | None, face_key: str | None) -> str:
+        """Surface kind ("walls", "roof", or "floor") for *face_key* on building *b* (or building id)."""
+        from .outlines import solid_kinds
+
+        if isinstance(b, (int, np.integer)):
+            b = self.building(int(b))
+        if not face_key:
+            return "walls"
+        fk = str(face_key)
+        if fk.startswith("wall:"):
+            return "walls"
+        if fk.startswith("roof:"):
+            return "roof"
+        if fk.startswith("floor:"):
+            return "floor"
+        if fk.startswith("solid:") and b is not None and b.solid is not None:
+            try:
+                fi = int(fk.split(":", 1)[1])
+                sk = solid_kinds(b.solid)
+                if 0 <= fi < len(sk):
+                    return KIND_NAMES[int(sk[fi])]
+            except (ValueError, IndexError):
+                pass
+        if fk.startswith("roof_solid:") and b is not None and b.roof is not None:
+            try:
+                fi = int(fk.split(":", 1)[1])
+                rk = b.roof.kinds()
+                if 0 <= fi < len(rk):
+                    return KIND_NAMES[int(rk[fi])]
+            except (ValueError, IndexError):
+                pass
+        return "walls"
+
+    def building_face_keys(self, bid: int) -> list[tuple[str, str]]:
+        """[(face_key, surface_kind)] for every face of building *bid*."""
+        b = self.building(int(bid))
+        if b is None:
+            return []
+        return [(fk, kind) for fk, kind, *_ in self._face_records(b)]
+
+    def face_key_at(self, bid: int, point, normal, roof_part: bool = False) -> str | None:
+        """Canonical face key (`"wall:<ring>:<edge>"`, `"roof:0"`, `"floor:0"`, `"solid:<fi>"`, `"roof_solid:<fi>"`)
+        for the single face of building *bid* under *point* / *normal*, or None."""
+        b = self.building(int(bid)) if bid is not None else None
+        return self._face_key_for_building(b, point, normal, roof_part=roof_part)
+
+    @staticmethod
+    def _face_key_for_building(b: Building | None, point, normal, roof_part: bool = False) -> str | None:
+        """Canonical face key for the single face of building *b* under *point* / *normal*, or None."""
+        if b is None:
+            return None
+        n = np.asarray(normal, float).ravel()[:3]
+        nlen = float(np.linalg.norm(n))
+        if nlen > 1e-12:
+            n = n / nlen
+        p = np.asarray(point, float).ravel()[:3]
+
+        def _match_roof():
+            if b.roof is None:
+                return None
+            fi = b.roof.solid.face_at(p, n, tol=0.15)
+            if fi is not None:
+                return f"roof_solid:{int(fi)}"
+            return None
+
+        if roof_part:
+            hit = _match_roof()
+            if hit is not None:
+                return hit
+
+        if b.solid is not None:
+            fi = b.solid.face_at(p, n, tol=0.1)
+            if fi is not None:
+                return f"solid:{int(fi)}"
+        else:
+            if n[2] > 0.5 and abs(float(p[2]) - float(b.roof_z)) <= 0.15:
+                return "roof:0"
+            if n[2] < -0.5 and abs(float(p[2]) - float(b.base_z)) <= 0.15:
+                return "floor:0"
+            if abs(n[2]) <= 0.5:
+                poly = orient(b.polygon, 1.0)
+                best = None
+                pxy = p[:2]
+                nxy = n[:2]
+                nxy_len = float(np.hypot(nxy[0], nxy[1]))
+                if nxy_len > 1e-12:
+                    nxy = nxy / nxy_len
+                for ring_idx, ring in enumerate([poly.exterior, *poly.interiors]):
+                    coords = np.asarray(ring.coords)[:, :2]
+                    for e in range(len(coords) - 1):
+                        a, c = coords[e], coords[e + 1]
+                        dc = c - a
+                        L = float(np.hypot(dc[0], dc[1]))
+                        if L < 1e-12:
+                            continue
+                        en = np.array([dc[1] / L, -dc[0] / L], float)
+                        align = float(np.dot(nxy, en)) if nxy_len > 1e-12 else 1.0
+                        if align < 0.7:
+                            continue
+                        t = float(np.clip(np.dot(pxy - a, dc) / (L * L), 0.0, 1.0))
+                        proj = a + t * dc
+                        dist = float(np.linalg.norm(pxy - proj))
+                        score = dist - 0.02 * align
+                        if best is None or score < best[0]:
+                            best = (score, dist, f"wall:{ring_idx}:{e}")
+                if best is not None and best[1] <= 0.5:
+                    return best[2]
+
+        if not roof_part:
+            hit = _match_roof()
+            if hit is not None:
+                return hit
+
+        return None
+
+    @classmethod
+    def _merged_seam_pairs(cls, b: Building | None) -> list[tuple[str, str]]:
+        """[(wall_face_key, roof_face_key)] for 1-to-1 coplanar flush wall / roof-wall pairs across *b*'s eaves
+        seam, matching ``roofs._seam_pairs``: only undivided 1-to-1 pairs merge."""
+        if b is None or b.roof is None:
+            return []
+        from .outlines import solid_kinds
+
+        roof = b.roof
+        eave = float(roof.eave)
+        tol_z = 1e-3
+        tol_plane = 1e-3
+        tol_end = 1e-2
+        cos_tol = math.cos(math.radians(0.5))
+
+        def _eave_edges(verts, loop):
+            edges = []
+            m = len(loop)
+            for i in range(m):
+                p = verts[loop[i]]
+                q = verts[loop[(i + 1) % m]]
+                if abs(float(p[2]) - eave) <= tol_z and abs(float(q[2]) - eave) <= tol_z:
+                    if float(np.hypot(q[0] - p[0], q[1] - p[1])) > 1e-4:
+                        edges.append((p, q))
+            return edges
+
+        # 1. Flush vertical roof-wall faces at z ≈ eave
+        rs = roof.solid
+        rnorms = rs.normals()
+        rk = roof.kinds()
+        roof_faces = []  # (r_fk, n, p0, edges)
+        for rf in range(len(rs.faces)):
+            if KIND_NAMES[int(rk[rf])] != "walls" or not cls._flush(roof, rf):
+                continue
+            rn = np.asarray(rnorms[rf], float)
+            edges = _eave_edges(rs.vertices, rs.faces[rf][0])
+            if not edges:
+                continue
+            roof_faces.append((f"roof_solid:{rf}", rn, edges[0][0], edges))
+        if not roof_faces:
+            return []
+
+        # 2. Vertical lower wall faces touching z ≈ eave
+        wall_faces = []  # (w_fk, n, p0, edges)
+        if b.solid is not None:
+            ws = b.solid
+            wnorms = ws.normals()
+            wk = solid_kinds(ws)
+            for wf in range(len(ws.faces)):
+                if KIND_NAMES[int(wk[wf])] != "walls":
+                    continue
+                wn = np.asarray(wnorms[wf], float)
+                if abs(float(wn[2])) > 0.01:
+                    continue
+                edges = _eave_edges(ws.vertices, ws.faces[wf][0])
+                if not edges:
+                    continue
+                wall_faces.append((f"solid:{wf}", wn, edges[0][0], edges))
+        else:
+            if abs(float(b.roof_z) - eave) <= tol_z:
+                poly = orient(b.polygon, 1.0)
+                for ring_idx, ring in enumerate([poly.exterior, *poly.interiors]):
+                    coords = np.asarray(ring.coords)[:, :2]
+                    for e in range(len(coords) - 1):
+                        a, c = coords[e], coords[e + 1]
+                        dc = c - a
+                        L = float(np.hypot(dc[0], dc[1]))
+                        if L <= 1e-4:
+                            continue
+                        wn = np.array([dc[1] / L, -dc[0] / L, 0.0], float)
+                        pa = np.array([float(a[0]), float(a[1]), eave], float)
+                        pc = np.array([float(c[0]), float(c[1]), eave], float)
+                        wall_faces.append((f"wall:{ring_idx}:{e}", wn, pa, [(pa, pc)]))
+        if not wall_faces:
+            return []
+
+        # 3. Match overlapping coplanar eave edges using a shared local tangent axis per wall face
+        w_partners: dict[str, set[str]] = {}
+        r_partners: dict[str, set[str]] = {}
+        pair_spans: dict[tuple[str, str], tuple[float, float, float, float]] = {}
+
+        for w_fk, wn, wp0, wedges in wall_faces:
+            u = np.array([-float(wn[1]), float(wn[0]), 0.0], float)
+            ul = float(np.linalg.norm(u))
+            if ul < 1e-12:
+                continue
+            u /= ul
+            w_segs = []
+            for p, q in wedges:
+                a, c = float(np.dot(p - wp0, u)), float(np.dot(q - wp0, u))
+                w_segs.append((a, c) if a <= c else (c, a))
+            w_lo = min(s[0] for s in w_segs)
+            w_hi = max(s[1] for s in w_segs)
+            for r_fk, rn, rp0, redges in roof_faces:
+                if float(np.dot(wn, rn)) < cos_tol:
+                    continue
+                if abs(float(np.dot(rp0 - wp0, wn))) >= tol_plane:
+                    continue
+                r_segs = []
+                for p, q in redges:
+                    a, c = float(np.dot(p - wp0, u)), float(np.dot(q - wp0, u))
+                    r_segs.append((a, c) if a <= c else (c, a))
+                if any(min(wh, rh) - max(wl, rl) > 1e-3 for wl, wh in w_segs for rl, rh in r_segs):
+                    w_partners.setdefault(w_fk, set()).add(r_fk)
+                    r_partners.setdefault(r_fk, set()).add(w_fk)
+                    pair_spans[(w_fk, r_fk)] = (w_lo, w_hi, min(s[0] for s in r_segs), max(s[1] for s in r_segs))
+
+        pairs = []
+        for w_fk, rset in w_partners.items():
+            if len(rset) != 1:
+                continue
+            r_fk = next(iter(rset))
+            if len(r_partners.get(r_fk, ())) != 1:
+                continue
+            wl, wh, rl, rh = pair_spans[(w_fk, r_fk)]
+            if abs(wl - rl) <= tol_end and abs(wh - rh) <= tol_end:
+                pairs.append((w_fk, r_fk))
+        return pairs
+
+    @classmethod
+    def _merged_partner_for(cls, b: Building | None, face_key: str) -> str | None:
+        """The 1-to-1 flush coplanar seam partner of *face_key* on building *b*, or None."""
+        fk = str(face_key or "")
+        if not fk or b is None or b.roof is None:
+            return None
+        for w_fk, r_fk in cls._merged_seam_pairs(b):
+            if w_fk == fk:
+                return r_fk
+            if r_fk == fk:
+                return w_fk
+        return None
+
+    def merged_face_keys(self, bid: int, face_key: str) -> list[str]:
+        """[*face_key*] plus any 1-to-1 flush coplanar wall / roof-wall seam partner on building *bid*
+        (matching ``roofs._seam_pairs``). Split faces and detached roofs return ``[face_key]`` alone."""
+        fk = str(face_key or "")
+        if not fk:
+            return []
+        b = self.building(int(bid))
+        partner = self._merged_partner_for(b, fk)
+        return [fk, partner] if partner is not None else [fk]
+
+    def _sync_merged_face_textures(self, bid: int):
+        """Ensure 1-to-1 flush merged wall / roof-wall seam pairs share the same per-face texture when
+        either partner has one (e.g. a wall painted before a gable roof is placed, or a roof refitted)."""
+        slot = self.building_face_textures.get(int(bid))
+        if not slot:
+            return
+        b = self.building(int(bid))
+        if b is None or b.roof is None:
+            return
+        for w_fk, r_fk in self._merged_seam_pairs(b):
+            wt = slot.get(w_fk)
+            rt = slot.get(r_fk)
+            if wt is not None and rt is None:
+                slot[r_fk] = wt
+            elif rt is not None and wt is None:
+                slot[w_fk] = rt
+
+    def face_texture_at(self, bid: int, point=None, normal=None, roof_part: bool = False,
+                        face_key: str | None = None) -> SurfaceTexture | None:
+        """Resolved texture on building *bid*'s clicked face: per-face -> per-building -> all-buildings -> None."""
+        bid = int(bid)
+        if face_key is not None:
+            fk = str(face_key)
+            kind = self._face_key_kind(bid, fk)
+        else:
+            if point is None or normal is None:
+                return None
+            fk = self.face_key_at(bid, point, normal, roof_part=roof_part)
+            kind = self._face_key_kind(bid, fk) if fk is not None else self.surface_kind_at(bid, point, normal)
+        if fk is not None:
+            tex = self.building_face_textures.get(bid, {}).get(fk)
+            if tex is not None:
+                return tex
+        tex = self.building_textures.get(bid, {}).get(kind)
+        if tex is not None:
+            return tex
+        return self.textures.get(kind)
+
+    def _sticker_matches_records(self, b: Building, st: Sticker, face_keys: set[str], recs: list[tuple]) -> bool:
+        """True when sticker *st* sits on one of building *b*'s faces in *face_keys* (whose records are *recs*)."""
+        if st.building_id != b.id or not recs:
+            return False
+        fk_main = self._face_key_for_building(b, st.center, st.normal, roof_part=False)
+        if fk_main in face_keys:
+            return True
+        if b.roof is not None:
+            fk_roof = self._face_key_for_building(b, st.center, st.normal, roof_part=True)
+            if fk_roof in face_keys:
+                return True
+        sn = np.asarray(st.normal, float).ravel()[:3]
+        sn_len = float(np.linalg.norm(sn))
+        sc = np.asarray(st.center, float).ravel()[:3]
+        if sn_len > 1e-12:
+            sn = sn / sn_len
+            for _fk, _kind, fn, centroid, lo, hi, _is_roof in recs:
+                if float(np.dot(sn, fn)) <= 0.9:
+                    continue
+                dist = float(np.dot(sc - centroid, fn))
+                if abs(dist) > 0.25:
+                    continue
+                proj = sc - dist * fn
+                if np.all(proj >= lo - 0.02) and np.all(proj <= hi + 0.02):
+                    return True
+        decal = st.decal
+        if decal is not None and len(decal.faces):
+            V = np.asarray(decal.vertices, float)
+            F = np.asarray(decal.faces, np.int64)
+            T = V[F]
+            cross = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+            areas = 0.5 * np.linalg.norm(cross, axis=1)
+            total = float(areas.sum())
+            if total > 1e-9:
+                norms = cross / np.maximum(2.0 * areas[:, None], 1e-12)
+                mids = T.mean(axis=1)
+                hit_mask = np.zeros(len(F), bool)
+                for _fk, _kind, fn, centroid, lo, hi, _is_roof in recs:
+                    aligned = (norms @ fn) > 0.9
+                    dist = (mids - centroid) @ fn
+                    near = np.abs(dist) <= 0.12
+                    proj = mids - dist[:, None] * fn
+                    in_box = np.all((proj >= lo - 0.02) & (proj <= hi + 0.02), axis=1)
+                    hit_mask |= aligned & near & in_box
+                if float(areas[hit_mask].sum()) >= 0.5 * total:
+                    return True
+        return False
+
+    def _clear_stickers_on_faces(self, bid: int, face_keys, extra=()) -> int:
+        """Remove stickers attached to any face in *face_keys* of building *bid* (plus any in *extra* on *bid*).
+        Caller owns checkpointing. Returns how many stickers were removed."""
+        if not self.stickers:
+            return 0
+        b = self.building(int(bid))
+        if b is None:
+            return 0
+        fk_set = {str(k) for k in face_keys}
+        recs = [rec for rec in self._face_records(b) if rec[0] in fk_set]
+        extra_ids = {id(s) for s in (extra or ()) if s is not None and s.building_id == b.id}
+        kept = [
+            st for st in self.stickers
+            if id(st) not in extra_ids and not self._sticker_matches_records(b, st, fk_set, recs)
+        ]
+        removed = len(self.stickers) - len(kept)
+        if removed:
+            self.stickers = kept
+        return removed
+
+    def _clear_stickers_on_surfaces(self, bid: int, kinds, extra=()) -> int:
+        """Remove stickers attached to any surface in *kinds* ("walls"/"roof"/"floor") of building *bid*."""
+        if not self.stickers:
+            return 0
+        b = self.building(int(bid))
+        if b is None:
+            return 0
+        kind_set = set(kinds)
+        recs = [rec for rec in self._face_records(b) if rec[1] in kind_set]
+        fk_set = {rec[0] for rec in recs}
+        extra_ids = {id(s) for s in (extra or ()) if s is not None and s.building_id == b.id}
+        kept = [
+            st for st in self.stickers
+            if id(st) not in extra_ids and not self._sticker_matches_records(b, st, fk_set, recs)
+        ]
+        removed = len(self.stickers) - len(kept)
+        if removed:
+            self.stickers = kept
+        return removed
+
+    def set_face_texture(self, bid: int, face_key: str, image, tile_w: float, tile_h: float | None = None,
+                         name: str = "", checkpoint: bool = True, include_merged: bool = True,
+                         clear_stickers: bool = True, extra_stickers=()) -> SurfaceTexture:
+        """Tile *image* over one single face (*face_key*) of building *bid* (SketchUp-style Paint Bucket).
+        When *include_merged* is True (default), any 1-to-1 flush coplanar wall / roof-wall seam partner is painted
+        with the same SurfaceTexture instance in the same undo step.
+        When *clear_stickers* is True (default), stickers sitting on the painted face(s) are replaced by the painted
+        material in the same undo step."""
+        bid = int(bid)
+        if self.building(bid) is None:
+            raise ValueError(f"There is no building #{bid}.")
+        fk = str(face_key)
+        if not fk:
+            raise ValueError("A face key is required.")
+        keys = self.merged_face_keys(bid, fk) if include_merged else [fk]
+        if checkpoint:
+            self.checkpoint()
+        tex = SurfaceTexture(image, float(tile_w), float(tile_h or tile_w), name)
+        slot = self.building_face_textures.setdefault(bid, {})
+        for k in keys:
+            slot[k] = tex
+        if fk == "roof":
+            self.clear_geotiff_follow(bid, ["roof"])
+        if clear_stickers:
+            self._clear_stickers_on_faces(bid, keys, extra=extra_stickers)
+        return tex
+
+    def clear_face_texture(self, bid: int, face_key: str | None = None, kind: str | None = None,
+                           checkpoint: bool = True, include_merged: bool = True):
+        """Clear per-face texture override(s) on building *bid* (one *face_key*, one surface *kind*, or all)."""
+        bid = int(bid)
+        slot = self.building_face_textures.get(bid)
+        if not slot:
+            return
+        if face_key is not None:
+            cand = self.merged_face_keys(bid, str(face_key)) if include_merged else [str(face_key)]
+            keys = [k for k in cand if k in slot]
+        elif kind is not None:
+            b = self.building(bid)
+            kinds = set(["walls", "roof", "floor"] if kind == "all" else _kinds_of(kind))
+            keys = [fk for fk in list(slot) if self._face_key_kind(b, fk) in kinds]
+        else:
+            keys = list(slot)
+        if not keys:
+            return
+        if checkpoint:
+            self.checkpoint()
+        for fk in keys:
+            slot.pop(fk, None)
+        if not slot:
+            self.building_face_textures.pop(bid, None)
+
+    def _migrate_face_textures(self, b_old: Building, b_new: Building, source_textures: dict | None = None,
+                               target_id: int | None = None):
+        """Carry per-face textures from *b_old* onto matching faces of *b_new* after solid promotion or face edits."""
+        src_id = int(b_old.id)
+        dst_id = src_id if target_id is None else int(target_id)
+        old_map = dict(source_textures) if source_textures is not None else dict(
+            self.building_face_textures.get(src_id, {})
+        )
+        if not old_map:
+            return
+        old_recs = self._face_records(b_old)
+        new_recs = self._face_records(b_new)
+        old_by_key = {rec[0]: rec for rec in old_recs}
+        painted_old = [(*rec, old_map[rec[0]]) for rec in old_recs if rec[0] in old_map]
+        if not painted_old:
+            return
+        migrated: dict[str, SurfaceTexture] = {}
+        matched_old: set[str] = set()
+        unmatched_new: list = []
+        for rec in new_recs:
+            nfk, nk, nn, nc, nlo, nhi, nroof = rec
+            # Fast exact-key match when geometry family, kind, and normal stayed the same
+            same = old_by_key.get(nfk)
+            if (same is not None and nfk in old_map and same[6] == nroof and same[1] == nk
+                    and float(np.dot(same[2], nn)) > 0.96
+                    and abs(float(np.dot(nc - same[3], same[2]))) <= 0.15):
+                migrated[nfk] = old_map[nfk]
+                matched_old.add(nfk)
+                continue
+            best = None
+            for ofk, ok, on, oc, olo, ohi, oroof, otex in painted_old:
+                if oroof != nroof or ok != nk:
+                    continue
+                if float(np.dot(on, nn)) <= 0.96:
+                    continue
+                pdist = abs(float(np.dot(nc - oc, on)))
+                if pdist > 0.15:
+                    continue
+                if not (np.all(nlo <= ohi + 0.15) and np.all(nhi >= olo - 0.15)):
+                    continue
+                score = pdist + 0.01 * float(np.linalg.norm(nc - oc))
+                if best is None or score < best[0]:
+                    best = (score, otex, ofk)
+            if best is not None:
+                migrated[nfk] = best[1]
+                matched_old.add(best[2])
+            else:
+                unmatched_new.append(rec)
+        # Second pass: faces translated along their own normal (e.g. Push/Pull on a painted wall/roof)
+        remaining_old = [row for row in painted_old if row[0] not in matched_old]
+        if remaining_old and unmatched_new:
+            still_unmatched = []
+            for rec in unmatched_new:
+                nfk, nk, nn, nc, _nlo, _nhi, nroof = rec
+                best = None
+                for ofk, ok, on, oc, olo, ohi, oroof, otex in remaining_old:
+                    if oroof != nroof or ok != nk or float(np.dot(on, nn)) <= 0.96:
+                        continue
+                    proj = nc - float(np.dot(nc - oc, on)) * on
+                    if not (np.all(proj >= olo - 0.15) and np.all(proj <= ohi + 0.15)):
+                        continue
+                    tdist = float(np.linalg.norm(proj - oc))
+                    ndist = abs(float(np.dot(nc - oc, on)))
+                    score = tdist + 0.05 * ndist
+                    if best is None or score < best[0]:
+                        best = (score, otex, ofk)
+                if best is not None:
+                    migrated[nfk] = best[1]
+                    matched_old.add(best[2])
+                else:
+                    still_unmatched.append(rec)
+            # Third pass (refitted roof slopes/faces whose bbox shifted further than 0.15 m when walls resized)
+            remaining_roof = [row for row in painted_old if row[0] not in matched_old and row[6]]
+            if remaining_roof and still_unmatched:
+                for nfk, nk, nn, nc, _nlo, _nhi, nroof in still_unmatched:
+                    if not nroof:
+                        continue
+                    best = None
+                    for ofk, ok, on, oc, _olo, _ohi, _oroof, otex in remaining_roof:
+                        if ok != nk or float(np.dot(on, nn)) <= 0.98:
+                            continue
+                        score = float(np.linalg.norm(nc - oc))
+                        if best is None or score < best[0]:
+                            best = (score, otex, ofk)
+                    if best is not None:
+                        migrated[nfk] = best[1]
+                        matched_old.add(best[2])
+        if migrated:
+            self.building_face_textures[dst_id] = migrated
+        elif dst_id in self.building_face_textures:
+            self.building_face_textures.pop(dst_id, None)
+
     def set_surface_texture(self, kind: str, image, tile_w: float, tile_h: float | None = None, name: str = "",
-                            building_ids=None):
+                            building_ids=None, clear_stickers: bool = False, extra_stickers=()):
         """Tile *image* over walls/roof/floor ("all" = walls + roof).
 
         With *building_ids*, only those buildings get it (overriding the all-buildings material).
+        With *clear_stickers* True (e.g. Paint Bucket), stickers on the painted surface(s) are replaced in the same
+        undo step.
         """
         kinds = _kinds_of(kind)
+        kind_set = set(kinds)
         self.checkpoint()
         tex = SurfaceTexture(image, float(tile_w), float(tile_h or tile_w), name)
         for k in kinds:
@@ -3183,9 +5389,26 @@ class Project(GroupOps):
             else:
                 for bid in building_ids:
                     self.building_textures.setdefault(int(bid), {})[k] = tex
+        if building_ids is not None:
+            for bid in building_ids:
+                self.clear_geotiff_follow(int(bid), kinds)
+        targets = list(self.building_face_textures) if building_ids is None else [int(b) for b in building_ids]
+        for bid in targets:
+            slot = self.building_face_textures.get(bid)
+            if not slot:
+                continue
+            b = self.building(bid)
+            for fk in [fk for fk in list(slot) if self._face_key_kind(b, fk) in kind_set]:
+                slot.pop(fk, None)
+        self.building_face_textures = {bid: d for bid, d in self.building_face_textures.items() if d}
+        if clear_stickers:
+            st_targets = [b.id for b in self.buildings] if building_ids is None else [int(b) for b in building_ids]
+            for bid in st_targets:
+                self._clear_stickers_on_surfaces(bid, kind_set, extra=extra_stickers)
 
     def clear_surface_texture(self, kind: str, building_ids=None):
         kinds = ["walls", "roof", "floor"] if kind == "all" else _kinds_of(kind)
+        kind_set = set(kinds)
         self.checkpoint()
         targets = list(self.building_textures) if building_ids is None else [int(b) for b in building_ids]
         for k in kinds:
@@ -3194,6 +5417,20 @@ class Project(GroupOps):
             for bid in targets:
                 self.building_textures.get(bid, {}).pop(k, None)
         self.building_textures = {bid: d for bid, d in self.building_textures.items() if d}
+        if building_ids is None:
+            self.clear_geotiff_follow(None, kinds)
+        else:
+            for bid in building_ids:
+                self.clear_geotiff_follow(int(bid), kinds)
+        ftargets = list(self.building_face_textures) if building_ids is None else [int(b) for b in building_ids]
+        for bid in ftargets:
+            slot = self.building_face_textures.get(bid)
+            if not slot:
+                continue
+            b = self.building(bid)
+            for fk in [fk for fk in list(slot) if self._face_key_kind(b, fk) in kind_set]:
+                slot.pop(fk, None)
+        self.building_face_textures = {bid: d for bid, d in self.building_face_textures.items() if d}
 
     def set_color(self, kind: int, rgb):
         self.checkpoint()
@@ -3221,8 +5458,8 @@ class Project(GroupOps):
             return exp.SceneObject(name, v, f, uv=uv, image=tex.image, color=(255, 255, 255))
         return exp.SceneObject(name, V, F, uv=base_uv, image=base_image, color=color)
 
-    def _building_mesh_objects(self, hidden=None, plain: bool = False) -> list:
-        return self._mesh_objects(self.building_mesh, hidden, plain)
+    def _building_mesh_objects(self, hidden=None, plain: bool = False, hidden_roofs=None) -> list:
+        return self._mesh_objects(self.building_mesh, hidden, plain, hidden_roofs=hidden_roofs)
 
     def building_triangles(self, bid: int) -> tuple:
         """(vertices, (n, 3) triangles, kinds) of building *bid* as the model draws it now (wallcut.CutPreview)."""
@@ -3236,14 +5473,56 @@ class Project(GroupOps):
     def preview_objects(self, bid: int, V, F, kinds) -> list:
         """Surfaces that draw building *bid* as the mesh (V, F, kinds) in place of its own (a Cut being pushed or
         pulled), with its own textures and colours, as model_objects would draw it."""
+        V = np.asarray(V, float)
         F = np.asarray(F, np.int64).reshape(-1, 3)
-        bm = BuildingMesh(np.asarray(V, float), F, np.asarray(kinds, np.uint8), np.full(len(F), int(bid), np.int32))
+        bid = int(bid)
+        fks = None
+        fov = self.building_face_textures.get(bid)
+        if fov and len(F):
+            b = self.building(bid)
+            recs = [rec for rec in self._face_records(b) if rec[0] in fov] if b is not None else []
+            if recs:
+                fks = np.full(len(F), "", dtype=object)
+                p0, p1, p2 = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+                tc = (p0 + p1 + p2) / 3.0
+                tn = np.cross(p1 - p0, p2 - p0)
+                tlen = np.linalg.norm(tn, axis=1, keepdims=True)
+                valid = tlen[:, 0] > 1e-12
+                tn[valid] /= tlen[valid]
+                for fk, _k, fn, fc, flo, fhi, _rf in recs:
+                    align = (tn @ fn) > 0.96
+                    pdist = np.abs((tc - fc) @ fn) <= 0.15
+                    in_box = np.all((tc >= flo - 0.15) & (tc <= fhi + 0.15), axis=1)
+                    hit = valid & align & pdist & in_box & (fks == "")
+                    if hit.any():
+                        fks[hit] = fk
+                # Second pass: triangles on faces translated along their own normal during a live Push/Pull drag
+                unmatched = valid & (fks == "")
+                if unmatched.any():
+                    for fk, _k, fn, fc, flo, fhi, _rf in recs:
+                        align = unmatched & ((tn @ fn) > 0.96)
+                        if not align.any():
+                            continue
+                        idx = np.nonzero(align)[0]
+                        proj = tc[idx] - ((tc[idx] - fc) @ fn)[:, None] * fn
+                        in_box = np.all((proj >= flo - 0.15) & (proj <= fhi + 0.15), axis=1)
+                        if in_box.any():
+                            fks[idx[in_box]] = fk
+                            unmatched = valid & (fks == "")
+                            if not unmatched.any():
+                                break
+        bm = BuildingMesh(V, F, np.asarray(kinds, np.uint8), np.full(len(F), bid, np.int32), face_keys=fks)
         return self._mesh_objects(bm)
 
-    def _mesh_objects(self, bm, hidden=None, plain: bool = False) -> list:
+    def _mesh_objects(self, bm, hidden=None, plain: bool = False, hidden_roofs=None) -> list:
         base_of = {b.id: b.base_z for b in self.buildings}
         face_base = np.array([base_of.get(int(i), 0.0) for i in bm.building_ids])
         shown = ~np.isin(bm.building_ids, list(hidden)) if hidden else np.ones(len(bm.kinds), bool)
+        parts = getattr(bm, "parts", None)
+        if hidden_roofs and parts is not None:
+            shown = shown & ~((parts == 1) & np.isin(bm.building_ids, list(hidden_roofs)))
+        fks = getattr(bm, "face_keys", None)
+        face_ov_all = {} if plain else getattr(self, "building_face_textures", {})
         out = []
         for kind, kname in KIND_NAMES.items():
             kmask = (bm.kinds == kind) & shown
@@ -3257,33 +5536,270 @@ class Project(GroupOps):
                 m = kmask & (bm.building_ids == bid)
                 groups[None][1] &= ~m
                 groups.setdefault(id(tex), [tex, np.zeros_like(kmask)])[1] |= m
+            if face_ov_all and fks is not None:
+                for bid, face_ov in face_ov_all.items():
+                    if not face_ov:
+                        continue
+                    bmask = kmask & (bm.building_ids == bid)
+                    if not bmask.any():
+                        continue
+                    for fk, tex in face_ov.items():
+                        m = bmask & (fks == fk)
+                        if not m.any():
+                            continue
+                        for g in groups.values():
+                            g[1] &= ~m
+                        groups.setdefault(id(tex), [tex, np.zeros_like(kmask)])[1] |= m
             for key, (tex, mask) in groups.items():
                 if not mask.any():
                     continue
-                v, f, _ = _subset(bm.vertices, bm.faces, mask)
-                name = kname if key is None else f"{kname}_{tex.name or 'custom'}"
-                from_above = kname == "roof" and tex is not None and mapphoto.material_source(tex.name) is not None
-                obj = self._surface_object(name, v, f, tex, self.colors[kind], z_ref=face_base[mask],
-                                           wall_limit=0.0 if from_above else 0.5)  # a map photo: seen from above
-                obj.building_ids = bm.building_ids[mask].copy()
-                parts = getattr(bm, "parts", None)  # which triangles are a roof piece's (picking a roof)
-                obj.roof_part = (parts[mask] == 1) if parts is not None else np.zeros(int(mask.sum()), bool)
-                out.append(obj)
+                sub_groups = self._split_mask_by_pbr(bm, kname, mask, fks, plain)
+                for pbr_props, sub_mask in sub_groups:
+                    if not sub_mask.any():
+                        continue
+                    v, f, _ = _subset(bm.vertices, bm.faces, sub_mask)
+                    name = kname if key is None else f"{kname}_{tex.name or 'custom'}"
+                    from_above = kname == "roof" and tex is not None and mapphoto.material_source(tex.name) is not None
+                    obj = self._surface_object(name, v, f, tex, self.colors[kind], z_ref=face_base[sub_mask],
+                                               wall_limit=0.0 if from_above else 0.5)  # a map photo: seen from above
+                    obj.building_ids = bm.building_ids[sub_mask].copy()
+                    parts = getattr(bm, "parts", None)  # which triangles are a roof piece's (picking a roof)
+                    obj.roof_part = (parts[sub_mask] == 1) if parts is not None else np.zeros(int(sub_mask.sum()), bool)
+                    if fks is not None:
+                        obj.face_keys = fks[sub_mask].copy()
+                    obj.pbr = pbr_props
+                    out.append(obj)
         return out
+
+    def _split_mask_by_pbr(self, bm, kname: str, mask, fks, plain: bool) -> list:
+        """Partition *mask* by effective PBR override so per-building/per-face PBR renders independently."""
+        if plain or not self.pbr_overrides:
+            return [(None, mask)]
+        surf_raw = self.pbr_overrides.get(pbr_mat.pbr_key_surface(kname))
+        surf_pbr = pbr_mat.PBRProperties.from_dict(surf_raw) if surf_raw is not None else None
+        # Fast path: only surface-level overrides exist (no building: overrides)
+        bld_keys = [k for k in self.pbr_overrides if k.startswith("building:")]
+        if not bld_keys:
+            return [(surf_pbr, mask)]
+        # Build ordered buckets keyed by PBRProperties.key_tuple() (or None)
+        buckets: dict[object, list] = {}
+        remaining = mask.copy()
+        # Apply in order of decreasing specificity: face -> building:kind -> building
+        face_entries: list[tuple[int, str, pbr_mat.PBRProperties]] = []
+        kind_entries: list[tuple[int, pbr_mat.PBRProperties]] = []
+        whole_entries: list[tuple[int, pbr_mat.PBRProperties]] = []
+        for k in bld_keys:
+            parts = k.split(":", 3)
+            if len(parts) < 2:
+                continue
+            try:
+                bid = int(parts[1])
+            except ValueError:
+                continue
+            props = pbr_mat.PBRProperties.from_dict(self.pbr_overrides[k])
+            if len(parts) == 4 and parts[2] == "face":
+                face_entries.append((bid, parts[3], props))
+            elif len(parts) == 3 and parts[2] == kname:
+                kind_entries.append((bid, props))
+            elif len(parts) == 2:
+                whole_entries.append((bid, props))
+
+        def _claim(sub, props):
+            nonlocal remaining
+            hit = remaining & sub
+            if not hit.any():
+                return
+            remaining &= ~hit
+            pkey = props.key_tuple()
+            if pkey not in buckets:
+                buckets[pkey] = [props, np.zeros_like(mask)]
+            buckets[pkey][1] |= hit
+
+        if fks is not None:
+            for bid, fk, props in face_entries:
+                _claim((bm.building_ids == bid) & (fks == fk), props)
+        for bid, props in kind_entries:
+            _claim(bm.building_ids == bid, props)
+        for bid, props in whole_entries:
+            _claim(bm.building_ids == bid, props)
+        out = []
+        if remaining.any():
+            out.append((surf_pbr, remaining))
+        for props, sub in buckets.values():
+            if sub.any():
+                out.append((props, sub))
+        return out
+
+    # ------------------------------------------------------------------ PBR materials & architectural 3D lights
+    def get_pbr(self, key: str) -> pbr_mat.PBRProperties:
+        """Return the stored PBRProperties for *key*, or Default Matte if unset."""
+        raw = self.pbr_overrides.get(str(key))
+        return pbr_mat.PBRProperties.from_dict(raw) if raw is not None else pbr_mat.PBRProperties()
+
+    def set_pbr_override(self, key: str, pbr: pbr_mat.PBRProperties | dict) -> pbr_mat.PBRProperties:
+        """Store a PBR material override for *key* (surface, building, face, or model) with undo support."""
+        clean_key = str(key).strip()
+        if not clean_key:
+            raise ValueError("PBR override key must be non-empty.")
+        props = pbr_mat.PBRProperties.from_dict(pbr)
+        self.checkpoint()
+        self.pbr_overrides[clean_key] = props.to_dict()
+        return props
+
+    def clear_pbr_override(self, key: str) -> bool:
+        """Remove a PBR override for *key* (undoable). Returns True if an override was removed."""
+        clean_key = str(key).strip()
+        if clean_key not in self.pbr_overrides:
+            return False
+        self.checkpoint()
+        self.pbr_overrides.pop(clean_key, None)
+        return True
+
+    def resolve_pbr(
+        self,
+        *,
+        building_id: int | None = None,
+        kind: str | None = None,
+        face_key: str | None = None,
+        model_id: int | None = None,
+    ) -> pbr_mat.PBRProperties | None:
+        """Resolve the most specific PBR override for a model or building surface, or None if default."""
+        if not self.pbr_overrides:
+            return None
+        if model_id is not None:
+            raw = self.pbr_overrides.get(pbr_mat.pbr_key_model(model_id))
+            return pbr_mat.PBRProperties.from_dict(raw) if raw is not None else None
+        candidates: list[str] = []
+        if building_id is not None:
+            if face_key:
+                candidates.append(pbr_mat.pbr_key_building(building_id, face_key=face_key))
+            if kind:
+                candidates.append(pbr_mat.pbr_key_building(building_id, kind=kind))
+            candidates.append(pbr_mat.pbr_key_building(building_id))
+        if kind:
+            candidates.append(pbr_mat.pbr_key_surface(kind))
+        for k in candidates:
+            raw = self.pbr_overrides.get(k)
+            if raw is not None:
+                return pbr_mat.PBRProperties.from_dict(raw)
+        return None
+
+    def _next_scene_light_id(self) -> str:
+        used = {lt.id for lt in self.scene_lights}
+        n = 1
+        while f"light_{n}" in used:
+            n += 1
+        return f"light_{n}"
+
+    def scene_light(self, light_id: str) -> scene_lighting.SceneLight | None:
+        for lt in self.scene_lights:
+            if lt.id == light_id:
+                return lt
+        return None
+
+    def add_scene_light(
+        self,
+        kind: str = "point",
+        position=None,
+        target=None,
+        *,
+        name: str | None = None,
+        kelvin: float = 3000.0,
+        intensity: float = 1.5,
+        cone_angle: float = 45.0,
+        range_m: float = 15.0,
+        enabled: bool = True,
+        light_id: str | None = None,
+    ) -> scene_lighting.SceneLight:
+        """Add an architectural 3D light fixture to the project (undoable)."""
+        raw_kind = str(kind or "point").strip().lower()
+        clean_kind = raw_kind if raw_kind in scene_lighting.LIGHT_KINDS else "point"
+        lid = str(light_id).strip() if light_id else self._next_scene_light_id()
+        if any(lt.id == lid for lt in self.scene_lights):
+            lid = self._next_scene_light_id()
+        count_kind = sum(1 for lt in self.scene_lights if lt.kind == clean_kind) + 1
+        label = str(name).strip() if name else f"{scene_lighting.LIGHT_KIND_LABELS[clean_kind]} {count_kind}"
+        pos = [0.0, 0.0, 3.0] if position is None else [float(c) for c in position[:3]]
+        if target is None:
+            if clean_kind == "strip":
+                tgt = [pos[0] + 3.0, pos[1], pos[2]]
+            else:
+                tgt = [pos[0], pos[1], max(0.0, pos[2] - 3.0)]
+        else:
+            tgt = [float(c) for c in target[:3]]
+        light = scene_lighting.SceneLight(
+            id=lid,
+            name=label,
+            kind=clean_kind,
+            position=pos,
+            target=tgt,
+            kelvin=kelvin,
+            intensity=intensity,
+            cone_angle=cone_angle,
+            range_m=range_m,
+            enabled=enabled,
+        )
+        self.checkpoint()
+        self.scene_lights.append(light)
+        return light
+
+    def update_scene_light(self, light_id: str, **kwargs) -> scene_lighting.SceneLight:
+        """Update properties of an existing SceneLight by *light_id* (undoable)."""
+        idx = next((i for i, lt in enumerate(self.scene_lights) if lt.id == light_id), None)
+        if idx is None:
+            raise KeyError(f"Unknown scene light {light_id!r}")
+        cur = self.scene_lights[idx]
+        data = cur.to_dict()
+        for field_name in ("name", "kind", "position", "target", "kelvin", "intensity", "cone_angle", "range_m", "enabled"):
+            if field_name in kwargs and kwargs[field_name] is not None:
+                data[field_name] = kwargs[field_name]
+        updated = scene_lighting.SceneLight.from_dict(data)
+        assert updated is not None
+        self.checkpoint()
+        self.scene_lights[idx] = updated
+        return updated
+
+    def toggle_scene_light(self, light_id: str, enabled: bool | None = None) -> scene_lighting.SceneLight:
+        """Enable or disable a placed SceneLight (toggles when *enabled* is None)."""
+        cur = self.scene_light(light_id)
+        if cur is None:
+            raise KeyError(f"Unknown scene light {light_id!r}")
+        new_state = (not cur.enabled) if enabled is None else bool(enabled)
+        return self.update_scene_light(light_id, enabled=new_state)
+
+    def remove_scene_light(self, light_id: str) -> bool:
+        """Delete a placed SceneLight by *light_id* (undoable). Returns True if removed."""
+        idx = next((i for i, lt in enumerate(self.scene_lights) if lt.id == light_id), None)
+        if idx is None:
+            return False
+        self.checkpoint()
+        self.scene_lights.pop(idx)
+        return True
+
+    def set_lighting_preset(self, preset: str) -> str:
+        """Switch the project's active lighting atmosphere preset (undoable)."""
+        canonical = scene_lighting.normalize_lighting_preset(preset)
+        if canonical == self.lighting_preset:
+            return canonical
+        self.checkpoint()
+        self.lighting_preset = canonical
+        return canonical
 
     def _hidden_sets(self, hidden, hidden_models) -> tuple:
         hb, hm = self.hidden_items()
         return set(hidden or ()) | hb, set(hidden_models or ()) | hm
 
-    def model_objects(self, hidden=None, plain: bool = False, hidden_models=None, scan: bool = True) -> list:
-        """Surfaces to draw or export; *hidden* building ids and *hidden_models* model ids are left out (the
-        viewer's hide boxes), and so is everything on a hidden layer.
+    def model_objects(self, hidden=None, plain: bool = False, hidden_models=None, scan: bool = True,
+                      hidden_roofs=None) -> list:
+        """Surfaces to draw or export; *hidden* building ids, *hidden_models* model ids and *hidden_roofs*
+        building ids whose separate roof piece is hidden are left out (the viewer's hide boxes), and so is
+        everything on a hidden layer.
         *plain*: buildings in their plain wall and roof colours, without surface textures (Present mode's Before),
         models without their paint colour; an imported mesh keeps its own textures.
         *scan*: False leaves out the scan's own mesh (for drawing some of the buildings and models apart)."""
         hidden, hidden_models = self._hidden_sets(hidden, hidden_models)
         if self.building_mesh is not None and len(self.building_mesh.faces):
-            out = self._building_mesh_objects(hidden, plain)
+            out = self._building_mesh_objects(hidden, plain, hidden_roofs=hidden_roofs)
         else:
             out = self._mesh_data_objects(plain) if scan else []
         share = features.enabled("speed")
@@ -3293,12 +5809,13 @@ class Project(GroupOps):
                 continue
             painted = m.color is not None and not plain
             placed = share and _similarity(m.matrix)  # mirrored or stretched: a mapper of its own
+            m_pbr = None if plain else self.resolve_pbr(model_id=m.id)
             for p, (name, v, f, uv, image, color) in zip(m.parts, m.world_parts()):
                 if painted:
-                    out.append(exp.SceneObject(f"{m.name}_{name}", v, f, color=tuple(m.color), model_id=m.id))
+                    out.append(exp.SceneObject(f"{m.name}_{name}", v, f, color=tuple(m.color), model_id=m.id, pbr=m_pbr))
                 else:
                     out.append(exp.SceneObject(f"{m.name}_{name}", v, f, uv=uv, image=image,
-                                               color=color or self.colors[WALL], model_id=m.id))
+                                               color=color or self.colors[WALL], model_id=m.id, pbr=m_pbr))
                 if placed and len(f):
                     o = out[-1]
                     key = (id(p.vertices), id(p.faces), id(o.uv), o.image is not None)
@@ -3346,19 +5863,49 @@ class Project(GroupOps):
                 self.buildings[i] = replace(b, name=str(name).strip())
 
     def scene_outline(self) -> dict:
-        """What the scene tree shows: every building with its materials and stickers."""
+        """What the scene tree shows: every building with its materials, separate roof piece, and stickers."""
+        from . import roof_alone, roofs
+
         def material(bid, kname):
+            b = self.building(bid)
+            face_ov = self.building_face_textures.get(bid, {})
+            if face_ov:
+                names = [t.name or "custom image" for fk, t in face_ov.items() if self._face_key_kind(b, fk) == kname]
+                if names:
+                    uniq = list(dict.fromkeys(names))
+                    if len(uniq) == 1:
+                        return f"{uniq[0]} ({len(names)} face{'s' if len(names) != 1 else ''})"
+                    return f"mixed ({len(names)} faces)"
             tex = self.building_textures.get(bid, {}).get(kname)
             if tex is not None:
                 return tex.name or "custom image"
             tex = self.textures.get(kname)
             return f"{tex.name or 'custom image'} (all buildings)" if tex is not None else "colour"
 
+        def roof_meta(b):
+            r = getattr(b, "roof", None)
+            if r is None:
+                return {"has_roof": False, "roof_kind": None, "roof_label": None,
+                        "roof_locked": False, "roof_size": None}
+            kind = r.spec.kind
+            try:
+                size = roof_alone.size_of(r) if len(r.solid.vertices) else None
+            except Exception:
+                size = None
+            return {
+                "has_roof": True,
+                "roof_kind": kind,
+                "roof_label": roofs.LABELS.get(kind, kind),
+                "roof_locked": bool(r.spec.locked),
+                "roof_size": size,
+            }
+
         ids = {b.id for b in self.buildings}
         mids = {m.id for m in self.models}
         rows = [{"id": b.id, "name": b.name, "label": f"{b.name}  (#{b.id})" if b.name else f"#{b.id}",
                  "area": b.area, "height": b.height, "layer": b.layer,
                  "walls": material(b.id, "walls"), "roof": material(b.id, "roof"),
+                 **roof_meta(b),
                  "stickers": [{"index": i, "name": st.name} for i, st in enumerate(self.stickers)
                               if st.building_id == b.id]}
                 for b in self.buildings]
@@ -3452,8 +5999,7 @@ class Project(GroupOps):
             "earth_dz": self.earth_dz,
             **({"map_size": float(self.map_size)} if self.map_size > 0 else {}),
             **({"map_terrain": True} if self.map_terrain else {}),
-            **({"axes": {"angle": float(self.axes["angle"]), "origin": [float(c) for c in self.axes["origin"]]}}
-               if self.axes else {}),
+            **({"axes": _axes_to_doc(self.axes)} if self.axes and _axes_to_doc(self.axes) is not None else {}),
             "outline_params": asdict(self.outline_params),
             "buildings": [_building_row(b) for b in self.buildings],
             "built_3d": self.building_mesh is not None,
@@ -3473,6 +6019,14 @@ class Project(GroupOps):
             doc["tag_folders"] = list(self.tag_folders)
         if self.fog:
             doc["fog"] = copy.deepcopy(self.fog)
+        anim_norm = anim_engine.normalize_animation_settings(getattr(self, "animation_settings", None))
+        if anim_norm != anim_engine.default_animation_settings():
+            doc["animation_settings"] = anim_norm
+        if self.section_planes:
+            doc["section_planes"] = [_copy_section_plane(sp) for sp in self.section_planes]
+        if self.section_planes or (not self.section_fill_enabled) or self.section_fill_color != DEFAULT_SECTION_FILL_COLOR:
+            doc["section_fill_enabled"] = bool(self.section_fill_enabled)
+            doc["section_fill_color"] = str(self.section_fill_color)
         if self.dimensions:  # only when there are some: files without dimensions stay as they were
             doc["dimensions"] = copy.deepcopy(self.dimensions)
         if self.guides:
@@ -3497,6 +6051,27 @@ class Project(GroupOps):
             from . import room_ops
 
             doc["rooms"] = room_ops.rooms_to_doc(self.rooms)
+        if self.display_unit != units_mod.DEFAULT_UNIT:
+            doc["display_unit"] = self.display_unit
+        if self.storeys:
+            doc["storeys"] = st_mod.storeys_to_doc(self.storeys)
+        if self.active_storey_id is not None and self.storey(self.active_storey_id) is not None:
+            doc["active_storey_id"] = int(self.active_storey_id)
+        if self.pbr_overrides:
+            doc["pbr_overrides"] = copy.deepcopy(self.pbr_overrides)
+        if self.scene_lights:
+            doc["scene_lights"] = [lt.to_dict() for lt in self.scene_lights]
+        if self.lighting_preset and self.lighting_preset != scene_lighting.DEFAULT_LIGHTING_PRESET:
+            doc["lighting_preset"] = self.lighting_preset
+        follow = {
+            str(bid): sorted(surfs)
+            for bid, surfs in sorted(self.geotiff_follow_surfaces.items())
+            if surfs and self.building(bid) is not None
+        }
+        if follow:
+            doc["geotiff_follow_surfaces"] = follow
+        if not self.auto_geotiff_follow:
+            doc["auto_geotiff_follow"] = False
         return doc
 
     @classmethod
@@ -3532,17 +6107,19 @@ class Project(GroupOps):
         raw_fog = doc.get("fog")
         prj.fog = copy.deepcopy(raw_fog) if isinstance(raw_fog, dict) else {}
         prj._tidy_layers(doc.get("current_layer", DEFAULT_LAYER))
-        prj.annotations = [{"text": str(a["text"]), "point": [float(c) for c in a["point"]],
-                            **({"owner": [str(a["owner"][0]), int(a["owner"][1])]} if a.get("owner") else {})}
-                           for a in doc.get("annotations", [])]
+        prj.annotations = _load_annotations_doc(doc)
+        prj.section_planes = _load_section_planes_doc(doc)
+        prj.section_fill_enabled = bool(doc.get("section_fill_enabled", True))
+        prj.section_fill_color = _norm_hex_color(doc.get("section_fill_color"), DEFAULT_SECTION_FILL_COLOR)
         prj.dimensions = [dims.copy_dimension(d) for d in doc.get("dimensions", [])]
         raw_guides = doc.get("guides")
         prj.guides = [g for row in (raw_guides if isinstance(raw_guides, list) else ())
                       if (g := _guide_from_doc(row)) is not None]
         prj.guide_points = _guide_points_from(doc.get("guide_points"))
         prj.attached = {int(m): int(b) for m, b in doc.get("attached", [])}
-        prj.scenes = [{"name": str(s["name"]), "camera": _plain(s.get("camera", {}))}
-                      for s in doc.get("scenes", [])]
+        prj.scenes = [normalize_scene(s, default_id=f"scene-{i + 1}")
+                      for i, s in enumerate(doc.get("scenes", [])) if isinstance(s, dict)]
+        prj.animation_settings = anim_engine.normalize_animation_settings(doc.get("animation_settings"))
         sheets = doc.get("sheets")
         prj.sheets = [copy.deepcopy(s) for s in sheets if isinstance(s, dict)] if isinstance(sheets, list) else []
         for key in ("survey_points", "contours", "profiles"):
@@ -3552,7 +6129,21 @@ class Project(GroupOps):
         from . import room_ops
 
         prj.rooms = room_ops.rooms_from_doc(doc.get("rooms"))
+        prj.display_unit = units_mod.normalize_unit(doc.get("display_unit"))
+        raw_storeys = doc.get("storeys")
+        prj.storeys = st_mod.storeys_from_doc(raw_storeys) if isinstance(raw_storeys, list) else []
+        raw_active = doc.get("active_storey_id")
+        prj.active_storey_id = (int(raw_active) if isinstance(raw_active, (int, float))
+                                and not isinstance(raw_active, bool)
+                                and prj.storey(int(raw_active)) is not None else None)
+        prj.pbr_overrides = _pbr_overrides_from_doc(doc.get("pbr_overrides"))
+        prj.scene_lights = _scene_lights_from_doc(doc.get("scene_lights"))
+        prj.lighting_preset = scene_lighting.normalize_lighting_preset(doc.get("lighting_preset"))
+        prj.geotiff_follow_surfaces = _geotiff_follow_from_doc(doc.get("geotiff_follow_surfaces"))
+        prj.auto_geotiff_follow = bool(doc.get("auto_geotiff_follow", True))
         prj.extra_doc = {k: copy.deepcopy(v) for k, v in doc.items() if k not in KNOWN_KEYS}
+        if "storeys" in doc and not isinstance(raw_storeys, list):
+            prj.extra_doc["storeys"] = copy.deepcopy(raw_storeys)
         prj.groups = [Group.from_dict(g) for g in doc.get("groups", [])]
         prj._tidy_groups()
         if prj.building_mesh is not None and prj.groups:
@@ -3574,6 +6165,11 @@ class Project(GroupOps):
                     doc["textures"][k] = w.texture(t)
                 for bid, overrides in self.building_textures.items():
                     doc["building_textures"][str(bid)] = {k: w.texture(t) for k, t in overrides.items()}
+                if self.building_face_textures:
+                    doc["building_face_textures"] = {
+                        str(bid): {fk: w.texture(t) for fk, t in overrides.items()}
+                        for bid, overrides in self.building_face_textures.items() if overrides
+                    }
                 doc["stickers"] = [w.sticker(st) for st in self.stickers]
                 doc["models"] = [w.model(m) for m in self.models]
                 doc["definitions"] = [w.definition(d) for d in self.definitions]
@@ -3650,6 +6246,9 @@ class Project(GroupOps):
                 prj.textures[k] = reader.texture(t)
             for bid, overrides in doc.get("building_textures", {}).items():
                 prj.building_textures[int(bid)] = {k: reader.texture(t) for k, t in overrides.items()}
+            for bid, overrides in doc.get("building_face_textures", {}).items():
+                if isinstance(overrides, dict):
+                    prj.building_face_textures[int(bid)] = {str(fk): reader.texture(t) for fk, t in overrides.items()}
 
             prj.layers = [Layer.from_dict(lay) for lay in doc.get("layers", []) if isinstance(lay, dict) and "name" in lay]
             prj.tag_folders = _clean_tag_folders(doc.get("tag_folders"))
@@ -3659,17 +6258,19 @@ class Project(GroupOps):
             if legacy_model is not None:
                 prj._add_legacy_model(legacy_model, doc.get("up_axis", "auto"))
             prj._tidy_layers(doc.get("current_layer", DEFAULT_LAYER))
-            prj.annotations = [{"text": str(a["text"]), "point": [float(c) for c in a["point"]],
-                                **({"owner": [str(a["owner"][0]), int(a["owner"][1])]} if a.get("owner") else {})}
-                               for a in doc.get("annotations", [])]
+            prj.annotations = _load_annotations_doc(doc)
+            prj.section_planes = _load_section_planes_doc(doc)
+            prj.section_fill_enabled = bool(doc.get("section_fill_enabled", True))
+            prj.section_fill_color = _norm_hex_color(doc.get("section_fill_color"), DEFAULT_SECTION_FILL_COLOR)
             prj.dimensions = [dims.copy_dimension(d) for d in doc.get("dimensions", [])]
             raw_guides = doc.get("guides")
             prj.guides = [g for row in (raw_guides if isinstance(raw_guides, list) else ())
                           if (g := _guide_from_doc(row)) is not None]
             prj.guide_points = _guide_points_from(doc.get("guide_points"))
             prj.attached = {int(m): int(b) for m, b in doc.get("attached", [])}
-            prj.scenes = [{"name": str(s["name"]), "camera": _plain(s.get("camera", {}))}
-                          for s in doc.get("scenes", [])]
+            prj.scenes = [normalize_scene(s, default_id=f"scene-{i + 1}")
+                          for i, s in enumerate(doc.get("scenes", [])) if isinstance(s, dict)]
+            prj.animation_settings = anim_engine.normalize_animation_settings(doc.get("animation_settings"))
 
             sheets = doc.get("sheets")  # drawing sheets: anything but a list (e.g. null) is none
             prj.sheets = [copy.deepcopy(s) for s in sheets if isinstance(s, dict)] if isinstance(sheets, list) else []
@@ -3680,7 +6281,21 @@ class Project(GroupOps):
             from . import room_ops
 
             prj.rooms = room_ops.rooms_from_doc(doc.get("rooms"))
+            prj.display_unit = units_mod.normalize_unit(doc.get("display_unit"))
+            raw_storeys = doc.get("storeys")
+            prj.storeys = st_mod.storeys_from_doc(raw_storeys) if isinstance(raw_storeys, list) else []
+            raw_active = doc.get("active_storey_id")
+            prj.active_storey_id = (int(raw_active) if isinstance(raw_active, (int, float))
+                                    and not isinstance(raw_active, bool)
+                                    and prj.storey(int(raw_active)) is not None else None)
+            prj.pbr_overrides = _pbr_overrides_from_doc(doc.get("pbr_overrides"))
+            prj.scene_lights = _scene_lights_from_doc(doc.get("scene_lights"))
+            prj.lighting_preset = scene_lighting.normalize_lighting_preset(doc.get("lighting_preset"))
+            prj.geotiff_follow_surfaces = _geotiff_follow_from_doc(doc.get("geotiff_follow_surfaces"))
+            prj.auto_geotiff_follow = bool(doc.get("auto_geotiff_follow", True))
             prj.extra_doc = {k: copy.deepcopy(v) for k, v in doc.items() if k not in KNOWN_KEYS}
+            if "storeys" in doc and not isinstance(raw_storeys, list):
+                prj.extra_doc["storeys"] = copy.deepcopy(raw_storeys)
 
             prj.groups = [Group.from_dict(g) for g in doc.get("groups", [])]
             prj.definitions = [reader.definition(d) for d in doc.get("definitions", [])]
@@ -3730,6 +6345,23 @@ class Project(GroupOps):
         self.current_layer = current if self.layer(current) is not None else DEFAULT_LAYER
 
 
+def _geotiff_follow_from_doc(raw) -> dict[int, set[str]]:
+    """Deserialize persisted geotiff_follow_surfaces ({str(bid): [surface, ...]}) cleanly."""
+    out: dict[int, set[str]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for bid_s, surfs in raw.items():
+        try:
+            bid_i = int(bid_s)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(surfs, (list, tuple, set)):
+            clean = {str(s) for s in surfs if str(s) in NAME_KINDS}
+            if clean:
+                out[bid_i] = clean
+    return out
+
+
 def _clean_tag_folders(raw) -> list[str]:
     """Ordered, deduplicated non-empty tag folder names from a project file."""
     if not isinstance(raw, list):
@@ -3745,17 +6377,119 @@ def _clean_tag_folders(raw) -> list[str]:
     return out
 
 
+def _axes_frame_3d(origin, x_axis, y_axis=None, z_axis=None):
+    """Build a right-handed 3D orthonormal axes dict or None if identity/invalid."""
+    o = np.asarray(origin, float).ravel()
+    if o.size == 2:
+        o = np.array([o[0], o[1], 0.0], float)
+    elif o.size >= 3:
+        o = o[:3].astype(float)
+    else:
+        return None
+    if not np.all(np.isfinite(o)):
+        return None
+    x = np.asarray(x_axis, float).ravel()
+    if x.size < 3 or not np.all(np.isfinite(x[:3])):
+        return None
+    x = x[:3].astype(float)
+    nx = float(np.linalg.norm(x))
+    if nx < 1e-9:
+        return None
+    x = x / nx
+    y = None
+    if y_axis is not None:
+        yv = np.asarray(y_axis, float).ravel()
+        if yv.size >= 3 and np.all(np.isfinite(yv[:3])):
+            yp = yv[:3] - float(np.dot(yv[:3], x)) * x
+            ny = float(np.linalg.norm(yp))
+            if ny > 1e-9:
+                y = yp / ny
+    if y is None and z_axis is not None:
+        zv = np.asarray(z_axis, float).ravel()
+        if zv.size >= 3 and np.all(np.isfinite(zv[:3])):
+            yp = np.cross(zv[:3], x)
+            ny = float(np.linalg.norm(yp))
+            if ny > 1e-9:
+                y = yp / ny
+    if y is None:
+        ref = np.array([0.0, 0.0, 1.0]) if abs(x[2]) < 0.99 else np.array([0.0, 1.0, 0.0])
+        y = np.cross(ref, x)
+        y = y / float(np.linalg.norm(y))
+    z = np.cross(x, y)
+    nz = float(np.linalg.norm(z))
+    if nz < 1e-9:
+        return None
+    z = z / nz
+    y = np.cross(z, x)
+    y = y / float(np.linalg.norm(y))
+    if (np.allclose(o, (0.0, 0.0, 0.0), atol=1e-9)
+            and np.allclose(x, (1.0, 0.0, 0.0), atol=1e-9)
+            and np.allclose(y, (0.0, 1.0, 0.0), atol=1e-9)
+            and np.allclose(z, (0.0, 0.0, 1.0), atol=1e-9)):
+        return None
+    ang = math.degrees(math.atan2(float(x[1]), float(x[0]))) if math.hypot(x[0], x[1]) > 1e-9 else 0.0
+    ang = (ang + 180.0) % 360.0 - 180.0
+    if abs(ang) < 1e-9:
+        ang = 0.0
+    return {
+        "angle": float(ang),
+        "origin": [float(o[0]), float(o[1]), float(o[2])],
+        "x_axis": [float(x[0]), float(x[1]), float(x[2])],
+        "y_axis": [float(y[0]), float(y[1]), float(y[2])],
+        "z_axis": [float(z[0]), float(z[1]), float(z[2])],
+    }
+
+
+def _axes_to_doc(value):
+    """Serialize Project.axes (2D legacy or full 3D orthonormal frame) to a JSON-friendly dict."""
+    return _axes_from(value)
+
+
 def _axes_from(value):
-    """Turned drawing axes read from a project file: {"angle", "origin"} or None (anything odd is left out)."""
+    """Turned drawing axes read from a project file: full 3D orthonormal frame dict or None.
+    Backward-compatible with legacy 2D {"angle", "origin": [x, y]} files."""
     if not isinstance(value, dict):
         return None
+    raw_origin = value.get("origin", (0.0, 0.0, 0.0))
+    if "x_axis" in value:
+        try:
+            return _axes_frame_3d(raw_origin, value["x_axis"], value.get("y_axis"), value.get("z_axis"))
+        except (TypeError, ValueError):
+            return None
     try:
         angle = float(value.get("angle", 0.0))
-        origin = [float(c) for c in value.get("origin", (0.0, 0.0))][:2]
+        origin = [float(c) for c in raw_origin]
     except (TypeError, ValueError):
         return None
-    if len(origin) != 2 or not all(math.isfinite(c) for c in (angle, *origin)):
+    if len(origin) not in (2, 3) or not all(math.isfinite(c) for c in (angle, *origin)):
         return None
-    if abs(angle) < 1e-9 and not any(abs(c) > 1e-9 for c in origin):
-        return None
-    return {"angle": (angle + 180.0) % 360.0 - 180.0, "origin": origin}
+    if len(origin) == 2:
+        origin.append(0.0)
+    rad = math.radians(angle)
+    c, s = math.cos(rad), math.sin(rad)
+    return _axes_frame_3d(origin, (c, s, 0.0), (-s, c, 0.0), (0.0, 0.0, 1.0))
+
+
+def _pbr_overrides_from_doc(raw) -> dict[str, dict]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict] = {}
+    for key, val in raw.items():
+        clean = str(key or "").strip()
+        if not clean or not isinstance(val, dict):
+            continue
+        out[clean] = pbr_mat.PBRProperties.from_dict(val).to_dict()
+    return out
+
+
+def _scene_lights_from_doc(raw) -> list[scene_lighting.SceneLight]:
+    if not isinstance(raw, list):
+        return []
+    out: list[scene_lighting.SceneLight] = []
+    seen: set[str] = set()
+    for row in raw:
+        lt = scene_lighting.SceneLight.from_dict(row)
+        if lt is not None and lt.id not in seen:
+            out.append(lt)
+            seen.add(lt.id)
+    return out

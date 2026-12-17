@@ -1406,7 +1406,7 @@ def check_festive_decorations_take_clicks_safely(win, files):
         win.apply_ui_theme(ap.preset("cny"))
         _settle(500)
         stage = win._festive_stage
-        assert stage.isVisible() and len(stage.items()) >= 2, f"lanterns to click: {stage.items()}"
+        assert stage.isVisible() and stage.items(), "no lantern to click"  # two, or one where the bars are full
         stage._bursts.clear()
         r0 = stage.items()[0][1]
         under = click(stage.mapToGlobal(r0.center()))
@@ -1437,11 +1437,13 @@ def check_festive_decorations_take_clicks_safely(win, files):
         assert stage.bursts() == [] and not stage.eventFilter(under, press), \
             f"a click on the bar beside a lantern ({under}) was kept: {stage.bursts()}"
 
-        r1 = stage.items()[1][1]
-        festive._cursor_pos = lambda: stage.mapToGlobal(r1.center())  # the pointer comes onto the second lantern
+        last = len(stage.items()) - 1
+        r1 = stage.items()[last][1]
+        stage._pokes.clear()
+        festive._cursor_pos = lambda: stage.mapToGlobal(r1.center())  # the pointer comes onto the last lantern
         stage.hover(None, c.time())
         c._tick()
-        assert stage.swing_at(1, c.time() + 0.15) != 0.0, "the pointer over a lantern did not set it swinging"
+        assert stage.swing_at(last, c.time() + 0.15) != 0.0, "the pointer over a lantern did not set it swinging"
         festive._cursor_pos = real_cursor
 
         win.apply_ui_theme(ap.preset("christmas"))
@@ -1616,12 +1618,20 @@ def check_the_camera_and_keys_work_like_sketchup(win, files):
         x, y = project(p)
         return win._qt_to_display(QtCore.QPointF(win._display_to_qt(x, y)))
 
+    def glided():
+        """Wait until the view has glided to where a notch, a double click or Zoom Window sends it."""
+        for _ in range(60):
+            _settle(30)
+            if not (win._wheel_smooth.is_active() or win._nav_anim.is_active()):
+                return
+
     def wheel(x, y, notches=1):
         pos = QtCore.QPointF(win._display_to_qt(x, y))
         e = QtGui.QWheelEvent(pos, QtCore.QPointF(it.mapToGlobal(pos.toPoint())), QtCore.QPoint(0, 0),
                               QtCore.QPoint(0, int(round(120 * notches))), QtCore.Qt.NoButton, QtCore.Qt.NoModifier,
                               QtCore.Qt.NoScrollPhase, False)
         QtWidgets.QApplication.sendEvent(it, e)
+        glided()
 
     # the wheel zooms towards what is under the mouse, which stays under the mouse
     x, y = pixel_on((15.0, 7.0, 8.0))  # on the roof, off the middle of the view
@@ -1664,7 +1674,7 @@ def check_the_camera_and_keys_work_like_sketchup(win, files):
     scale0 = cam.GetParallelScale()
     for _ in range(3):
         wheel(x, y)
-    assert abs(cam.GetParallelScale() / scale0 - 0.8 ** 3) < 1e-6, "the plan did not zoom by the notches"
+    assert abs(cam.GetParallelScale() / scale0 - 0.8 ** 3) < 1e-6, f"three notches in the plan: {cam.GetParallelScale() / scale0:.4f}, not {0.8 ** 3:.4f}"
     assert np.linalg.norm(project(corner) - (x, y)) < 2.5, "the plan's point under the mouse moved away from it"
     win._set_view_kind(win.main_view, "3D")
     _settle()
@@ -1714,6 +1724,7 @@ def check_the_camera_and_keys_work_like_sketchup(win, files):
     x, y = pixel_on((2.0, 2.0, 8.0))
     p = win._nav_point(ren, x, y)
     drag("middle", (x, y), None, repeat=1)
+    glided()
     assert np.linalg.norm(project(p) - (w / 2.0, h / 2.0)) < 2.5, "the double click did not centre the view"
 
     # Orbit as a tool: the left button orbits, and a click selects nothing
@@ -1734,6 +1745,7 @@ def check_the_camera_and_keys_work_like_sketchup(win, files):
     p = win._nav_point(ren, x, y)
     far = np.linalg.norm(np.array(cam.GetPosition()) - p)
     drag("left", (x - 40, y - 30), (x + 40, y + 30))
+    glided()
     assert np.linalg.norm(project(p) - (w / 2.0, h / 2.0)) < 3.0, "Zoom Window did not centre the box"
     assert np.linalg.norm(np.array(cam.GetPosition()) - p) < 0.3 * far, "Zoom Window did not zoom in"
     QTest.keyClick(it, QtCore.Qt.Key_Z, QtCore.Qt.ShiftModifier)  # Zoom Extents
@@ -1747,9 +1759,9 @@ def check_the_camera_and_keys_work_like_sketchup(win, files):
         QTest.keyClick(it, key)
         assert win.click_mode == mode, f"{QtGui.QKeySequence(key).toString()} gave {win.click_mode}, not {mode}"
     QTest.keyClick(it, QtCore.Qt.Key_K)
-    assert win.face_style == "xray", "K did not show the back edges"
+    assert win.back_edges, "K did not show the back edges"
     QTest.keyClick(it, QtCore.Qt.Key_K)
-    assert win.face_style != "xray", "K again did not hide the back edges"
+    assert not win.back_edges, "K again did not hide the back edges"
     QTest.keyClick(it, QtCore.Qt.Key_A, QtCore.Qt.ControlModifier)
     assert win._selected_building_ids() == [b.id], "Ctrl+A did not select everything"
     QTest.keyClick(it, QtCore.Qt.Key_T, QtCore.Qt.ControlModifier)
@@ -2030,8 +2042,12 @@ def check_the_paint_bucket_takes_the_map_photo(win, files):
 
         # Sample Paint (Alt+click): a brick wall gives Brick, the ground plate gives the map photo
         win.choose_material("Brick")
-        x, y = pixel_on((10.0, 10.0 if north_side else 0.0, 4.0))
-        assert win.click_at(x, y) and prj.building_textures[a.id]["walls"].name == "Brick"
+        pt_wall = (10.0, 10.0 if north_side else 0.0, 4.0)
+        n_wall = (0.0, 1.0 if north_side else -1.0, 0.0)
+        x, y = pixel_on(pt_wall)
+        assert win.click_at(x, y)
+        _wtex = prj.face_texture_at(a.id, pt_wall, n_wall)
+        assert _wtex is not None and _wtex.name == "Brick"
         win.choose_material("Concrete")
         assert win.sample_at(x, y) and win.t_source.currentText() == "Brick" and win.click_mode == "paint"
         x, y = pixel_on((26.0, 34.0 if north_side else -15.0, 0.01))
@@ -2190,7 +2206,12 @@ def check_sketchup_ways_from_the_tutorials(win, files):
     # the Up arrow holds Move to the blue axis: straight up, then a typed height makes it exact
     win._set_selection({a.id}, set())
     key(Qt.Key_Up)
-    mouse("left", px((3, 2, 3)), px((3, 2, 9)))
+    _settle()
+    spots = [(x, y) for x in (3, 4, 5, 5.7, 2, 1, 0.3) for y in (2, 3, 3.7, 1, 0.3)]  # (a size label takes the press)
+    taken = [win._size_box_at(*(int(v) for v in px((x, y, 3)))) is not None for x, y in spots]
+    assert not all(taken), f"size labels cover the whole roof: {[b.text for b in win._size_boxes]}"
+    spot = spots[taken.index(False)]
+    mouse("left", px((*spot, 3)), px((*spot, 9)))
     lifted = prj.building(a.id)
     assert lifted.polygon.bounds[:2] == (0.0, 0.0) and lifted.base_z > 2.0, \
         f"Move with Up went to base {lifted.base_z:.2f} at {lifted.polygon.bounds[:2]}, not straight up"
@@ -2202,7 +2223,7 @@ def check_sketchup_ways_from_the_tutorials(win, files):
     # ... and with Ctrl the copy goes up: a typed 3 makes it 3 m, then 4x stacks four storeys
     win._set_selection({a.id}, set())
     key(Qt.Key_Up)
-    mouse("left", px((3, 2, 3)), px((3, 2, 9)), ctrl=1)
+    mouse("left", px((*spot, 3)), px((*spot, 9)), ctrl=1)
     win._cmd_submit("3")
     win._cmd_submit("4x")
     stack = sorted(round(bl.base_z, 6) for bl in prj.buildings
@@ -2526,7 +2547,7 @@ def check_the_cut_tool_draws_and_pushes_on_walls(win, files):
     for _ in CUT_SHAPES:  # Tab in the view cycles the chips
         shown.append(win.cut_chips.lit_text())
         _send_key(win, Qt.Key_Tab)
-    assert shown == ["Square", "Circle", "Curve", "Free draw"] and win.cut_chips.lit_text() == shown[0], \
+    assert shown == ["Square", "Circle", "Curve", "Free draw", "Line / Slice"] and win.cut_chips.lit_text() == shown[0], \
         f"Tab did not cycle the shapes ({shown})"
 
     # 1. a square, two clicks, pushed in by the mouse, then exactly 0.3 m typed
@@ -2942,7 +2963,7 @@ def check_the_map_opens_by_itself_under_the_design(win, files):
         _settle(1300)
         actor = win.plotter.actors.get(MAP_NAME)
         assert actor is not None and actor.GetVisibility(), "the map did not come by itself"
-        assert win.map_credit.GetVisibility() and "Esri" in win.map_credit.GetInput(), "the imagery is not credited"
+        assert not win.map_credit.GetVisibility(), "the map credit banner should stay hidden"
         grid = win.plotter.actors.get("grid")
         assert grid is None or not grid.GetVisibility(), "the grid shows over the map"
         calls = fake.calls
@@ -2958,10 +2979,9 @@ def check_the_map_opens_by_itself_under_the_design(win, files):
         win.render_model()
         _settle(1300)
         assert fake.calls == calls, "a building moved by a metre fetched the map again"
-        before = win.map_credit.GetTextProperty().GetColor()
         start = win.theme_name
         win.set_theme("dark" if start != "dark" else "light")
-        assert win.map_credit.GetTextProperty().GetColor() != before, "the credit kept the old theme's colour"
+        assert not win.map_credit.GetVisibility(), "switching themes showed the hidden map credit banner"
         win.set_theme(start)
         # Roofs from the map lays the map photo on the ground as a model: then that plate is the map, not two maps
         from .loaders import MeshPart
@@ -3283,12 +3303,14 @@ def check_sketchup_repeats_paint_keys_and_guides(win, files):
     assert len(names) == 3, "fewer than 3 ready materials to paint with"
     p1, p2, p3 = names
 
-    def wall(bid):
-        t = prj.building_textures.get(bid, {}).get("walls")
+    def wall(bid):  # its north wall: a plain click paints that wall only
+        x = {a.id: 3.0, b.id: 9.0, c.id: 33.0}[bid]
+        t = prj.face_texture_at(bid, (x, 4.0, 1.5), (0.0, 1.0, 0.0))
         return None if t is None else t.name
 
     def roof(bid):
-        t = prj.building_textures.get(bid, {}).get("roof")
+        x = {a.id: 3.0, b.id: 9.0, c.id: 33.0}[bid]
+        t = prj.face_texture_at(bid, (x, 2.0, 3.0), (0.0, 0.0, 1.0))
         return None if t is None else t.name
 
     win.set_mode("paint")
@@ -3592,7 +3614,8 @@ def check_sandbox_terrain_scale_grips_and_tape_resize(win, files):
                       and act.menu().title().replace("&", "") == "Tools")
     assert any(act.menu() is win.sandbox_menu for act in tools_menu.actions()), "Tools has no Sandbox menu"
     names = [act.text() for act in win.sandbox_menu.actions() if not act.isSeparator()]
-    assert names == ["From Scratch", "From Contours", "Smoove", "Stamp", "Drape (sit on the terrain)"], names
+    assert names == ["From Scratch", "From Contours", "Smoove", "Stamp", "Drape (sit on the terrain)",
+                     "Add Detail", "Flip Edge"], names
     for word, mode in (("terrain", "sbscratch"), ("sm", "smoove"), ("stp", "stamp")):
         win.run_command(word)
         _settle(20)

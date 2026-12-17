@@ -29,6 +29,7 @@ class SceneObject:
     # copies that may draw with one mapper (ui/instancing.py): (key, the copy's 4x4 matrix) and the MeshPart
     instance: tuple | None = None
     source: object = None
+    pbr: object = None  # optional pbr_materials.PBRProperties override for viewport rendering
 
 
 # =========================================================================== outlines

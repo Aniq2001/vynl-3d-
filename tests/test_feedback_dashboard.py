@@ -23,12 +23,12 @@ def _build():
 
 
 def _browser():
-    for name in ("msedge", "chrome"):
+    for name in ("chrome", "msedge"):
         if shutil.which(name):
             return shutil.which(name)
-    for p in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-              r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-              r"C:\Program Files\Google\Chrome\Application\chrome.exe"):
+    for p in (r"C:\Program Files\Google\Chrome\Application\chrome.exe",  # first: Edge 159 gave empty pages
+              r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+              r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"):
         if Path(p).is_file():
             return p
     return None

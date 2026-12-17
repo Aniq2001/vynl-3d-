@@ -534,3 +534,52 @@ def test_qa_regressions_render_count_ortho_osnap_vcb_and_load_reset(win, monkeyp
     assert len(win._infer_mem.points) == 0
     assert win._infer_lock is None
     assert win._infer_result is None
+
+
+def test_a_move_along_an_axis_still_snaps_its_distance():
+    """Snap 1 m: pulled 10.06 m along red it goes 10 m; onto a corner it goes exactly there (it was 10.06 m)."""
+    from types import SimpleNamespace
+
+    from postterra_sketchmapper.ui.inference_tools import InferenceTools
+
+    def move(kind, to, step):
+        res = SimpleNamespace(kind=kind, point=np.array(to, float))
+        host = SimpleNamespace(inference_on=True, _infer_neighbor_geometry=lambda *a: None, _infer_render=lambda *a: None,
+                               _infer_resolve_ground=lambda *a, **k: res, _snap_step=lambda: step)
+        return InferenceTools._infer_move_snap(host, {"pos": (2.0, 1.0, 0.0)}, to, 0.0)[:2]
+
+    assert np.allclose(move("axis_x", (12.06, 1.0), 1.0), (10, 0))
+    assert np.allclose(move("axis_y", (2.0, -3.4), 1.0), (0, -4))
+    assert np.allclose(move("parallel", (2 + 3 * 1.02, 1 + 4 * 1.02), 1.0), (3, 4))
+    assert np.allclose(move("end", (12.06, 1.0), 1.0), (10.06, 0))
+    assert np.allclose(move("axis_x", (12.06, 1.0), 0.0), (10.06, 0))  # Snap off
+
+
+def test_no_key_is_on_two_commands(win):
+    """F3 (OSNAP) and Alt+3 (Stickers) were also on the 3D Move bar, and a key on two commands works for neither."""
+    from PySide6 import QtGui
+
+    owners = {}
+    for a in win.findChildren(QtGui.QAction):
+        if a is not win.present_esc_act:  # only on while presenting, when Esc's other command is off
+            for k in a.shortcuts():
+                owners.setdefault(k.toString(), []).append(a.text())
+    assert {k: v for k, v in owners.items() if len(v) > 1} == {}
+
+
+def test_a_click_that_shows_a_pinpoint_keeps_the_last_push(win):
+    """A double click with Push/Pull repeats the last distance: the pinpoint under the mouse used to wipe it."""
+    win._note_pushpull({"kind": "wall", "t": 2.0})
+    win._pp_clear()
+    assert win._pushpull_last == 2.0
+
+
+def test_a_point_on_an_edge_line_still_snaps(win):
+    """Snap 0.5 m: a click on the line of a wall, 14.05 m past its corner, lands at 14 m (it stayed at 14.05)."""
+    from shapely.geometry import box
+
+    win.project.add_building(box(0, 0, 6, 4), 3.0)
+    win._after_model_change(select=[])
+    win.snap.setCurrentIndex(win.snap.findData(0.5))
+    res = win._infer_resolve_ground((20.05, 0.001))
+    assert res is not None and res.kind == "extension" and np.allclose(res.point, (20.0, 0.0), atol=1e-6)

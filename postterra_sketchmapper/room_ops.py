@@ -216,6 +216,8 @@ def _delete_groups(prj, gids) -> None:
     prj.stickers = [st for st in prj.stickers if st.building_id not in bids and st.model_id not in mids]
     for bid in bids:
         prj.building_textures.pop(bid, None)
+        if hasattr(prj, "building_face_textures"):
+            prj.building_face_textures.pop(bid, None)
     owned = set(prj._owned_dimensions(bids, mids))
     prj.dimensions = [d for i, d in enumerate(prj.dimensions) if i not in owned]
     prj._tidy_groups()
@@ -493,7 +495,15 @@ def rooms_solid(prj, rooms=None):
     from . import designs as ds
     from .solid import Solid
 
-    rooms = list(prj.rooms if rooms is None else rooms)
+    if rooms is None:
+        rooms = list(prj.rooms)
+        hidden_storeys = [st for st in getattr(prj, "storeys", ()) if not st.visible]
+        if hidden_storeys:
+            from . import storeys as st_mod
+
+            rooms = [r for r in rooms if not any(st_mod.room_on_storey(r, st) for st in hidden_storeys)]
+    else:
+        rooms = list(rooms)
     if not rooms:
         return None
     pieces = []

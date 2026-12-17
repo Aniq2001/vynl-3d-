@@ -74,12 +74,16 @@ def test_where_the_mouse_ray_puts_the_grip():
     ("0.5;1;2", (1, 1, 1), True, (0.5, 1, 2)),
     ("9m", (1, 0, 0), False, (1.5, 1, 1)),  # the new size along the grip's axis
     ("150cm", (0, 0, 1), False, (1, 1, 0.5)),
+    ("-1", (1, 0, 0), False, (-1, 1, 1)),  # SketchUp Scale -1 mirror along red
+    ("-0.5", (1, 1, 1), True, (-0.5, -0.5, -0.5)),  # uniform negative mirror
+    ("-1,1,1", (1, 1, 1), True, (-1, 1, 1)),
+    ("-1,1.5", (1, 0, 1), False, (-1, 1, 1.5)),
 ])
 def test_typed_values(text, key, uniform, want):
     assert np.allclose(st.typed(text, LO, HI, key, uniform), want)
 
 
-@pytest.mark.parametrize("text", ["0", "-2", "2,1", "abc", "1,2,3,4"])
+@pytest.mark.parametrize("text", ["0", "-0", "1e-9", "nan", "2,1", "abc", "1,2,3,4"])
 def test_typed_values_that_make_no_sense_say_so(text):
     with pytest.raises(ValueError):
         st.typed(text, LO, HI, (1, 0, 0), False)
@@ -89,6 +93,9 @@ def test_the_status_text_names_the_axes_as_sketchup():
     assert st.describe((1.42, 1.0, 1.0), LO, HI, (1, 0, 0), False) == "Red scale 1.42 · 8.52 m"
     assert st.describe((0.5, 1.0, 1.2), LO, HI, (1, 0, 1), False) == "Red, Blue scale 0.50, 1.20"
     assert st.describe((2.0, 2.0, 2.0), LO, HI, (1, 1, 1), True) == "Scale 2.00"
+    assert st.describe((-1.0, 1.0, 1.0), LO, HI, (1, 0, 0), False) == "Red scale -1.00 (Mirrored)"
+    assert st.describe((-1.0, -1.0, -1.0), LO, HI, (1, 1, 1), True) == "Scale -1.00 (Mirrored)"
+    assert st.describe((-1.0, 1.0, 1.2), LO, HI, (1, 0, 1), False) == "Red, Blue scale -1.00, 1.20 (Mirrored)"
 
 
 # ------------------------------------------------------------------ stretching things in a project

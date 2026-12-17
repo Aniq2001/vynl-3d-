@@ -632,6 +632,10 @@ def test_the_report_window(win, tmp_path, qapp):
     d.table.selectRow(1)
     d.show_rows()
     assert win._selection() == ([b.id], [])
+    from postterra_sketchmapper.outlines import ROOF, WALL
+
+    win.project.colors.update({WALL: (250, 240, 230), ROOF: (180, 90, 60)})  # the theme may have both white
+    d.refresh()
     d.by.setCurrentIndex(d.by.findData("material"))
     assert d.table.rowCount() == 5
     d.copy()

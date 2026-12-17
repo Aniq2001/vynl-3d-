@@ -78,7 +78,7 @@ class MapLayer:
         if app is not None:  # Qt waits for background work before the app is gone: a big map stops at its next tile
             app.aboutToQuit.connect(self._stop_map_on_its_way)
         credit = self.map_credit = vtk.vtkTextActor()
-        credit.SetInput(osm.CREDIT)
+        credit.SetInput("")
         tp = credit.GetTextProperty()
         tp.SetFontSize(10)
         tp.SetJustificationToRight()
@@ -404,8 +404,8 @@ class MapLayer:
         if grid is not None:
             grid.SetVisibility(False)
         self._ground_under_map()
-        self.map_credit.SetInput(osm.CREDIT + (f"\n{mapheights.CREDIT}" if self._map_hills else ""))
-        self.map_credit.SetVisibility(True)
+        self.map_credit.SetInput("")
+        self.map_credit.SetVisibility(False)
         self.plotter.render()
 
     def _put_map_back(self):
@@ -418,6 +418,7 @@ class MapLayer:
         self._map_drawn = self._map_key = self._map_area = None
         self._map_hills = False
         self._ground_under_map()
+        self.map_credit.SetInput("")
         self.map_credit.SetVisibility(False)
         grid = self.plotter.actors.get("grid")
         if grid is not None:

@@ -13,9 +13,10 @@ import numpy as np
 import shapely
 from shapely.geometry import Point, Polygon
 from shapely.geometry.polygon import orient
+from shapely.ops import snap
 
 from .outlines import ROOF, WALL
-from .solid import FaceError, Solid, _polygons
+from .solid import WELD, FaceError, Solid, _polygons
 
 KINDS = ("flat", "shed", "gable", "hip", "pyramid", "mansard", "gambrel", "butterfly", "sawtooth",
          "dutch_gable", "multi_tier")
@@ -304,6 +305,20 @@ def _axes(F: Polygon, turn: bool, flip: bool = False):
     if turn:
         a, b, L, Wd = b, a, Wd, L
     return c, a, (-b if flip else b), L, Wd
+
+
+def oriented_spec(spec: RoofSpec, F0: Polygon, F1: Polygon) -> RoofSpec:
+    """Keep *spec*'s across-axis pointing the same way when the walls' top changes from *F0* to *F1*, so pushing a
+    gable end inward past square doesn't rotate the ridge 90 degrees or flip a shed roof backwards."""
+    if spec.kind in ("custom", "drawn", "flat", "spire") or F0 is None or F1 is None or F0.is_empty or F1.is_empty:
+        return spec
+    _c, _a, b0, _L, _W = _axes(F0, spec.turn, spec.flip)
+    turn = spec.turn
+    _c, a1, b1, _L, _W = _axes(F1, turn)
+    if abs(float(b0 @ a1)) > abs(float(b0 @ b1)) + 1e-9:
+        turn = not turn
+        _c, a1, b1, _L, _W = _axes(F1, turn)
+    return replace(spec, turn=turn, flip=bool(float(b0 @ b1) < 0.0))
 
 
 def _spec_transformed(spec: RoofSpec, F0: Polygon, F1: Polygon, a) -> RoofSpec:
@@ -916,6 +931,7 @@ def joined(walls: Solid, roof: Solid) -> Solid:
     if not top or not seat:
         return two_shells
     A, B = area(walls, top), area(roof, seat)
+    B = snap(B, A, WELD).buffer(0)
     verts = [walls.vertices, roof.vertices]
     n0 = len(walls.vertices)
     n = n0 + len(roof.vertices)
@@ -923,6 +939,8 @@ def joined(walls: Solid, roof: Solid) -> Solid:
     faces += [[[i + n0 for i in loop] for loop in roof.faces[f]] for f in range(len(roof.faces)) if f not in set(seat)]
     for geom, up in ((A.difference(B), True), (B.difference(A), False)):
         for part in _polygons(geom, 1e-8):
+            if part.buffer(-WELD).is_empty:
+                continue
             part = orient(part, 1.0)
             face = []
             for ring in [part.exterior, *part.interiors]:

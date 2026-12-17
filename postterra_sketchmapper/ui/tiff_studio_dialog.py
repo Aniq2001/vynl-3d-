@@ -20,6 +20,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from .. import map_texture_copy as mtc
 from .. import photo_ground
 from ..tiff_studio import (
     EditRecipe,
@@ -2915,6 +2916,10 @@ class TiffStudioDialog(QtWidgets.QDialog):
             # Lock model inside a locked group when Location Lock is active
             if placed is not None and recipe.location_locked:
                 self._lock_model_in_project(prj, placed)
+
+            # Live-refresh any building roofs following the scene's GeoTIFF
+            if placed is not None:
+                mtc.refresh_geotiff_textures(prj)
 
         # Refresh 3D viewport & UI panels
         if placed is not None and self._win is not None:

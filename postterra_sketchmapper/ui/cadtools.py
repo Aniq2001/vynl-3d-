@@ -1073,8 +1073,25 @@ class CadTools:
                 self._infer_result = None
         elif snap is None and infer_res is None and getattr(self, "guides", None):  # On Guide: near a Tape Measure guide
             out = np.asarray(self._on_guide(out, self._pick_tolerance(screen)), float)
+        if snap is None and lock is None and getattr(self, "_infer_result", None) is None and not (
+                self.ortho_on and base is not None):
+            dot = self._shown_dot(screen)
+            if dot is not None:
+                out, self._axis_hit = dot, None
         self._snap_hit = snap
         return out, snap
+
+    def _shown_dot(self, screen):
+        """Where the dot on an edge, corner or middle near the ground is (ui/pinpoint_tools.py), or None. A click goes
+        exactly there: worked out on the ground alone, the foot of a building standing a little above the ground was
+        missed by as much, and the new shape stood a gap away from its wall."""
+        if screen is None or not hasattr(self, "pinpoint_pick_3d") or self._in_plan(*screen):
+            return None
+        hit = self.pinpoint_pick_3d(*screen, allow_face=False, show=False)
+        if hit is None or hit.kind not in ("endpoint", "midpoint", "intersection", "center", "on_edge"):
+            return None
+        p = np.asarray(hit.point, float)
+        return p[:2].copy() if abs(p[2] - self._ground_surface_z()) <= NEAR_GROUND else None
 
     def _ortho_xy(self, base, xy):
         """Ortho: *xy* on the X or Y line through *base*, whichever is nearer (turned drawing axes: ui/rectaxes.py)."""

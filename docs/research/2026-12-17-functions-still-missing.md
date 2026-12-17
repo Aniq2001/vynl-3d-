@@ -38,6 +38,11 @@ components with options and formulas, rings, loft, smooth and simplify, soft edg
 | D. Sheets | Dimensions by hand, section marks, detail callouts, coordinate grid, duplicate / rename / reorder sheets, turn, align and lock views, lines on a sheet, hatch per material, .pat files |
 | E. Panels | Soften only the selection, more in Entity Info, dimension style, tags on groups and components, component axes changed later, purge and replace materials, live quantities, copies that stay editable |
 
+## Batch 5 (done 17 December)
+Section Box, Split with Plane, Split at the Section Plane, Split into Pieces, Edit 3D Text, North, Oblique Projection,
+templates, New window, Save the selection as a design, Show only this tag, IngeTrazo's tools first in a short menu and
+tool bar, tool icons redrawn. Merge Groups was there already.
+
 ## Not planned
 - AI pictures and AI textures (the owner asked for no AI), V-Ray, phone AR / VR, Trimble cloud services, Ruby extensions.
 - DWG is read and written through DXF; a direct DWG file needs a paid library.

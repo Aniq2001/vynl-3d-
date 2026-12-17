@@ -308,6 +308,11 @@ class Batch5Part:
         cam = self._main_camera()
         if turn:
             cam.Roll(turn)
+        # a hair off straight, towards the sides that show: walls exactly edge-on to the camera are shaded in speckles
+        hair = 0.05 if view == "Front" else -0.05
+        cam.Elevation(hair)
+        if view == "Front":
+            cam.Azimuth(hair)
         self._ob_look = np.array(cam.GetDirectionOfProjection())
         cam.SetViewShear(*b5.oblique_shear(name), 1.0)
         self._ob_slant = -np.array(cam.GetViewPlaneNormal())

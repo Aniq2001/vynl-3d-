@@ -9,7 +9,7 @@ The owner finds the app hard to use because it shows too much. Keep the everyday
   itself) and `ui/simple_tools.py` (RAIL). The window's real menus are not changed. Rename a command: rename it in
   LAYOUT too (`tests/test_batch5_window.py` tells). Window > Short menu and tool bar switches it off.
 - Section Box (`ui/section_box_part.py`), Split with Plane, Split at the Section Plane, Split into Pieces, Edit 3D Text,
-  North, templates, New window, Save the selection as a design, Show only this tag (`batch5.py`, `ui/batch5_part.py`).
+  North, Oblique Projection, templates, New window, Save the selection as a design, Show only this tag (`batch5.py`, `ui/batch5_part.py`).
 - Tool icons are drawn by `tools/draw_tool_icons.py` (theme colour plus orange): change them there, not in the SVG files.
 
 ## Being built now, 2026-12-17, by Claude: what is still missing from SketchUp, SketchCraft and IngeTrazo

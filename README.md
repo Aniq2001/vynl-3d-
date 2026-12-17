@@ -233,6 +233,8 @@ the long tool bar described below. A tool bar you arranged yourself stays as you
 * **Split into Pieces** (`PIECES`): every loose part of the selection becomes a thing of its own.
 * **Edit 3D Text…** (`EDITTEXT`): change the words, font or size of 3D Text you placed, where it stands now.
 * **North** (`NORTH`, `NORTH 30`): click a point, then where north is. The sun follows; the model doesn't move.
+* **Oblique Projection** (☰ Camera, or `OBLIQUE CABINET 45`): Cavalier, Cabinet (30°, 45°, 60°) and Military (45°,
+  30°/60°) drawing views. Pan and zoom keep the slant; turning the view ends it.
 * **New from template…**, **Save as template…**, **New window** and **Save the selection as a design…** (☰ File).
 * **Show only this tag** (right-click a tag, or `ONLYTAG name`), and **Show the tags as before** (`ALLTAGS`).
 

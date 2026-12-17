@@ -18,7 +18,9 @@ Options read from ViewSpec.options:
 - site: "hidden".
 - plan and section: "hatch" (a name of hatches.NAMES, default the 45 degree lines) and "hatch_walls" (thin walls
   hatched too, not solid grey); section and elevation: "earth" (the ground hatched under its line).
-- all: "labels" (the model's own text labels, notes.model_labels).
+- plan and site: "sections" (section marks) and "grid" (coordinate grid), drawn by marks.py.
+- all: "labels" (the model's own text labels, notes.model_labels); "turn" (degrees counter-clockwise, details.py).
+Hatches by material, tag or group (hatchrules.py) come before "hatch".
 """
 from __future__ import annotations
 
@@ -30,7 +32,7 @@ from shapely.geometry import LineString
 from shapely.geometry import box as _box
 
 from .. import geo
-from . import annotate, hatches, kinds, linework, section
+from . import annotate, details, hatches, hatchrules, kinds, linework, section
 from .drawing import POCHE, Line
 from .edges import DETAIL, EdgeSet, edge_classes
 from .model import SIDES
@@ -126,12 +128,24 @@ def _cut_faces(ctx) -> None:
     if cut is None or not cut.regions:
         return
     mass: dict = {}  # tag -> polygons
+    ruled: dict = {}  # (hatch, tag) -> polygons: what the project's hatch rules say (hatchrules.py)
     name, walls = ctx.spec.options.get("hatch"), bool(ctx.spec.options.get("hatch_walls"))
     tags = _tags(ctx)
-    for r in cut.regions:
+    finder, items = hatchrules.Finder(ctx), {i.key: i for i in ctx.scene.items}
+    regions = [(r, r.polygon) for r in cut.regions]
+    if ctx.crop is not None:  # a detail: only what is in it
+        regions = [(r, q) for r, p in regions for q in hatches.valid([p.intersection(ctx.crop)])]
+    if finder.rules:
+        regions, all_regions = [], regions
+        for r, poly in all_regions:
+            parts = finder.parts(items[r.key]) if r.key in items else []
+            got, left = hatchrules.split(poly, parts) if parts else ([], [poly])
+            for hatch, polys in got:
+                ruled.setdefault((hatch, tags.get(r.key)), []).extend(polys)
+            regions += [(r, p) for p in left]
+    for r, poly in regions:
         if _massing(r.key):
             continue
-        poly = r.polygon
         if r.thin and not walls:
             rings = [np.asarray(poly.exterior.coords, float)] + [np.asarray(h.coords, float) for h in poly.interiors]
             f = ctx.drawing.fill("hatch", rings, POCHE)
@@ -139,8 +153,8 @@ def _cut_faces(ctx) -> None:
                 f.tag = tags.get(r.key)
         else:
             mass.setdefault(tags.get(r.key), []).append(poly)
-    for tag, polys in mass.items():
-        for line in hatches.lines(name, polys, HATCH_SPACING):
+    for hatch, tag, polys in [(name, t, p) for t, p in mass.items()] + [(h, t, p) for (h, t), p in ruled.items()]:
+        for line in hatches.lines(hatch, polys, HATCH_SPACING):
             got = ctx.drawing.line("hatch", line)
             if got is not None:
                 got.tag = tag
@@ -202,6 +216,11 @@ def _edge_lines(ctx, items, extra_detail=None) -> None:
         return
     tris = _all_tris(items)
     rect = _frame(proj, np.concatenate([tris.reshape(-1, 3), E.reshape(-1, 3)]))
+    if ctx.crop is not None:  # a detail: nothing outside it is worked out
+        b = ctx.crop.bounds
+        rect = (max(rect[0], b[0]), max(rect[1], b[1]), min(rect[2], b[2]), min(rect[3], b[3]))
+        if rect[2] - rect[0] < 0.01 or rect[3] - rect[1] < 0.01:
+            return
     sp = linework.hidden_spans(tris, E, proj, rect, ctx.clip)
     if len(sp) == 0:
         return
@@ -296,7 +315,7 @@ def _cut_above(spec) -> float:
 def _plan_setup(prj, spec, sc):
     z = sc.lowest_base + _cut_above(spec)
     mid = _middle(sc)
-    proj = linework.Projection.plan((mid[0], mid[1], z), spec.scale)
+    proj = details.turned(linework.Projection.plan((mid[0], mid[1], z), spec.scale), details.turn(spec))
     return proj, ((0.0, 0.0, z), (0.0, 0.0, -1.0))
 
 
@@ -384,7 +403,7 @@ def _elevation_title(ctx) -> str:
 
 def _site_setup(prj, spec, sc):
     mid = _middle(sc, with_ground=True)
-    return linework.Projection.plan(mid, spec.scale), None
+    return details.turned(linework.Projection.plan(mid, spec.scale), details.turn(spec)), None
 
 
 def _site_extent(prj, spec):

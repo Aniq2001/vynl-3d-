@@ -15,9 +15,10 @@ from dataclasses import dataclass, field
 from .. import geo, plan
 from ..units import FOOT_M
 from . import block as _block
+from . import details, handdims, hatchrules, marks
 from . import scene as _scene
-from . import settings
-from .drawing import CHAR_W, Drawing, Text
+from . import settings, shapes
+from .drawing import CHAR_W, Drawing, Text, turn_matrix
 from .kinds import ViewResult, build_view
 from .model import SCALES, Sheet, ViewSpec, paper_label, sheet_size
 
@@ -46,6 +47,11 @@ class SheetDrawing:
     warnings: list = field(default_factory=list)
     boxes: list = field(default_factory=list)  # (x0, y0, x1, y1) of every view with its title band, in view order
     dims: settings.DimStyle | None = None  # how its sizes are written
+    places: list = field(default_factory=list)  # (dx, dy) of every view: its view mm + (dx, dy) is paper mm
+    results: list = field(default_factory=list)  # the ViewResult of every view, without marks and drawn dimensions
+    drawn: list = field(default_factory=list)  # (what, Drawing in paper mm) of everything drawn by hand: what is
+    # ("dim", view, number, number of the size) or ("shape", number)
+    built: list = field(default_factory=list)  # the warnings of drawing the views themselves (they are in warnings too)
 
 
 def _zone(sheet: Sheet) -> tuple[tuple, bool]:
@@ -125,8 +131,16 @@ def _view_title(drawing: Drawing, cx: float, y_top: float, res: ViewResult, widt
         drawing.text("text", (cx, y_top - 10.0), scale, 3.0, align="center", valign="top")
 
 
-def _place(drawing: Drawing, sheet: Sheet, specs, results, warnings) -> list:
-    """Place every view (and its title) in drawing; returns the box of each, in view order."""
+def _below(res: ViewResult, hand) -> float:
+    """How far dimensions drawn by hand reach below a view: its title goes under them."""
+    bb = res.drawing.bbox()
+    got = [b for b in (d.bbox() for _ref, d in hand) if b is not None]
+    return min(max(0.0, bb[1] - min(b[1] for b in got)), 100.0) if bb and got and not res.bare else 0.0
+
+
+def _place(drawing: Drawing, sheet: Sheet, specs, results, warnings, hand=None, places=None) -> list:
+    """Place every view (and its title) in drawing; returns the box of each, in view order. *hand*: the dimensions
+    drawn on each view (handdims.drawings); *places*: a list that gets how far each view was moved."""
     vx0, vy0, vx1, vy1 = view_area(sheet)
     ax0, ay0, ax1, ay1 = vx0 + 3, vy0 + 3, vx1 - 3, vy1 - 3
     aw, ah = ax1 - ax0, ay1 - ay0
@@ -140,19 +154,21 @@ def _place(drawing: Drawing, sheet: Sheet, specs, results, warnings) -> list:
         title = "" if res.bare else _fit(res.title, 5.0, aw)
         sc = "" if res.bare else _scale_text(res)
         w = max(bb[2] - bb[0], len(title) * CHAR_W * 5.0, len(sc) * CHAR_W * 3.0)
-        h = (bb[3] - bb[1]) + _band(res)
-        info.append((bb, w, h))
+        low = _below(res, hand[len(info)]) if hand else 0.0
+        h = (bb[3] - bb[1]) + low + _band(res)
+        info.append((bb, w, h, low))
     boxes = [None] * len(specs)
+    moves = [(0.0, 0.0)] * len(specs)
     auto = []
     for i, spec in enumerate(specs):
         if spec.x is not None and spec.y is not None:
-            bb, w, h = info[i]
-            dx, dy = float(spec.x), float(spec.y)
+            bb, w, h, low = info[i]
+            dx, dy = moves[i] = float(spec.x), float(spec.y)
             cx = (bb[0] + bb[2]) / 2 + dx
             by0, by1 = bb[1] + dy, bb[3] + dy
             drawing.extend(results[i].drawing.moved(dx, dy))
-            _view_title(drawing, cx, by0, results[i], aw)
-            boxes[i] = (cx - w / 2, by0 - _band(results[i]), cx + w / 2, by1)
+            _view_title(drawing, cx, by0 - low, results[i], aw)
+            boxes[i] = (cx - w / 2, by0 - low - _band(results[i]), cx + w / 2, by1)
             if w > vx1 - vx0 or h > vy1 - vy0:
                 _warn_fit(warnings, results[i], sheet)
         else:
@@ -161,7 +177,7 @@ def _place(drawing: Drawing, sheet: Sheet, specs, results, warnings) -> list:
     x, ytop, row_h = ax0, ay1, 0.0
     put = {}  # view -> its box
     for i in auto:
-        bb, w, h = info[i]
+        bb, w, h, _low = info[i]
         if x > ax0 and x + w > limit(ytop):
             x, ytop, row_h = ax0, ytop - row_h - GAP, 0.0
         if x == ax0 and x + w > limit(ytop):
@@ -172,13 +188,16 @@ def _place(drawing: Drawing, sheet: Sheet, specs, results, warnings) -> list:
     ox, oy = _middle(list(put.values()), (ax0, ay0, ax1, ay1), vx1 - ARROW_ZONE if arrow else None, abot) \
         if sheet.extra.get("centre") else (0.0, 0.0)
     for i, (x0, y0, x1, y1) in put.items():
-        bb = info[i][0]
+        bb, low = info[i][0], info[i][3]
         b = boxes[i] = (x0 + ox, y0 + oy, x1 + ox, y1 + oy)
         cx = (b[0] + b[2]) / 2
-        drawing.extend(results[i].drawing.moved(cx - (bb[0] + bb[2]) / 2, b[3] - bb[3]))
-        _view_title(drawing, cx, b[3] - (bb[3] - bb[1]), results[i], aw)
+        moves[i] = (cx - (bb[0] + bb[2]) / 2, b[3] - bb[3])
+        drawing.extend(results[i].drawing.moved(*moves[i]))
+        _view_title(drawing, cx, b[3] - (bb[3] - bb[1]) - low, results[i], aw)
         if b[2] - b[0] > vx1 - vx0 or b[3] - b[1] > vy1 - vy0 or b[1] < vy0 - 1e-6 or b[2] > vx1 + 1e-6:
             _warn_fit(warnings, results[i], sheet)
+    if places is not None:
+        places.extend(moves)
     return boxes
 
 
@@ -271,6 +290,12 @@ def sections_before(sheets, index: int) -> int:
     return sum(1 for s in list(sheets)[:max(0, index)] for v in s.views if v.kind == "section")
 
 
+def _number_details(specs, results, sheets) -> None:
+    for spec, res in zip(specs, results):
+        if spec.kind == "detail" and not spec.title:
+            res.title = marks.detail_title(spec, sheets)
+
+
 def _letter_sections(specs, results, first: int) -> None:
     n = first
     for spec, res in zip(specs, results):
@@ -317,19 +342,20 @@ def _scale_bar(drawing: Drawing, zone, scale: int):
     drawing.text("text", (x0 + mm + 3.0, (y0 + y1) / 2), f"1:{scale}", NOTE_H, align="left", valign="middle")
 
 
-def _north_arrow(drawing: Drawing, area, north: float):
+def _north_arrow(drawing: Drawing, area, north: float, turn: float = 0.0):
     size = 16.0
     cx, cy = area[2] - 14.0, area[3] - 14.0
     filled, outline = plan.north_arrow(0.0, 0.0, size)
 
-    def turn(p):
-        return [(cx + a, cy + b) for a, b in (geo.unturn_xy(x, y, north) for x, y in p)]
+    R = turn_matrix(turn)
 
-    drawing.fill("sheet", [turn(filled)])
-    drawing.line("sheet", turn(filled), closed=True)
-    drawing.line("sheet", turn(outline), closed=True)
-    ex, ey = geo.unturn_xy(0.0, size / 2 + 3.0, north)
-    drawing.text("text", (cx + ex, cy + ey), "N", 3.5, bold=True)
+    def turned(p):
+        return [(cx + a, cy + b) for a, b in (R @ geo.unturn_xy(x, y, north) for x, y in p)]
+
+    drawing.fill("sheet", [turned(filled)])
+    drawing.line("sheet", turned(filled), closed=True)
+    drawing.line("sheet", turned(outline), closed=True)
+    drawing.text("text", turned([(0.0, size / 2 + 3.0)])[0], "N", 3.5, bold=True)
 
 
 def _note_lines(prj, specs, sheet: Sheet) -> tuple:
@@ -380,19 +406,32 @@ def _notes(drawing: Drawing, zone, parts: tuple):
 # ---- the sheet ----------------------------------------------------------------------------------------------------
 
 def compose(prj, sheet: Sheet, project_name: str = "", today: datetime.date | None = None,
-            first_section: int = 0) -> SheetDrawing:
-    with settings.use(dims=settings.DimStyle.from_dict(sheet.extra.get("dims"))):
-        return _compose(prj, sheet, project_name, today, first_section)
+            first_section: int = 0, sheets=None, reuse=None) -> SheetDrawing:
+    """*sheets*: all the sheets, for section marks and details (None: the project's own). *reuse*: the "results" of this
+    sheet composed before, when only what is drawn on the paper or on its views has changed since."""
+    sheets = details.sheets_now(prj) if sheets is None else list(sheets)
+    with settings.use(dims=settings.DimStyle.from_dict(sheet.extra.get("dims")), sheets=tuple(sheets),
+                      hatches=hatchrules.HatchSet.of(sheet)):
+        return _compose(prj, sheet, project_name, today, first_section, sheets, reuse)
 
 
-def _compose(prj, sheet: Sheet, project_name: str, today, first_section: int) -> SheetDrawing:
+def _compose(prj, sheet: Sheet, project_name: str, today, first_section: int, sheets, reuse) -> SheetDrawing:
     w, h = sheet_size(sheet)
     warnings: list = []
     specs = list(sheet.views)
-    results = [_build(prj, s, warnings) for s in specs]
-    _letter_sections(specs, results, first_section)
+    raw = list(reuse) if reuse is not None and len(reuse) == len(specs) else [_build(prj, s, warnings) for s in specs]
+    built = list(warnings)
+    _letter_sections(specs, raw, first_section)
+    _number_details(specs, raw, sheets)
+    hand = [handdims.drawings(prj, s, r.ctx, warnings) for s, r in zip(specs, raw)]
+    results = [marks.on_view(prj, s, r, sheets) for s, r in zip(specs, raw)]
     d = Drawing()
-    boxes = _place(d, sheet, specs, results, warnings)
+    places: list = []
+    boxes = _place(d, sheet, specs, results, warnings, hand, places)
+    drawn = [(("dim", i, *ref), g.moved(*places[i])) for i, got in enumerate(hand) for ref, g in got]
+    drawn += [(("shape", i), g) for i, g in shapes.drawings(sheet)]
+    for _what, g in drawn:
+        d.extend(g)
     _frame(d, w, h)
     _title_block(d, w, prj, sheet, results, project_name, today)
     zone, _wide = _zone(sheet)
@@ -402,17 +441,20 @@ def _compose(prj, sheet: Sheet, project_name: str, today, first_section: int) ->
     _notes(d, zone, _note_lines(prj, specs, sheet))
     if any(s.kind in _NORTH_KINDS for s in specs):
         north = float(getattr(getattr(prj, "location", None), "north", 0.0) or 0.0)
-        _north_arrow(d, view_area(sheet), north)
-    return SheetDrawing(w, h, d, warnings, boxes, settings.dims())
+        turns = [details.turn(s) for s in specs if s.kind in _NORTH_KINDS]
+        _north_arrow(d, view_area(sheet), north, turns[0])
+        if any(abs(t - turns[0]) > 1e-6 for t in turns):
+            warnings.append("The plans on this sheet are turned differently: the north arrow is for the first one.")
+    return SheetDrawing(w, h, d, warnings, boxes, settings.dims(), places, raw, drawn, built)
 
 
 def compose_all(prj, sheets, project_name: str = "", warnings: list | None = None,
                 today: datetime.date | None = None) -> list:
     """Every sheet composed, its sections lettered on from the sheets before it; each sheet's warnings are added to
     *warnings* (when given) as "<sheet name>: <warning>"."""
-    out, n = [], 0
-    for sheet in list(sheets):
-        sd = compose(prj, sheet, project_name, today, first_section=n)
+    out, n, sheets = [], 0, list(sheets)
+    for sheet in sheets:
+        sd = compose(prj, sheet, project_name, today, first_section=n, sheets=sheets)
         n += sum(1 for v in sheet.views if v.kind == "section")
         if warnings is not None:
             warnings.extend(f"{sheet.name}: {w}" for w in sd.warnings)

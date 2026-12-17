@@ -1297,11 +1297,15 @@ def _labels_without_sizes(ctx) -> None:
 
 def for_plan(ctx) -> None:
     """The model's own dimensions, then the chains (round them), building labels and door swings."""
+    if getattr(ctx, "crop", None) is not None:  # a detail shows no chains round the design
+        return _each(ctx, model_dimensions, building_labels, door_swings)
     _each(ctx, model_dimensions, plan_chains, building_labels, door_swings)
 
 
 def for_side(ctx) -> None:
     """Sections and elevations: level marks and the model's own dimensions."""
+    if getattr(ctx, "crop", None) is not None:
+        return _each(ctx, model_dimensions)
     _each(ctx, level_marks, model_dimensions)
 
 

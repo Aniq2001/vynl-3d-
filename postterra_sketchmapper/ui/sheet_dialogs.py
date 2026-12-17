@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ..sheets import block, hatches, model, notes, pictures, sets, settings, tables, view3d
+from ..sheets import block, details, hatches, model, notes, pictures, sets, settings, store, tables, view3d
 
 PICTURE_FILTER = "Pictures (" + " ".join(f"*{e}" for e in pictures.EXTS) + ")"
 
@@ -127,7 +127,10 @@ class ViewOptions(QtWidgets.QDialog):
         self._labels()
 
     def _cut(self):
-        self._choice("hatch", "What is cut looks like", hatches.NAMES.items(), "lines")
+        from . import sheet_more_dialogs
+
+        c = self._choice("hatch", "What is cut looks like", hatches.NAMES.items(), "lines")
+        sheet_more_dialogs.hatch_row(self, c, store.sheets_of(self.win.project))
         self._check("hatch_walls", "Thin walls too (they are solid grey otherwise)")
 
     def _plan(self):
@@ -137,6 +140,14 @@ class ViewOptions(QtWidgets.QDialog):
     def _section(self):
         self._cut()
         self._elevation()
+
+    def _detail(self):
+        if self.spec.options.get("shape") == "circle":
+            self._size("r", "Shows this far round its middle", 1.0, details.MIN_M, details.MAX_M, 2, " m")
+        else:
+            self._size("w", "Shows this much across", 2.0, details.MIN_M, details.MAX_M, 2, " m")
+            self._size("h", "Shows this much up", 2.0, details.MIN_M, details.MAX_M, 2, " m")
+        self._check("mark", "Mark it on the view it comes from", default=True)
 
     def _view3d(self):
         o = self.spec.options

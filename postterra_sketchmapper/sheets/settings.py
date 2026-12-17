@@ -83,6 +83,8 @@ class Settings:
     picture_dpi: float = 200.0  # of pictures of the model made for the sheet
     k: float | None = None  # mm on paper per metre, of the view being drawn
     lines_only: bool = False  # a 3D view set to a picture is drawn with lines (DXF)
+    sheets: tuple | None = None  # all the sheets, for what a view says about the others (marks.py)
+    hatches: object | None = None  # the sheet's hatchrules.HatchSet
 
 
 _CURRENT: contextvars.ContextVar = contextvars.ContextVar("sheet_settings", default=Settings())

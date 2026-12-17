@@ -468,6 +468,9 @@ Every function is in a menu and has a typed command (in brackets). HELP lists th
 - **Drawing sheets** (SHEETS): a 3D view or saved view on a sheet (SHEET3D), pictures, your own title block with logo,
   tables of areas, doors, windows and points (SHEETTABLE), notes with arrows (SHEETNOTE), hatches, any scale and paper
   size, metres to feet and inches, a whole set in one click (SHEETSET), real dimensions in DXF and printing (SHEETPRINT).
+  Work on the sheet itself with its right-click menus or More: choose (Shift for several), drag, line up, group and lock;
+  sizes by clicks that follow the model; section marks, details, a coordinate grid; lines, shapes and text on the paper;
+  guides; hatches by material, tag or group and from .pat files. Duplicate, rename and drag sheets in their list.
 - **View › Looks:** Soft shading in corners (OCCLUSION 60; not at Low graphics quality), Watermark with a text or your
   logo (WATERMARK), Colour by tag (COLORTAG) and Saved looks: keep the styles you like under a name (SAVEDLOOK).
 - **Edit › See-through…** (SEETHROUGH): glass or any opacity for walls, a roof, one face or a model, also in exported files.

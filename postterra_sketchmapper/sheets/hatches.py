@@ -171,6 +171,12 @@ def lines(name: str, polys, spacing: float = 1.5) -> list:
     polys = valid(polys)
     if not polys or name == "none":
         return []
+    if isinstance(name, str) and name.startswith("pat:"):  # from a .pat file
+        from .hatchrules import pattern_lines
+
+        got = pattern_lines(name, polys)
+        if got is not None:
+            return got
     make = {"concrete": _concrete, "brick": _brick, "timber": _timber, "earth": _earth,
             "insulation": _insulation}.get(name)
     return _diagonals(polys, spacing) if make is None else make(polys)

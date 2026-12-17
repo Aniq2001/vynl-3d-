@@ -744,6 +744,79 @@ class Solid:
                 out.append((a, b))
         return out
 
+    def coplanar_split_edges(self, angle_deg: float = 0.5, dist: float = 1e-3) -> list[tuple[int, int, int, int]]:
+        """Interior edges shared by exactly two distinct coplanar faces: ``[(u, v, f, g), ...]``."""
+        nf = len(self.faces)
+        if nf < 2:
+            return []
+        normals = self.normals()
+        offsets = [float(normals[f] @ self.vertices[self.faces[f][0][0]]) for f in range(nf)]
+        cos = math.cos(math.radians(angle_deg))
+        out = []
+        for (u, v), fs in self._edge_faces().items():
+            if len(fs) != 2 or fs[0] == fs[1]:
+                continue
+            f, g = (fs[0], fs[1]) if fs[0] < fs[1] else (fs[1], fs[0])
+            if float(normals[f] @ normals[g]) >= cos and abs(offsets[f] - offsets[g]) < dist:
+                out.append((int(u), int(v), int(f), int(g)))
+        return out
+
+    def erase_coplanar_edge(self, a, b, tol: float = 0.05) -> "Solid | None":
+        """Erase the interior coplanar split edge matching segment *(a, b)* (within *tol* metres) and heal the
+        two coplanar faces on either side back into one surface. Returns the healed Solid (with redundant
+        collinear vertices removed), or ``None`` if no coplanar split edge matches."""
+        edges = self.coplanar_split_edges()
+        if not edges:
+            return None
+        pa = np.asarray(a, float).reshape(3)
+        pb = np.asarray(b, float).reshape(3)
+        mid = 0.5 * (pa + pb)
+        ab_len = float(np.linalg.norm(pb - pa))
+
+        def seg_dist(p, s0, s1) -> float:
+            d = s1 - s0
+            L2 = float(d @ d)
+            if L2 < 1e-18:
+                return float(np.linalg.norm(p - s0))
+            t = float(np.clip(float((p - s0) @ d) / L2, 0.0, 1.0))
+            return float(np.linalg.norm(p - (s0 + t * d)))
+
+        best = None
+        for u, v, f, g in edges:
+            pu, pv = self.vertices[u], self.vertices[v]
+            end_d = min(
+                max(float(np.linalg.norm(pu - pa)), float(np.linalg.norm(pv - pb))),
+                max(float(np.linalg.norm(pu - pb)), float(np.linalg.norm(pv - pa))),
+            )
+            score = None
+            if end_d <= tol:
+                score = (0, end_d)
+            else:
+                da = seg_dist(pa, pu, pv)
+                db = seg_dist(pb, pu, pv)
+                if max(da, db) <= tol:
+                    score = (1, max(da, db))
+                elif ab_len > 1e-9:
+                    du = seg_dist(pu, pa, pb)
+                    dv = seg_dist(pv, pa, pb)
+                    if max(du, dv) <= tol:
+                        score = (2, max(du, dv))
+                elif seg_dist(mid, pu, pv) <= tol:
+                    score = (3, seg_dist(mid, pu, pv))
+            if score is not None and (best is None or score < best[0]):
+                best = (score, f, g)
+        if best is None:
+            return None
+        _score, f, g = best
+        healed = self.merged_coplanar(pairs={(min(f, g), max(f, g))})
+        if len(healed.faces) >= len(self.faces):
+            return None
+        healed = healed._strip_collinear()
+        if self.zones is not None or self.marks:
+            marks = healed.carried_marks(self.marks) if self.marks else None
+            healed = Solid(healed.vertices, healed.faces, self.zones, marks)
+        return healed
+
     def nearest_edge(self, point, max_dist: float = np.inf, skip_floor: bool = True):
         """(a, b, distance) of the edge nearest *point*, or None if none is within *max_dist*."""
         p = np.asarray(point, float)

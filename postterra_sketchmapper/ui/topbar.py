@@ -256,14 +256,19 @@ class TopBar(QtWidgets.QWidget):
         panel.set_theme(self._theme)
         panel.popup(self.menu_btn, text)
 
-    def add_panel_toggles(self, left: QtGui.QAction, right: QtGui.QAction) -> None:
-        """Two buttons before Undo that fold the side panels away and bring them back: the left side, the right
-        side. Their icon's side strip is filled while that side shows a panel."""
-        self._panel_acts = (left, right)
+    def add_panel_toggles(self, left: QtGui.QAction | None, right: QtGui.QAction | None = None) -> None:
+        """Panel toggle button(s) before Undo that fold the side panel away and bring it back. Their icon's side strip
+        is filled while that side shows a panel. Passing left=None shows only the right-side Scene panel toggle."""
+        pairs = []
+        if left is not None:
+            pairs.append((left, "layout-sidebar"))
+        if right is not None:
+            pairs.append((right, "layout-sidebar-right"))
+        self._panel_acts = tuple(pairs)
         lay = self.layout()
         at = lay.indexOf(self.undo_btn)
         self.panel_btns = []
-        for i, act in enumerate((left, right)):
+        for i, (act, _name) in enumerate(pairs):
             b = QtWidgets.QToolButton()
             b.setObjectName("PanelToggle")
             b.setDefaultAction(act)
@@ -273,7 +278,8 @@ class TopBar(QtWidgets.QWidget):
             b.setCursor(Qt.PointingHandCursor)
             lay.insertWidget(at + i, b)
             self.panel_btns.append(b)
-        lay.insertSpacing(at + 2, 10)
+        if pairs:
+            lay.insertSpacing(at + len(pairs), 10)
         self.retint(self._theme)
 
     def add_view_switch(self, switch: QtWidgets.QWidget) -> None:
@@ -379,7 +385,7 @@ class TopBar(QtWidgets.QWidget):
         )
         self.export_btn.setIcon(th.icon("download", p.get("on_accent", "#ffffff"), 16))
         self.step_bar.set_palette(p)
-        for act, name in zip(getattr(self, "_panel_acts", ()), ("layout-sidebar", "layout-sidebar-right")):
+        for act, name in getattr(self, "_panel_acts", ()):
             ico = QtGui.QIcon()
             for state, file in ((QtGui.QIcon.Off, name), (QtGui.QIcon.On, name + "-filled")):
                 pm = th._svg_pixmap(file, p["text"], 24)

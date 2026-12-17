@@ -432,3 +432,123 @@ def test_a_target_behind_the_dragged_face_is_ignored(win, monkeypatch):
     d["t"] = 1.3  # the face is drawn 1.3 m out already (the last mouse move put it there)
     _drag(win, d, 1.3)
     assert d["t"] == pytest.approx(1.3, abs=1e-9)
+
+
+
+# =========================================================================== final review fixes
+def _real_find(win, monkeypatch, pick):
+    """The real _level_find, with no pinpoint point found and *pick* (or None) as the picked face."""
+    monkeypatch.setattr("postterra_sketchmapper.pinpoint3d.find_pinpoint_3d", lambda *a, **k: None)
+    monkeypatch.setattr(win, "_pick", lambda *a, **k: pick)
+
+
+def test_box_height_drag_does_not_stick_to_its_own_top(win, monkeypatch):
+    b1, _b2 = _two_blocks(win)
+    win.set_mode("pushpull")
+    d = {"kind": "roof", "ids": [b1], "pos": np.array([5.0, 3.0, 6.0]), "dir": np.array([0.0, 0.0, 1.0]), "h0": 6.0}
+    d["base"] = win.project.building_pose([b1])
+    _real_find(win, monkeypatch, None)
+    _drag(win, d, 0.6)
+    assert win.project.building(b1).height == pytest.approx(6.6, abs=1e-9)
+    # the cursor now over the box's own top, drawn at 6.6 m, on its way to 7.0 m
+    _real_find(win, monkeypatch, (None, 0, np.array([4.6, 13.0 / 3.0, 6.6]), np.array([0.0, 0.0, 1.0])))
+    msg = _drag(win, d, 1.0)
+    assert win.project.building(b1).height == pytest.approx(7.0, abs=1e-9) and "level with" not in msg
+
+
+def test_locked_move_does_not_stick_to_its_own_roof(win, monkeypatch):
+    b1 = win.project.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0).id
+    win.project.add_building(box(30, 0, 34, 4), 3.0, base_z=0.0)  # drawn in the same meshes as B1
+    win._after_model_change()
+    win.set_mode("movebld")
+    win.project.checkpoint()
+    d = {"kind": "move", "ids": [b1], "mids": [], "pos": np.array([5.0, 3.0, 6.0]), "origin": np.array([5.0, 3.0]),
+         "copy": None, "a0": 0.0, "axis": "z", "r0": 1.0, "lock": "z", "base": win.project.item_pose([b1], [])}
+    _real_find(win, monkeypatch, None)
+    _move_drag(win, d, 0.5)
+    _real_find(win, monkeypatch, (None, 0, np.array([4.5, 14.0 / 3.0, 6.5]), np.array([0.0, 0.0, 1.0])))
+    msg = _move_drag(win, d, 1.0)
+    assert win.project.building(b1).base_z == pytest.approx(1.0, abs=1e-9) and "level with" not in msg
+
+
+def test_roof_side_pull_does_not_stick_to_its_own_end(win, monkeypatch):
+    _b1, d = _roof_side(win)
+    d["gaps"] = []  # no neighbour's gap stop: only the snap
+    _real_find(win, monkeypatch, None)
+    _drag(win, d, 0.1)
+    assert d["t"] == pytest.approx(0.1, abs=1e-9)
+    # the wall top under the side, drawn at x = 10.1, under the cursor on its way out to raw 0.2
+    _real_find(win, monkeypatch, (None, 0, np.array([10.1, 8.0 / 3.0, 6.1]), np.array([1.0, 0.0, 0.0])))
+    _drag(win, d, 0.2)
+    assert d["t"] == pytest.approx(0.2, abs=1e-9)
+
+
+def test_no_magnet_when_the_dragged_face_is_not_across_the_drag(win):
+    _b1, _b2, _o, d = _east_push(win)
+    assert win._level_session(d, (0.0, 0.0, 1.0))["faces"] == []  # a wall dragged straight up (as Up/V)
+
+
+def test_dragged_face_midpoints_and_centre_are_not_targets(win):
+    _b1, _b2, _o, d = _east_push(win)
+    sc = win._level_session(d, d["dir"])["scene"]
+    for p in [(10, 3, 0), (10, 6, 3), (10, 3, 6), (10, 0, 3)]:
+        assert not any(np.allclose(q, p) for q in sc.midpoints)
+    assert not any(np.allclose(q, (10, 3, 3)) for q in sc.centers)
+
+
+def test_raised_edges_midpoint_is_not_a_target(win):
+    b1, _b2 = _two_blocks(win)
+    d = _edge_drag(win, b1)
+    assert not any(np.allclose(q, (10, 3, 6)) for q in win._level_session(d, d["dir"])["scene"].midpoints)
+
+
+def test_a_snap_error_never_breaks_the_drag(win, monkeypatch):
+    _b1, _b2, _o, d = _east_push(win)
+    monkeypatch.setattr(win, "_level_build", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    _drag(win, d, 0.46)
+    assert d["t"] == pytest.approx(0.46, abs=1e-9)
+
+
+def test_drag_start_is_quick_on_a_city(win):
+    import time
+
+    prj = win.project
+    for i in range(2000):
+        x, y = (i % 50) * 20.0, (i // 50) * 20.0
+        prj.add_building(box(x, y, x + 8, y + 8), 6.0, base_z=0.0, checkpoint=False)
+    b1 = prj.buildings[0]
+    win._pp_scene_snap()  # what the hover has already worked out before the press
+    hit = {"bid": b1.id, "mid": None, "pos": np.array([8.0, 4.0, 3.0]), "normal": np.array([1.0, 0.0, 0.0])}
+    d = win._begin_face_drag(hit, b1)
+    d["base"] = prj.building_pose([b1.id])
+    t0 = time.perf_counter()
+    win._level_session(d, d["dir"])
+    assert time.perf_counter() - t0 < 0.3
+    md = {"kind": "move", "ids": [b1.id], "mids": [], "pos": np.array([4.0, 4.0, 0.0]),
+          "base": prj.item_pose([b1.id], [])}
+    t0 = time.perf_counter()
+    win._level_slide(md, 11.0, 0.0, None)
+    win._level_slide(md, 11.5, 0.0, None)
+    assert time.perf_counter() - t0 < 0.3
+
+
+def test_a_move_works_the_scene_out_once(win, monkeypatch):
+    _m, _a, d = _slide_setup(win, monkeypatch)
+    calls = []
+    real = win._level_items
+    monkeypatch.setattr(win, "_level_items", lambda: calls.append(1) or real())
+    _slide(win, d, (1.0, 0.0))  # the moved building changes the scene every frame
+    _slide(win, d, (2.0, 0.0))
+    _slide(win, d, (3.0, 0.0))
+    assert len(calls) == 1
+
+
+def test_an_edited_building_is_still_a_target(win):
+    from postterra_sketchmapper.project import _solid_of, _with_solid
+
+    _b1, b2, _o, d = _east_push(win)
+    prj = win.project
+    i = next(k for k, b in enumerate(prj.buildings) if b.id == b2)
+    prj.buildings[i] = _with_solid(prj.buildings[i], _solid_of(prj.buildings[i]))  # as after a Push/Pull on it
+    keys = {f.key[:2] for f in win._level_session(d, d["dir"])["faces"]}
+    assert ("b", b2) in keys

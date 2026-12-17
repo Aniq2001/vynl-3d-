@@ -84,25 +84,81 @@ def _keep_owners(owners: tuple, keep: np.ndarray) -> tuple:
     return tuple(o for o, k in zip(owners, keep) if k) if len(owners) == len(keep) else owners
 
 
-def crossing_scene(snap, direction, min_deg: float = EDGE_MIN_DEG, drop_points=()):
-    """A copy of the pinpoint scene (pinpoint3d.SceneSnap3D) for a drag along *direction*: only edges that cross it,
-    and none of *drop_points* (the points being moved), nor the edges touching them."""
+def _on_face(pts: np.ndarray, ring) -> np.ndarray:
+    """Which of *pts* lie on the flat polygon *ring* (its inside or its outline)."""
+    if ring is None or len(pts) == 0:
+        return np.zeros(len(pts), bool)
+    import shapely
+    from shapely.geometry import Polygon
+
+    from .solid import face_axes
+
+    ring = np.asarray(ring, float).reshape(-1, 3)
+    n = _unit(np.cross(ring[1] - ring[0], ring[2] - ring[0])) if len(ring) >= 3 else None
+    if n is None:
+        return np.zeros(len(pts), bool)
+    rel = pts - ring[0]
+    on_plane = np.abs(rel @ n) <= 1e-6
+    u, v = face_axes(n)
+    poly = Polygon(np.column_stack([(ring - ring[0]) @ u, (ring - ring[0]) @ v])).buffer(1e-6)
+    inside = shapely.contains_xy(poly, rel @ u, rel @ v)
+    return on_plane & np.asarray(inside, bool)
+
+
+def crossing_scene(snap, direction, min_deg: float = EDGE_MIN_DEG, drop_points=(), drop_face=None):
+    """A copy of the pinpoint scene (pinpoint3d.SceneSnap3D) for a drag along *direction*: only edges that cross it;
+    none of *drop_points* (the points being moved), the middles between them, nor the edges touching them; and
+    nothing on *drop_face* (the dragged face's outline: its corners, edge middles and centre move with it)."""
     drop = np.asarray(drop_points, float).reshape(-1, 3)
+    pair_mids = (np.array([(drop[i] + drop[j]) / 2 for i in range(len(drop)) for j in range(i + 1, len(drop))])
+                 .reshape(-1, 3))
     ends = np.asarray(snap.endpoints, float).reshape(-1, 3)
     mids = np.asarray(snap.midpoints, float).reshape(-1, 3)
+    cens = np.asarray(snap.centers, float).reshape(-1, 3)
     A = np.asarray(snap.edges_a, float).reshape(-1, 3)
     B = np.asarray(snap.edges_b, float).reshape(-1, 3)
-    keep_e = ~_near_any(ends, drop)
-    keep_m = ~_near_any(mids, drop)
-    keep_edges = np.array([edge_crosses(a, b, direction, min_deg) for a, b in zip(A, B)], bool)
+    keep_e = ~(_near_any(ends, drop) | _on_face(ends, drop_face))
+    keep_m = ~(_near_any(mids, np.vstack([drop, pair_mids])) | _on_face(mids, drop_face))
+    keep_c = ~_on_face(cens, drop_face)
+    d = _unit(direction)
+    E = B - A
+    L = np.linalg.norm(E, axis=1)
+    keep_edges = L > 1e-12
+    if d is not None and len(A):
+        cos = np.abs(E @ d) / np.where(keep_edges, L, 1.0)
+        keep_edges &= cos < math.cos(math.radians(min_deg))
+    else:
+        keep_edges &= False
     if len(A):
-        keep_edges &= ~(_near_any(A, drop) | _near_any(B, drop))
+        keep_edges &= ~(_near_any(A, drop) | _near_any(B, drop) | _on_face(A, drop_face) | _on_face(B, drop_face))
     return replace(
         snap,
         endpoints=ends[keep_e], endpoint_owners=_keep_owners(snap.endpoint_owners, keep_e),
         midpoints=mids[keep_m], midpoint_owners=_keep_owners(snap.midpoint_owners, keep_m),
+        centers=cens[keep_c], center_owners=_keep_owners(snap.center_owners, keep_c),
         edges_a=A[keep_edges], edges_b=B[keep_edges], edge_owners=_keep_owners(snap.edge_owners, keep_edges),
     )
+
+
+def drop_owners(snap, owners):
+    """A copy of the pinpoint scene without anything owned by *owners* (e.g. {("b", 3), ("m", 7)}: moving items)."""
+    owners = {tuple(o) for o in owners}
+    if not owners:
+        return snap
+    out = {}
+    for pts, own in (("endpoints", "endpoint_owners"), ("midpoints", "midpoint_owners"), ("centers", "center_owners"),
+                     ("guide_pts", "guide_owners")):
+        arr, ow = np.asarray(getattr(snap, pts), float).reshape(-1, 3), tuple(getattr(snap, own))
+        if len(ow) != len(arr):
+            continue
+        keep = np.array([o is None or tuple(o) not in owners for o in ow], bool)
+        out[pts], out[own] = arr[keep], _keep_owners(ow, keep)
+    A, B = np.asarray(snap.edges_a, float).reshape(-1, 3), np.asarray(snap.edges_b, float).reshape(-1, 3)
+    ow = tuple(snap.edge_owners)
+    if len(ow) == len(A):
+        keep = np.array([o is None or tuple(o) not in owners for o in ow], bool)
+        out["edges_a"], out["edges_b"], out["edge_owners"] = A[keep], B[keep], _keep_owners(ow, keep)
+    return replace(snap, **out)
 
 
 def accept_face_hit(hit_pos, hit_normal, pos, direction, t_now, tol_deg: float = PARALLEL_DEG,

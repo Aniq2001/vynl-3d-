@@ -11,6 +11,7 @@ from postterra_sketchmapper.level_snap import (
     accept_face_hit,
     box_faces,
     crossing_scene,
+    drop_owners,
     edge_crosses,
     flush_slide,
     is_parallel,
@@ -183,3 +184,47 @@ def test_ray_hits_polygon_gives_the_distance_along_the_ray():
     assert ray_hits_polygon((0, 8, 3), (1, 0, 0), ring) is None  # beside it
     assert ray_hits_polygon((0, 3, 3), (0, 1, 0), ring) is None  # along it
     assert ray_hits_polygon((20, 3, 3), (1, 0, 0), ring) is None  # behind the ray's start
+
+
+
+# --------------------------------------------------------------------------- final review fixes
+def test_crossing_scene_drops_the_dragged_faces_midpoints_and_centre():
+    ring = np.array([[10, 0, 0], [10, 6, 0], [10, 6, 6], [10, 0, 6]], float)
+    snap = SceneSnap3D(
+        endpoints=np.vstack([ring, [[0, 0, 6]]]),
+        midpoints=np.array([[10, 3, 0], [10, 6, 3], [10, 3, 6], [10, 0, 3], [5, 0, 6]], float),
+        centers=np.array([[10, 3, 3], [5, 3, 6]], float),
+        endpoint_owners=(("b", 1),) * 5, midpoint_owners=(("b", 1),) * 5, center_owners=(("b", 1),) * 2,
+    )
+    out = crossing_scene(snap, (1, 0, 0), drop_face=ring)
+    assert out.endpoints.tolist() == [[0, 0, 6]] and out.endpoint_owners == (("b", 1),)
+    assert out.midpoints.tolist() == [[5, 0, 6]] and out.centers.tolist() == [[5, 3, 6]]
+    assert len(out.center_owners) == 1
+
+
+def test_crossing_scene_drops_the_raised_edges_midpoint():
+    snap = SceneSnap3D(endpoints=np.array([[10, 0, 6], [10, 6, 6]], float),
+                       midpoints=np.array([[10, 3, 6], [5, 6, 6]], float),
+                       endpoint_owners=(("b", 1),) * 2, midpoint_owners=(("b", 1),) * 2)
+    out = crossing_scene(snap, (0, 0, 1), drop_points=[(10, 0, 6), (10, 6, 6)])
+    assert out.midpoints.tolist() == [[5, 6, 6]]
+
+
+def test_drop_owners_leaves_out_moving_items():
+    snap = SceneSnap3D(endpoints=np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0]], float),
+                       endpoint_owners=(("b", 1), ("m", 4), ("b", 2)),
+                       edges_a=np.array([[0, 0, 0], [2, 0, 0]], float), edges_b=np.array([[0, 1, 0], [2, 1, 0]], float),
+                       edge_owners=(("b", 1), ("b", 2)))
+    out = drop_owners(snap, {("b", 1), ("m", 4)})
+    assert out.endpoints.tolist() == [[2, 0, 0]] and out.endpoint_owners == (("b", 2),)
+    assert out.edges_a.tolist() == [[2, 0, 0]] and out.edge_owners == (("b", 2),)
+
+
+def test_crossing_scene_is_fast_on_a_city():
+    rng = np.random.default_rng(1)
+    n = 100_000
+    snap = SceneSnap3D(edges_a=rng.random((n, 3)) * 1000, edges_b=rng.random((n, 3)) * 1000,
+                       edge_owners=(("b", 1),) * n)
+    t0 = time.perf_counter()
+    crossing_scene(snap, (0, 0, 1))
+    assert time.perf_counter() - t0 < 0.3

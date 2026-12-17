@@ -22,6 +22,7 @@ from ..level_snap import (
     accept_face_hit,
     box_faces,
     crossing_scene,
+    drop_owners,
     flush_slide,
     is_parallel,
     level_along,
@@ -34,6 +35,22 @@ from ..modeling import line_ray_param
 
 LINE_NAME = "level_snap_line"
 DASH_M = 0.12  # the dotted line's dashes (and gaps), metres
+
+
+def _building_box(b) -> tuple:
+    """A building's 3D box (walls, roof piece), cheaply and a little generously."""
+    s = getattr(b, "solid", None)
+    if s is not None:
+        lo, hi = (np.asarray(a, float) for a in s.bounds)
+    else:
+        x0, y0, x1, y1 = b.polygon.bounds
+        top = max(float(b.roof_z), float(getattr(b, "top_z", None) or b.roof_z))
+        lo, hi = np.array([x0, y0, float(b.base_z)]), np.array([x1, y1, top])
+    rs = getattr(getattr(b, "roof", None), "solid", None)
+    if rs is not None:
+        rlo, rhi = rs.bounds
+        lo, hi = np.minimum(lo, rlo), np.maximum(hi, rhi)
+    return lo - 0.01, hi + 0.01
 
 
 def _unit(v) -> np.ndarray:
@@ -57,9 +74,14 @@ class LevelSnapTools:
             d["_lvl_kind"], d["_lvl_note"] = memo[2], memo[3]
             return memo[1]
         raw = float(line_ray_param(pos, direction, o, ray))
-        t, kind, note = self._level_resolve(d, o, ray, raw, snap, direction, pos, magnet)
+        try:
+            t, kind, note = self._level_resolve(d, o, ray, raw, snap, direction, pos, magnet)
+        except Exception:  # the snap must never break the drag: no snap this time
+            self._level_hide()
+            t, kind, note = snap(raw), None, None
         d["_lvl_memo"] = (key, t, kind, note)
         d["_lvl_kind"], d["_lvl_note"] = kind, note
+        d["_lvl_last_t"] = t  # where the dragged face / items are drawn after this move
         return t
 
     def _level_resolve(self, d, o, ray, raw, snap, direction, pos, magnet):
@@ -89,11 +111,14 @@ class LevelSnapTools:
             return None
         direction = np.asarray(d["dir"] if direction is None else direction, float)
         pos = np.asarray(d["pos"] if pos is None else pos, float)
-        sess = self._level_session(d, direction)
-        if not sess["faces"]:
+        try:
+            sess = self._level_session(d, direction)
+            if not sess["faces"]:
+                return None
+            tol = MAGNET_PX * self._metres_per_px(pos, direction)
+            return magnet_level(sess["faces"], pos, direction, t, tol, offsets=sess["offsets"])
+        except Exception:  # never break the drag
             return None
-        tol = MAGNET_PX * self._metres_per_px(pos, direction)
-        return magnet_level(sess["faces"], pos, direction, t, tol, offsets=sess["offsets"])
 
     def _metres_per_px(self, pos, direction) -> float:
         """How far along *direction* (in its own units) one screen pixel is at *pos* (0 when it cannot be seen)."""
@@ -121,9 +146,18 @@ class LevelSnapTools:
             hb, hm = set(getattr(self, "hidden_ids", ())), set(getattr(self, "hidden_models", ()))
         return {int(i) for i in hb}, {int(i) for i in hm}
 
-    def _level_build(self, d, direction) -> dict:
+    def _level_scene(self, hb, hm):
+        """The pinpoint scene of what is visible: the hover's cached one when it is for the same hidden items."""
         from ..pinpoint3d import extract_scene_snap_3d
 
+        if hasattr(self, "_pp_scene_snap") and self._level_hidden() == (hb, hm):
+            try:
+                return self._pp_scene_snap()
+            except Exception:
+                pass
+        return extract_scene_snap_3d(self.project, hidden_bids=hb, hidden_mids=hm)
+
+    def _level_build(self, d, direction) -> dict:
         prj = self.project
         hb, hm = self._level_hidden()
         sess = {"scene": None, "faces": [], "moving": [], "offsets": (0.0,), "point_offset": 0.0,
@@ -132,15 +166,16 @@ class LevelSnapTools:
         if kind == "move":  # items moved along an axis: they and what goes with them are left out
             bids, mids = self._level_moving_ids(d)
             sess["skip_actors"] = (bids, mids)
-            scene = extract_scene_snap_3d(prj, hidden_bids=hb | bids, hidden_mids=hm | mids)
+            scene = drop_owners(self._level_scene(hb, hm), {("b", i) for i in bids} | {("m", i) for i in mids})
             sess["scene"] = crossing_scene(scene, direction)
             moving = [f for f in self._level_moving_faces(d) if is_parallel(f.normal, direction)]
             if moving:
                 sess["moving"] = moving
                 sess["offsets"] = tuple(level_along(d["pos"], direction, f.point) for f in moving)
-                sess["faces"] = near_faces(self._level_scene_faces(hb | bids, hm | mids), moving, direction)
+                sess["faces"] = near_faces(self._level_scene_faces(hb | bids, hm | mids, (direction, moving)),
+                                           moving, direction)
             return sess
-        scene = extract_scene_snap_3d(prj, hidden_bids=hb, hidden_mids=hm)
+        scene = self._level_scene(hb, hm)
         if kind == "edge":  # an edge or a point raised: the rest of its building counts, the moved points do not
             sess["scene"] = crossing_scene(scene, direction, drop_points=[d["a"], d["b"]])
             return sess
@@ -160,11 +195,14 @@ class LevelSnapTools:
             if s0 is not None and f is not None:
                 own = solid_faces(s0, self._level_owner(("b", bid)), key_prefix=("b", bid))
                 sess["moving"] = [ff for ff in own if ff.key[-1] == f]
-                others = [ff for ff in own if ff.key[-1] != f]
-                sess["faces"] = near_faces(others + self._level_scene_faces({bid} | hb, hm), sess["moving"],
-                                           direction)
-                # the dragged face never snaps to itself: its own corners (and the edges from them) are left out
-                sess["scene"] = crossing_scene(scene, direction, drop_points=s0.loop_points(f, 0))
+                if sess["moving"] and is_parallel(sess["moving"][0].normal, direction):  # the magnet: face across
+                    others = [ff for ff in own if ff.key[-1] != f]  # the drag only (not Up/V on a slope)
+                    sess["faces"] = near_faces(
+                        others + self._level_scene_faces({bid} | hb, hm, (direction, sess["moving"])),
+                        sess["moving"], direction)
+                # the dragged face never snaps to itself: its corners, edge middles, centre (and edges from them)
+                ring = s0.loop_points(f, 0)
+                sess["scene"] = crossing_scene(scene, direction, drop_points=ring, drop_face=ring)
         return sess
 
     def _level_roof_side(self, d, direction, sess, hb, hm) -> dict:
@@ -191,7 +229,8 @@ class LevelSnapTools:
         drop = np.array([0.0, 0.0, 0.3])  # the top of the walls under the side moves with it
         ring = np.array([pa, pb, pb - drop, pa - drop], float)
         sess["moving"] = [FlushFace(pa, np.asarray(direction, float), ring, self._level_owner(("b", bid)))]
-        sess["faces"] = near_faces(self._level_scene_faces({bid} | hb, hm), sess["moving"], direction)
+        sess["faces"] = near_faces(self._level_scene_faces({bid} | hb, hm, (direction, sess["moving"])),
+                                   sess["moving"], direction)
         return sess
 
     @staticmethod
@@ -240,28 +279,94 @@ class LevelSnapTools:
         d["_lvl_moving"] = out
         return out
 
-    def _level_scene_faces(self, skip_bids, skip_mids) -> list:
-        """The faces of every visible building (walls and roof) and model (its box) but those skipped."""
+    def _level_sig(self):
+        try:
+            hb, hm = self._level_hidden()
+            return self._pp_scene_sig(hb, hm) if hasattr(self, "_pp_scene_sig") else None
+        except Exception:
+            return None
+
+    def _level_cache(self):
+        """((keys, lo, hi), faces store) for the scene as it is: every visible building's and model's key
+        (("b", id) / ("m", id)) with its 3D box, and the faces worked out so far per key (a city has thousands;
+        the scene's signature is worked out once a call)."""
+        sig = self._level_sig()
+        cache = getattr(self, "_lvl_cache", None)
+        if sig is None or cache is None or cache[0] != sig:
+            cache = self._lvl_cache = (sig, self._level_items(), {})
+        return cache[1], cache[2]
+
+    def _level_items(self):
+        """(keys, lo, hi) of every visible building and model (see _level_cache)."""
         from ..pinpoint3d import _is_flat_ground_model
 
+        hb, hm = self._level_hidden()
         prj = self.project
-        out = []
+        keys, los, his = [], [], []
         for b in prj.buildings:
-            if int(b.id) in skip_bids:
+            if int(b.id) in hb:
                 continue
             try:
-                s = prj.view_solid(b.id)
+                lo, hi = _building_box(b)
             except Exception:
                 continue
-            out += solid_faces(s, self._level_owner(("b", int(b.id))), key_prefix=("b", int(b.id)))
+            keys.append(("b", int(b.id)))
+            los.append(lo)
+            his.append(hi)
         for m in getattr(prj, "models", ()):
-            if int(m.id) in skip_mids or _is_flat_ground_model(m):
+            if int(m.id) in hm or _is_flat_ground_model(m):
                 continue
             try:
                 lo, hi = m.bounds()
             except Exception:
                 continue
-            out += box_faces(lo, hi, self._level_owner(("m", int(m.id))), key_prefix=("m", int(m.id)))
+            keys.append(("m", int(m.id)))
+            los.append(np.asarray(lo, float))
+            his.append(np.asarray(hi, float))
+        return keys, np.array(los, float).reshape(-1, 3), np.array(his, float).reshape(-1, 3)
+
+    def _level_item_faces(self, key, store: dict) -> list:
+        """One building's (its walls and roof) or model's (its box) faces, kept in *store* (_level_cache)."""
+        if key in store:
+            return store[key]
+        prj = self.project
+        what, i = key
+        faces = []
+        try:
+            if what == "b":
+                faces = solid_faces(prj.view_solid(i), self._level_owner(key), key_prefix=key)
+            else:
+                lo, hi = prj.model(i).bounds()
+                faces = box_faces(lo, hi, self._level_owner(key), key_prefix=key)
+        except Exception:
+            faces = []
+        store[key] = faces
+        return faces
+
+    def _level_scene_faces(self, skip_bids, skip_mids, near=None) -> list:
+        """The faces of the visible buildings (walls and roof) and models (their boxes) but those skipped; with
+        *near* = (direction, moving faces) only of the items whose box, seen along the drag, comes within reach."""
+        from ..solid import face_axes
+
+        (keys, lo, hi), store = self._level_cache()
+        keep = np.array([not ((k[0] == "b" and k[1] in skip_bids) or (k[0] == "m" and k[1] in skip_mids))
+                         for k in keys], bool)
+        if near is not None and len(keys):
+            direction, moving = near
+            pts = np.vstack([np.asarray(f.outline, float) for f in moving]) if moving else None
+            if pts is None:
+                return []
+            u, v = face_axes(_unit(direction))
+            corners = np.stack([np.where(np.array(c, bool), hi, lo) for c in np.ndindex(2, 2, 2)], axis=1)
+            cu, cv = corners @ u, corners @ v
+            pad = NEAR_REACH_M + 0.5
+            mu, mv = pts @ u, pts @ v
+            keep &= ((cu.min(1) <= mu.max() + pad) & (cu.max(1) >= mu.min() - pad)
+                     & (cv.min(1) <= mv.max() + pad) & (cv.max(1) >= mv.min() - pad))
+        out = []
+        for k, ok in zip(keys, keep):
+            if ok:
+                out += self._level_item_faces(k, store)
         return out
 
     def _level_owner(self, key) -> str:
@@ -290,7 +395,11 @@ class LevelSnapTools:
         line_dir = None
         if infer_res is not None and kind not in ("near", "on_edge") and infer_res.line_dir is not None:
             line_dir = infer_res.line_dir
-        moving, walls, boxes = self._level_slide_data(d)
+        d["_lvl_slide_at"] = (dx, dy)
+        try:
+            moving, walls, boxes = self._level_slide_data(d)
+        except Exception:  # never break the drag
+            return dx, dy
         if not moving or not walls:
             return dx, dy
         lo, hi = d["_lvl_slide_box"]
@@ -301,7 +410,10 @@ class LevelSnapTools:
         if not cands:
             return dx, dy
         pos = np.asarray(d["pos"], float)
-        res = flush_slide((dx, dy), line_dir, moving, cands, lambda n: MAGNET_PX * self._metres_per_px(pos, n))
+        try:
+            res = flush_slide((dx, dy), line_dir, moving, cands, lambda n: MAGNET_PX * self._metres_per_px(pos, n))
+        except Exception:  # never break the drag
+            return dx, dy
         if res is None:
             return dx, dy
         (nx, ny), wall = res
@@ -309,20 +421,27 @@ class LevelSnapTools:
         return float(nx), float(ny)
 
     def _level_slide_data(self, d):
-        """(moving walls, other buildings' walls, their 2D boxes): worked out once a drag."""
-        if "_lvl_slide" in d:
-            return d["_lvl_slide"]
-        hb, _hm = self._level_hidden()
+        """(moving walls, other buildings' walls near the items moved by d["_lvl_slide_at"], their 2D boxes)."""
         bids, _mids = self._level_moving_ids(d)
-        vertical = lambda f: abs(float(f.normal[2])) < 0.1
-        moving = [f for f in self._level_moving_faces(d) if vertical(f)]
-        all_mids = {int(m.id) for m in getattr(self.project, "models", ())}
-        walls = [f for f in self._level_scene_faces(hb | bids, all_mids) if vertical(f)]
+        if "_lvl_slide_moving" not in d:
+            d["_lvl_slide_moving"] = [f for f in self._level_moving_faces(d) if abs(float(f.normal[2])) < 0.1]
+            pts = (np.vstack([f.outline[:, :2] for f in d["_lvl_slide_moving"]]) if d["_lvl_slide_moving"]
+                   else np.zeros((1, 2)))
+            d["_lvl_slide_box"] = (pts.min(0), pts.max(0))
+        moving = d["_lvl_slide_moving"]
+        if "_lvl_slide_cache" not in d:  # once a drag: the moved items change the scene every frame
+            d["_lvl_slide_cache"] = self._level_cache()
+        (keys, lo, hi), store = d["_lvl_slide_cache"]
+        (mlo, mhi), (dx, dy) = d["_lvl_slide_box"], d.get("_lvl_slide_at", (0.0, 0.0))
+        pad = NEAR_REACH_M + 1.0
+        near = ((lo[:, 0] <= mhi[0] + dx + pad) & (hi[:, 0] >= mlo[0] + dx - pad)
+                & (lo[:, 1] <= mhi[1] + dy + pad) & (hi[:, 1] >= mlo[1] + dy - pad)) if len(keys) else []
+        walls = []
+        for k, ok in zip(keys, near):
+            if ok and k[0] == "b" and k[1] not in bids:
+                walls += [f for f in self._level_item_faces(k, store) if abs(float(f.normal[2])) < 0.1]
         boxes = np.array([[*f.outline[:, :2].min(0), *f.outline[:, :2].max(0)] for f in walls], float).reshape(-1, 4)
-        pts = np.vstack([f.outline[:, :2] for f in moving]) if moving else np.zeros((1, 2))
-        d["_lvl_slide_box"] = (pts.min(0), pts.max(0))
-        d["_lvl_slide"] = (moving, walls, boxes)
-        return d["_lvl_slide"]
+        return moving, walls, boxes
 
     # ------------------------------------------------------------------ what the cursor points at
     def _level_find(self, d, o, ray, t_raw: float, direction, pos):
@@ -365,8 +484,12 @@ class LevelSnapTools:
             picked = None  # not under the cursor after all (the view the drag measures in says otherwise)
         if picked is not None:
             actor, cell, p, n = picked
-            t_now = float(d.get("t", 0.0) or 0.0)  # the dragged face is drawn where the last move put it
-            if accept_face_hit(p, n, pos, direction, t_now):
+            if owners.moving(actor, cell):
+                return None  # the moving items themselves
+            # the dragged face / moving faces are drawn where the last move put them: not targets there
+            last = float(d.get("_lvl_last_t", d.get("t", 0.0)) or 0.0)
+            levels = {last + float(off) for off in sess["offsets"]} | {last + float(sess["point_offset"])}
+            if all(accept_face_hit(p, n, pos, direction, lv) for lv in levels):
                 return LevelTarget(np.asarray(p, float), "on_face", "On Face", owners(actor, cell))
         return None
 
@@ -431,6 +554,11 @@ class LevelSnapTools:
                 if a is not None:
                     actors.append(a)
 
+        def moving(actor, cell):
+            obj = by_addr.get(id(actor))
+            ids = getattr(obj, "building_ids", None) if obj is not None else None
+            return bool(skip_b and ids is not None and 0 <= cell < len(ids) and int(ids[cell]) in skip_b)
+
         def owner(actor, cell):
             obj = by_addr.get(id(actor))
             if obj is None:
@@ -443,6 +571,7 @@ class LevelSnapTools:
                 return self._level_owner(("b", int(ids[cell])))
             return ""
 
+        owner.moving = moving
         return actors, owner
 
     # ------------------------------------------------------------------ the dot, tag and dotted line

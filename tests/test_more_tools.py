@@ -153,3 +153,31 @@ def test_free_lines_leave_the_exports_the_board_list_and_the_print_check_alone(t
     for fn in (cut_list.parts_of, print_check.bodies_of):
         assert len(fn(prj, {b.id}, {mid})) == len(fn(prj, {b.id}, set()))
     assert len(model_report.measure_items(prj, {b.id}, {mid})) == 1
+
+
+def test_glass_stays_with_copies_goes_with_deleted_things_and_into_files(tmp_path):
+    import trimesh
+
+    from postterra_sketchmapper import see_through
+
+    prj = Project()
+    b = prj.add_building(box(0, 0, 6, 4), 3.0)
+    see_through.set_opacity(prj, [f"building:{b.id}"], 40)
+    (nb,), _m = prj.copy_items([b.id], [], 10.0, 0.0)
+    assert see_through.opacity_of(prj, f"building:{nb}") == 40
+    prj.export_3d(tmp_path / "a.glb")
+    alphas = {m.visual.material.baseColorFactor[3] for m in trimesh.load(tmp_path / "a.glb").geometry.values()}
+    assert alphas == {102}
+    prj.remove_items([nb], [])
+    assert not any(k.startswith(f"building:{nb}") for k in prj.pbr_overrides)
+    prj.undo()
+    assert see_through.opacity_of(prj, f"building:{nb}") == 40
+
+
+def test_a_saved_look_keeps_the_line_style(win):
+    win.set_edge_look(sketchy=3)
+    look = win.look_now()
+    win.set_edge_look(sketchy=0)
+    win.put_look(look)
+    assert win.edge_look()["sketchy"] == 3
+    win.set_edge_look(sketchy=0)

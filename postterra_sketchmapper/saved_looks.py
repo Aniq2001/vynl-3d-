@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 
+from . import edge_looks
 from .lighting import DEFAULT_LIGHTING_PRESET, normalize_lighting_preset
 from .soft_shading import DEFAULT_STRENGTH, clean_strength
 from .view_mark import clean_mark

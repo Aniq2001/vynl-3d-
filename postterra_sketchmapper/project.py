@@ -4021,6 +4021,9 @@ class Project(GroupOps):
         gone = {"building": bids, "model": mids}  # a new thing can get the number of a deleted one
         self.ifc_types = {k: v for k, v in self.ifc_types.items() if k[1] not in gone.get(k[0], ())}
         self.soft_models = {k: v for k, v in self.soft_models.items() if k not in mids}
+        if self.pbr_overrides:
+            dead = {f"building:{i}" for i in bids} | {f"model:{i}" for i in mids}
+            self.pbr_overrides = {k: v for k, v in self.pbr_overrides.items() if ":".join(k.split(":")[:2]) not in dead}
         self.stickers = [st for st in self.stickers if st.building_id not in bids and st.model_id not in mids]
         for bid in bids:
             self.building_textures.pop(bid, None)
@@ -4521,6 +4524,11 @@ class Project(GroupOps):
                     self.ifc_types["model", nm.id] = self.ifc_types["model", m.id]
                 if m.id in self.soft_models:
                     self.soft_models[nm.id] = self.soft_models[m.id]
+            for k, v in list(self.pbr_overrides.items()) if self.pbr_overrides else ():  # glass stays glass
+                kind, num, *rest = k.split(":", 2)
+                new = {"building": bmap, "model": mmap}.get(kind, {}).get(int(num)) if num.isdigit() else None
+                if new is not None:
+                    self.pbr_overrides[":".join([kind, str(new), *rest])] = dict(v)
             for st in src_st:
                 c, n = _transform_sticker_frame(a, st.center, st.normal)
                 self.stickers.append(replace(st, center=c, normal=n, width=st.width * scale,

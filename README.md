@@ -456,6 +456,12 @@ Every function is in a menu and has a typed command (in brackets). HELP lists th
   size, metres to feet and inches, a whole set in one click (SHEETSET), real dimensions in DXF and printing (SHEETPRINT).
 - **View › Looks:** Soft shading in corners (OCCLUSION 60; not at Low graphics quality), Watermark with a text or your
   logo (WATERMARK), Colour by tag (COLORTAG) and Saved looks: keep the styles you like under a name (SAVEDLOOK).
+- **Edit › See-through…** (SEETHROUGH): glass or any opacity for walls, a roof, one face or a model, also in exported files.
+- **View › Lifelike view:** shadows that fall on walls and roofs (SUNSHADOW), a computed sky or your own sky picture (SKY),
+  and how the lines look: thick, pencil, past the corners, coloured by tag (EDGELOOK; kept in Saved looks).
+- **View › Matched photos** (MATCHPHOTO): line the model up with a site photo, and put the photo on the faces you see.
+- **File:** a large picture up to 8000 pixels, also with a clear background (BIGPICTURE), and a line drawing without hidden
+  lines as SVG or PDF (LINEDRAWING). Fog now grows with the distance.
 - **View › Sun study…** (SUNSTUDY): pictures of the shadows hour by hour on one page, in clock time, as PNG or PDF.
 - **Edit › Shortcut keys…** (MYKEYS): change any key, with a warning when it is taken; share the list as a file.
 - **Tools › Command scripts** (SCRIPT, RECORDSCRIPT): record what you do and play it again; a script is plain text.

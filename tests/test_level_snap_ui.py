@@ -246,3 +246,80 @@ def test_roof_side_pull_gap_beats_magnet(win, monkeypatch):
     msg = _drag(win, d, 0.3)  # the side 0.2 m short: the gap stop closes it
     assert d["t"] == pytest.approx(0.5, abs=1e-9)
     assert "the gap is closed" in msg and d.get("_lvl_kind") != "magnet"
+
+
+# =========================================================================== Move along an axis / Alt vertical
+def _cube_model(prj, x, y, z):
+    from postterra_sketchmapper.loaders import MeshPart
+    from postterra_sketchmapper.project import ModelObject, _translation
+
+    v = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], float)
+    f = np.array([[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4],
+                  [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]])
+    m = ModelObject(id=prj._next_model_id(), name="Crate", parts=[MeshPart(vertices=v, faces=f, name="p")],
+                    matrix=_translation(x, y, z))
+    prj.models.append(m)
+    return m.id
+
+
+def _blue_move(win, mid, pos):
+    win.set_mode("movebld")
+    d = {"kind": "move", "ids": [], "mids": [mid], "pos": np.asarray(pos, float), "origin": np.asarray(pos[:2], float),
+         "copy": None, "a0": 0.0, "axis": "z", "r0": 1.0, "lock": "z",
+         "base": win.project.item_pose([], [mid])}
+    return d
+
+
+def _move_drag(win, d, dz):
+    sx, sy = _screen(np.asarray(d["pos"], float) + (0.0, 0.0, dz))[:2]
+    win._drag = d
+    win._drag_update(sx, sy)
+    return win.statusBar().currentMessage()
+
+
+def test_blue_locked_move_of_a_model_to_a_roof_corner(win, monkeypatch):
+    b1 = win.project.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
+    mid = _cube_model(win.project, 2.0, -5.0, 0.0)
+    win._after_model_change()
+    d = _blue_move(win, mid, (2.5, -4.5, 1.0))  # grabbed by its top
+    _target(win, monkeypatch, (10.0, 0.0, 6.0), owner="Building #1")
+    msg = _move_drag(win, d, 3.3)
+    lo, hi = win.project.model(mid).bounds()
+    assert hi[2] == pytest.approx(6.0, abs=1e-9) and lo[2] == pytest.approx(5.0, abs=1e-9)
+    assert "level with Endpoint (Building #1)" in msg
+    assert b1.id in [b.id for b in win.project.buildings]
+
+
+def test_blue_locked_move_magnet_puts_model_bottom_on_roof(win, monkeypatch):
+    win.project.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
+    mid = _cube_model(win.project, 4.0, 2.0, 8.0)  # over B1's roof
+    win._after_model_change()
+    d = _blue_move(win, mid, (4.5, 2.5, 8.0))  # grabbed by its bottom
+    _no_target(win, monkeypatch)
+    msg = _move_drag(win, d, -1.96)
+    lo, _hi = win.project.model(mid).bounds()
+    assert lo[2] == pytest.approx(6.0, abs=1e-9)
+    assert "flush with Building #1 · Roof" in msg
+
+
+def test_moving_items_do_not_snap_to_themselves(win):
+    win.project.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
+    mid = _cube_model(win.project, 4.0, 2.0, 8.0)
+    win._after_model_change()
+    d = _blue_move(win, mid, (4.5, 2.5, 8.0))
+    sess = win._level_session(d, (0.0, 0.0, 1.0))
+    assert sess["faces"] and all(tuple(f.key[:2]) != ("m", mid) for f in sess["faces"])
+    assert not any(np.allclose(p, (4.0, 2.0, 8.0)) for p in sess["scene"].endpoints)
+    assert sorted(sess["offsets"]) == pytest.approx([0.0, 1.0])  # its bottom and its top
+
+
+def test_note_goes_when_the_axis_lock_is_let_go(win, monkeypatch):
+    win.project.add_building(box(0, 0, 10, 6), 6.0, base_z=0.0)
+    mid = _cube_model(win.project, 2.0, -5.0, 0.0)
+    win._after_model_change()
+    d = _blue_move(win, mid, (2.5, -4.5, 1.0))
+    _target(win, monkeypatch, (10.0, 0.0, 6.0), owner="Building #1")
+    assert "level with" in _move_drag(win, d, 3.3)
+    d["lock"] = None  # the arrow key let go: a free move
+    monkeypatch.setattr(win, "_move_lock", lambda dd: dd.get("lock"))
+    assert "level with" not in _move_drag(win, d, 0.5)

@@ -20,6 +20,7 @@ from ..level_snap import (
     accept_face_hit,
     box_faces,
     crossing_scene,
+    is_parallel,
     level_along,
     magnet_level,
     near_faces,
@@ -124,6 +125,17 @@ class LevelSnapTools:
         sess = {"scene": None, "faces": [], "moving": [], "offsets": (0.0,), "point_offset": 0.0,
                 "skip_actors": (set(), set())}
         kind = d.get("kind")
+        if kind == "move":  # items moved along an axis: they and what goes with them are left out
+            bids, mids = self._level_moving_ids(d)
+            sess["skip_actors"] = (bids, mids)
+            scene = extract_scene_snap_3d(prj, hidden_bids=hb | bids, hidden_mids=hm | mids)
+            sess["scene"] = crossing_scene(scene, direction)
+            moving = [f for f in self._level_moving_faces(d) if is_parallel(f.normal, direction)]
+            if moving:
+                sess["moving"] = moving
+                sess["offsets"] = tuple(level_along(d["pos"], direction, f.point) for f in moving)
+                sess["faces"] = near_faces(self._level_scene_faces(hb | bids, hm | mids), moving, direction)
+            return sess
         scene = extract_scene_snap_3d(prj, hidden_bids=hb, hidden_mids=hm)
         if kind == "edge":  # an edge or a point raised: the rest of its building counts, the moved points do not
             sess["scene"] = crossing_scene(scene, direction, drop_points=[d["a"], d["b"]])
@@ -175,6 +187,52 @@ class LevelSnapTools:
         sess["moving"] = [FlushFace(pa, np.asarray(direction, float), ring, self._level_owner(("b", bid)))]
         sess["faces"] = near_faces(self._level_scene_faces({bid} | hb, hm), sess["moving"], direction)
         return sess
+
+    @staticmethod
+    def _level_moving_ids(d) -> tuple[set, set]:
+        base = d.get("base") or {}
+        bids = {int(i) for i in d.get("ids") or ()} | {int(i) for i in base.get("buildings", {})}
+        mids = {int(i) for i in d.get("mids") or ()} | {int(i) for i in base.get("models", {})}
+        return bids, mids
+
+    def _level_moving_faces(self, d) -> list:
+        """The moving items' faces where they were when the drag began (worked out once a drag: the items move)."""
+        if "_lvl_moving" in d:
+            return d["_lvl_moving"]
+        from ..project import _solid_of
+
+        prj = self.project
+        bids, mids = self._level_moving_ids(d)
+        base = d.get("base") or {}
+        out = []
+        for bid in sorted(bids):
+            b = base.get("buildings", {}).get(bid) or prj.building(bid)
+            if b is None:
+                continue
+            try:
+                s = prj.view_solid(bid, base=base) if bid in base.get("buildings", {}) else _solid_of(b)
+            except Exception:
+                s = _solid_of(b)
+            out += solid_faces(s, self._level_owner(("b", bid)), key_prefix=("b", bid))
+        for mid in sorted(mids):
+            m = prj.model(mid)
+            if m is None:
+                continue
+            try:
+                if mid in base.get("models", {}):  # its bounds where it was (the drag may have moved it already)
+                    saved = m.matrix
+                    m.matrix = np.array(base["models"][mid], float)
+                    try:
+                        lo, hi = m.bounds()
+                    finally:
+                        m.matrix = saved
+                else:
+                    lo, hi = m.bounds()
+            except Exception:
+                continue
+            out += box_faces(lo, hi, self._level_owner(("m", mid)), key_prefix=("m", mid))
+        d["_lvl_moving"] = out
+        return out
 
     def _level_scene_faces(self, skip_bids, skip_mids) -> list:
         """The faces of every visible building (walls and roof) and model (its box) but those skipped."""

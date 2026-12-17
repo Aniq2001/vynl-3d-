@@ -914,13 +914,20 @@ class FreeMoveTools:
                 if axis_lock is not None:
                     self._infer_lock = None
                 self._infer_clear(render=False)
-            delta = free_move_delta(
-                d["pos"], o, ray, view_dir,
-                axis_lock=axis_lock,
-                snap_pos=snap_pos,
-                free_3d=free_3d,
-                step=step,
-            )
+            lock_key = _norm_axis_key(axis_lock)
+            if lock_key is not None and not in_plan and hasattr(self, "_level_t"):
+                # along one axis: what the cursor points at gives the level (ui/level_snap_tools.py)
+                u = np.asarray(AXIS_VECTORS[lock_key], float)
+                delta = u * self._level_t(d, o, ray, lambda v: _snap(v, step), direction=u)
+            else:
+                d["_lvl_note"] = d["_lvl_kind"] = None  # not along a line: no level snap
+                delta = free_move_delta(
+                    d["pos"], o, ray, view_dir,
+                    axis_lock=axis_lock,
+                    snap_pos=snap_pos,
+                    free_3d=free_3d,
+                    step=step,
+                )
             dx, dy, dz = float(delta[0]), float(delta[1]), float(delta[2])
             if getattr(self, "ortho_on", False) and axis_lock is None and snap_pos is None and not free_3d:
                 dx, dy = (dx, 0.0) if abs(dx) >= abs(dy) else (0.0, dy)

@@ -323,3 +323,78 @@ def test_note_goes_when_the_axis_lock_is_let_go(win, monkeypatch):
     d["lock"] = None  # the arrow key let go: a free move
     monkeypatch.setattr(win, "_move_lock", lambda dd: dd.get("lock"))
     assert "level with" not in _move_drag(win, d, 0.5)
+
+
+# =========================================================================== C. horizontal Move flush
+def _slide_setup(win, monkeypatch, infer=None, angle=0.0):
+    from shapely import affinity
+
+    rot = (lambda g: affinity.rotate(g, angle, origin=(0, 0))) if angle else (lambda g: g)
+    m = win.project.add_building(rot(box(0, 0, 4, 4)), 4.0, base_z=0.0)
+    a = win.project.add_building(rot(box(10.5, 0, 14, 4)), 4.0, base_z=0.0)
+    win._after_model_change()
+    win.set_mode("movebld")
+    win.project.checkpoint()
+    pos = np.array([2.0, 2.0, 0.0])
+    d = {"kind": "move", "ids": [m.id], "mids": [], "pos": pos, "origin": pos[:2].copy(), "copy": None, "a0": 0.0,
+         "axis": "z", "r0": 1.0, "lock": None, "base": win.project.item_pose([m.id], [])}
+
+    def fake_infer(dd, raw_xy, z, screen=None, **kw):
+        dx, dy = float(raw_xy[0] - pos[0]), float(raw_xy[1] - pos[1])
+        return (dx, dy, None) if infer is None else (*infer(dx, dy), )
+
+    monkeypatch.setattr(win, "_infer_move_snap", fake_infer)
+    monkeypatch.setattr(win, "_move_lock", lambda dd: None)
+    return m.id, a.id, d
+
+
+def _slide(win, d, delta):
+    sx, sy = _screen(np.asarray(d["pos"], float) + (delta[0], delta[1], 0.0))[:2]
+    win._drag = d
+    win._drag_update(sx, sy)
+    return win.statusBar().currentMessage()
+
+
+def _res(kind, line_dir=None):
+    from postterra_sketchmapper.inference import InferenceResult
+
+    return InferenceResult(point=(0.0, 0.0), kind=kind, label=kind, color="#000000",
+                           line_origin=None if line_dir is None else (2.0, 2.0), line_dir=line_dir)
+
+
+def test_slide_flush_across_facing_walls(win, monkeypatch):
+    m, _a, d = _slide_setup(win, monkeypatch)
+    msg = _slide(win, d, (6.45, 0.3))
+    x0, y0, x1, _y1 = win.project.building(m).polygon.bounds
+    assert x1 == pytest.approx(10.5, abs=1e-9) and y0 == pytest.approx(0.3, abs=1e-9)
+    assert "flush with Building #2" in msg
+
+
+def test_slide_point_inference_wins(win, monkeypatch):
+    m, _a, d = _slide_setup(win, monkeypatch, infer=lambda dx, dy: (dx, dy, _res("end")))
+    _slide(win, d, (6.45, 0.3))
+    assert win.project.building(m).polygon.bounds[2] == pytest.approx(10.45, abs=1e-9)
+
+
+def test_slide_keeps_red_axis_and_sets_distance(win, monkeypatch):
+    m, _a, d = _slide_setup(win, monkeypatch, infer=lambda dx, dy: (dx, 0.0, _res("axis_x", (1.0, 0.0))))
+    _slide(win, d, (6.45, 0.2))
+    x0, y0, x1, _y1 = win.project.building(m).polygon.bounds
+    assert x1 == pytest.approx(10.5, abs=1e-9) and y0 == pytest.approx(0.0, abs=1e-9)
+
+
+def test_slide_along_the_wall_does_not_flush(win, monkeypatch):
+    m, _a, d = _slide_setup(win, monkeypatch, infer=lambda dx, dy: (dx, dy, _res("axis_y", (0.0, 1.0))))
+    msg = _slide(win, d, (6.45, 0.3))
+    assert win.project.building(m).polygon.bounds[2] == pytest.approx(10.45, abs=1e-9) and "flush with" not in msg
+
+
+def test_slide_flush_rotated_pair(win, monkeypatch):
+    m, a, d = _slide_setup(win, monkeypatch, angle=30.0)
+    c, s = np.cos(np.radians(30)), np.sin(np.radians(30))
+    rot = lambda v: (c * v[0] - s * v[1], s * v[0] + c * v[1])
+    _slide(win, d, rot((6.45, 0.3)))
+    got = np.asarray(win.project.building(m).polygon.exterior.coords)[:-1]
+    want = np.asarray(rot_poly := [rot((x + 6.5, y + 0.3)) for x, y in [(0, 0), (4, 0), (4, 4), (0, 4)]])
+    for p in want:
+        assert np.min(np.linalg.norm(got - p, axis=1)) < 1e-6

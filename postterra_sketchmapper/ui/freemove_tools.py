@@ -903,6 +903,8 @@ class FreeMoveTools:
                     dx, dy = _snap(dx, step), _snap(dy, step)
                     if ortho:
                         dx, dy = (dx, 0.0) if abs(dx) >= abs(dy) else (0.0, dy)
+                if hasattr(self, "_level_slide"):  # flush with a neighbour's wall (ui/level_snap_tools.py)
+                    dx, dy = self._level_slide(d, dx, dy, infer_res)
             else:
                 if hasattr(self, "_infer_clear"):
                     self._infer_result = None

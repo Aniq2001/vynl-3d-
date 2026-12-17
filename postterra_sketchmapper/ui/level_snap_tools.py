@@ -15,11 +15,14 @@ import numpy as np
 
 from ..level_snap import (
     MAGNET_PX,
+    NEAR_REACH_M,
+    POINT_KINDS_2D,
     FlushFace,
     LevelTarget,
     accept_face_hit,
     box_faces,
     crossing_scene,
+    flush_slide,
     is_parallel,
     level_along,
     magnet_level,
@@ -269,6 +272,54 @@ class LevelSnapTools:
             m = self.project.model(i) if hasattr(self.project, "model") else None
             return (getattr(m, "name", None) or f"Model #{i}") if m is not None else f"Model #{i}"
         return "Guide" if what == "g" else ""
+
+    # ------------------------------------------------------------------ a building slid sideways (horizontal Move)
+    def _level_slide(self, d, dx: float, dy: float, infer_res) -> tuple[float, float]:
+        """The horizontal move (dx, dy) nudged so a wall of the moving items is flush with a parallel wall of another
+        building nearby. A point inference (end, middle, crossing, centre) wins; a direction inference is kept and
+        the distance along it set (when it is within 60 degrees of the wall's normal)."""
+        d["_lvl_note"] = d["_lvl_kind"] = None
+        if not getattr(self, "osnap_on", True):
+            return dx, dy
+        kind = getattr(infer_res, "kind", None)
+        if kind in POINT_KINDS_2D:
+            return dx, dy
+        line_dir = None
+        if infer_res is not None and kind not in ("near", "on_edge") and infer_res.line_dir is not None:
+            line_dir = infer_res.line_dir
+        moving, walls, boxes = self._level_slide_data(d)
+        if not moving or not walls:
+            return dx, dy
+        lo, hi = d["_lvl_slide_box"]
+        pad = NEAR_REACH_M + 1.0
+        near = ((boxes[:, 0] <= hi[0] + dx + pad) & (boxes[:, 2] >= lo[0] + dx - pad)
+                & (boxes[:, 1] <= hi[1] + dy + pad) & (boxes[:, 3] >= lo[1] + dy - pad))
+        cands = [w for w, k in zip(walls, near) if k]
+        if not cands:
+            return dx, dy
+        pos = np.asarray(d["pos"], float)
+        res = flush_slide((dx, dy), line_dir, moving, cands, lambda n: MAGNET_PX * self._metres_per_px(pos, n))
+        if res is None:
+            return dx, dy
+        (nx, ny), wall = res
+        d["_lvl_kind"], d["_lvl_note"] = "magnet", self._flush_note(wall)
+        return float(nx), float(ny)
+
+    def _level_slide_data(self, d):
+        """(moving walls, other buildings' walls, their 2D boxes): worked out once a drag."""
+        if "_lvl_slide" in d:
+            return d["_lvl_slide"]
+        hb, _hm = self._level_hidden()
+        bids, _mids = self._level_moving_ids(d)
+        vertical = lambda f: abs(float(f.normal[2])) < 0.1
+        moving = [f for f in self._level_moving_faces(d) if vertical(f)]
+        all_mids = {int(m.id) for m in getattr(self.project, "models", ())}
+        walls = [f for f in self._level_scene_faces(hb | bids, all_mids) if vertical(f)]
+        boxes = np.array([[*f.outline[:, :2].min(0), *f.outline[:, :2].max(0)] for f in walls], float).reshape(-1, 4)
+        pts = np.vstack([f.outline[:, :2] for f in moving]) if moving else np.zeros((1, 2))
+        d["_lvl_slide_box"] = (pts.min(0), pts.max(0))
+        d["_lvl_slide"] = (moving, walls, boxes)
+        return d["_lvl_slide"]
 
     # ------------------------------------------------------------------ what the cursor points at
     def _level_find(self, d, o, ray, t_raw: float, direction, pos):

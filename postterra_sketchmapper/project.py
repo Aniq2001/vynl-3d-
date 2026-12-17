@@ -2325,6 +2325,8 @@ class Project(GroupOps):
         c = polygon.representative_point()
         active = self.active_storey()
         base = self.ground_z((c.x, c.y)) if base_z is None else float(base_z)
+        if base_z is None and active is None:
+            base = self._foot_z(polygon, base)
         sid = storey_id if storey_id is not None else (active.id if base_z is None and active is not None else None)
         b = Building(polygon=shapely.geometry.polygon.orient(polygon, 1.0), base_z=base, roof_z=base + float(height),
                      id=max((x.id for x in self.buildings), default=0) + 1, layer=self.current_layer,
@@ -2332,6 +2334,16 @@ class Project(GroupOps):
         self.buildings.append(b)
         self._rebuild()
         return b
+
+    def _foot_z(self, polygon, base: float) -> float:
+        """The level a new building goes down to so that nothing shows under it: the lowest ground under its corners (on
+        a scan) and the foot of a building it touches, when that is at most a storey lower."""
+        low = [base]
+        if self.is_point_cloud:
+            low += [self.base_ground_z(p) for p in np.asarray(polygon.exterior.coords, float)[:-1, :2]]
+        near = polygon.buffer(0.02)
+        low += [b.base_z for b in self.buildings if b.base_z < base and near.intersects(b.polygon)]
+        return float(min(z for z in low if base - z <= 3.0))
 
     def building_pose(self, ids) -> dict:
         """Copy of buildings and their stickers; pass it as *base* to drag tools so steps don't add up."""

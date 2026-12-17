@@ -3476,7 +3476,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         step = 5.0
         cx, cy = round(cx / step) * step, round(cy / step) * step
         size = np.ceil(size / (2 * step)) * 2 * step
-        z = prj.base_ground_z() - 0.02
+        z = prj.base_ground_z() - GROUND_UNDER  # right under the buildings' feet: no gap to see from low down
         vs = self.view_style
         mapped = self.map_on_ground()  # the map's photo lies on the ground: the grid's lines would show through it
         axes = getattr(prj, "axes", None)  # turned drawing axes turn the grid (ui/rectaxes.py)
@@ -3498,19 +3498,21 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         self._ground_key = key
         self._render_draw_axes(z)  # red and green lines out of turned axes' origin (ui/rectaxes.py)
         plane = pv.Plane(center=(cx, cy, z), direction=(0, 0, 1), i_size=size, j_size=size)
-        self.plotter.add_mesh(plane, color=vs.ground, ambient=0.35, diffuse=0.7, pickable=False, name="ground",
-                              reset_camera=False)
+        ground = self.plotter.add_mesh(plane, color=vs.ground, ambient=0.35, diffuse=0.7, pickable=False,
+                                       name="ground", reset_camera=False)
+        # drawn behind what lies on it (floors, photos, flat faces, the grid), so nothing flickers through it
+        ground.mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(2.0, 12.0)
         if mapped:  # the map gives the scale
             if render:
                 self.plotter.render()
             return
         if axes:  # square to the turned drawing axes, through their origin (ui/rectaxes.py)
             _mid, flat = self._grid_lines(cx, cy, size, step)
-            lines = [np.column_stack([ln, np.full(2, z + 0.01)]) for ln in flat]
+            lines = [np.column_stack([ln, np.full(2, z)]) for ln in flat]
         else:
             ticks = np.arange(-size / 2, size / 2 + step / 2, step)
-            lines = [np.array([[cx + t, cy - size / 2, z + 0.01], [cx + t, cy + size / 2, z + 0.01]]) for t in ticks]
-            lines += [np.array([[cx - size / 2, cy + t, z + 0.01], [cx + size / 2, cy + t, z + 0.01]]) for t in ticks]
+            lines = [np.array([[cx + t, cy - size / 2, z], [cx + t, cy + size / 2, z]]) for t in ticks]
+            lines += [np.array([[cx - size / 2, cy + t, z], [cx + size / 2, cy + t, z]]) for t in ticks]
         grid = self.plotter.add_mesh(lines_mesh(lines), color=vs.grid, line_width=1, pickable=False, name="grid",
                                      reset_camera=False, lighting=False, opacity=0.6)
         # drawn with the solid things, just after the ground it lies on, still blended at 60 %: a see-through actor
@@ -7337,6 +7339,9 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
 
 
 # =========================================================================== entry points
+GROUND_UNDER = 0.001  # m: how far under the lowest building's foot the ground is drawn
+
+
 def _world_to_display(plotter, point, renderer=None):
     ren = renderer or plotter.renderer
     ren.SetWorldPoint(*point, 1.0)

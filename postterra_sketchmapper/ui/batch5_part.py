@@ -78,6 +78,7 @@ class TemplateDialog(QtWidgets.QDialog):
 
 class Batch5Part:
     _sp_cut = None  # what Split with Plane would do now: {"bids", "mids", "origin", "normal", "lo", "hi"}
+    _ob_camera = None  # the camera of a slanted view (Oblique Projection)
     _no_from = None  # North: the first point
     _tags_before = None  # {tag: shown} before "Show only this tag"
 
@@ -128,12 +129,29 @@ class Batch5Part:
         entry(file, ("Save as template",), "Save the selection as a design…",
               "The selected buildings and models alone, as a project file", "saveselection", "savesel",
               lambda path="": self.save_selection(path or None))
-        specs += [(SPLIT, "splitp cutplane", "Cut a building or a model in two with a plane.", SPLIT_LABEL),
+        camera = next((a.menu() for a in self._menu_named("View").actions()
+                       if a.menu() and a.text().replace("&", "") == "Camera"), self._menu_named("View"))
+        slanted = camera.addMenu("Oblique Projection")
+        for name in b5.OBLIQUE:
+            act = slanted.addAction(name, lambda n=name: self.set_oblique(n))
+            act.setToolTip("A slanted drawing view: sizes read true; it ends when the view is turned")
+        edit = menu["Edit"]
+        for text, tip, fn in (("Reverse Faces", "Turn the faces of the selected buildings over",
+                               lambda *_: self.reverse_faces_selection()),
+                              ("Orient Faces", "All faces of the selected buildings point outwards",
+                               lambda *_: self.orient_faces_selection())):
+            act = QtGui.QAction(text, self, toolTip=tip)
+            act.triggered.connect(fn)
+            edit.addAction(act)
+        specs += [("oblique", "cavalier cabinet military", "A slanted drawing view: OBLIQUE CABINET 45, CAVALIER or "
+                   "MILITARY.", "Oblique Projection"),
+                  (SPLIT, "splitp cutplane", "Cut a building or a model in two with a plane.", SPLIT_LABEL),
                   (NORTH, "northtool", "Say where north is (NORTH 30: degrees clockwise from the green axis).",
                    NORTH_LABEL),
                   ("onlytag", "isolatetag tagonly", "Show one tag and hide the others (ONLYTAG name).",
                    "Show Only This Tag"),
                   ("alltags", "showtags", "Show the tags again as they were before ONLYTAG.", "Show the Tags Again")]
+        runs["oblique"] = self._oblique_typed
         runs[SPLIT] = lambda _t="": (self._tool_chosen(SPLIT), self.click_mode == SPLIT)[1]
         runs[NORTH] = lambda t="": self.set_north(_number(t)) if t else (self._tool_chosen(NORTH), True)[1]
         runs["onlytag"] = lambda t="": self.show_only_tag(t or self.project.current_layer)
@@ -272,6 +290,55 @@ class Batch5Part:
             a = round(a, 1)
         r = np.radians(a)
         return self._no_from + np.linalg.norm(d) * np.array([np.sin(r), np.cos(r), 0.0]), a % 360.0
+
+    # ------------------------------------------------------------------ slanted views
+    def _oblique_typed(self, text="") -> bool:
+        words = str(text).lower().replace("°", "").split() or ["cabinet", "45"]
+        name = next((n for n in b5.OBLIQUE if all(w in n.lower().replace("°", "") for w in words)), None)
+        if name is None:
+            self._hint("Type OBLIQUE CAVALIER, OBLIQUE CABINET 30, 45 or 60, or OBLIQUE MILITARY")
+            return False
+        return self.set_oblique(name)
+
+    def set_oblique(self, name) -> bool:
+        view, turn, _slant, _length = b5.OBLIQUE[name]
+        self._oblique_off()
+        self.set_parallel_projection(True)
+        self.standard_view(view)
+        cam = self._main_camera()
+        if turn:
+            cam.Roll(turn)
+        self._ob_look = np.array(cam.GetDirectionOfProjection())
+        cam.SetViewShear(*b5.oblique_shear(name), 1.0)
+        self._ob_slant = -np.array(cam.GetViewPlaneNormal())
+        cam.SetParallelScale(cam.GetParallelScale() * 1.3)  # room for the depth lines
+        ren = self.main_view.renderer
+        self._ob_camera, self._ob_ren = cam, ren
+        self._ob_watch = ren.AddObserver("StartEvent", lambda *_: self._oblique_check())
+        self.plotter.render()
+        return self._b5_say(f"{name}: sizes read true · turn the view to leave it", False)
+
+    def _oblique_check(self):
+        """Before each picture: turning the view ends the slant; moving it or zooming keeps it. (Not at every change of
+        the camera: a pan moves its two points one after the other.)"""
+        cam = self._ob_camera
+        if cam is None:
+            return
+        look = np.array(cam.GetDirectionOfProjection())
+        if cam.GetParallelProjection() and np.abs(look - self._ob_look).max() < 1e-4:
+            return
+        if cam.GetParallelProjection() and np.abs(look - self._ob_slant).max() < 1e-4:
+            # VTK's own fit puts the camera back along the slanted line: stand it straight in front again
+            cam.SetPosition(*(np.array(cam.GetFocalPoint()) - self._ob_look * cam.GetDistance()))
+            self._ob_ren.ResetCameraClippingRange()
+            return
+        self._oblique_off()
+
+    def _oblique_off(self):
+        cam, self._ob_camera = self._ob_camera, None
+        if cam is not None:
+            self._ob_ren.RemoveObserver(self._ob_watch)
+            cam.SetViewShear(0.0, 0.0, 1.0)
 
     # ------------------------------------------------------------------ the tools' hooks
     def _su_tools_mode_changed(self, mode):

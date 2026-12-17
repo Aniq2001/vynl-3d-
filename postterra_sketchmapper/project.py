@@ -2473,7 +2473,7 @@ class Project(GroupOps):
                     def roof_fn(_b0, nb, _rs=pushed_rs):
                         from . import roofs
 
-                        F, eave = roofs.walls_top(nb.solid, nb.polygon, nb.roof_z)
+                        F, eave = roofs.walls_top(nb.solid, nb.polygon, nb.roof_z, near=(_b0.roof.outline, _b0.roof.eave))
                         return replace(_b0.roof, solid=_rs, outline=F, eave=eave)
         if checkpoint:
             self.checkpoint()
@@ -2698,7 +2698,8 @@ class Project(GroupOps):
         if b.roof is not None and not b.roof.spec.locked:  # a free roof: where it is, not on the walls' top
             piece = roofs.build(spec, b.roof.outline, b.roof.eave)
         else:
-            piece = roofs.build(spec, *roofs.walls_top(b.solid, b.polygon, b.roof_z))
+            near = None if b.roof is None else (b.roof.outline, b.roof.eave)
+            piece = roofs.build(spec, *roofs.walls_top(b.solid, b.polygon, b.roof_z, near=near))
         zones = b.roof.solid.zones if b.roof is not None else None
         if not zones:
             return piece, 0, 0
@@ -2725,6 +2726,13 @@ class Project(GroupOps):
         out = self._put_roof(b0, replace(b1, roof=piece), checkpoint, note)
         self.last_recut = (kept0 + kept, lost0 + lost)
         return out
+
+    def put_roof_at(self, bid: int, spec, point, normal, checkpoint: bool = True) -> Building:
+        """set_roof on the block of building *bid* under *point* (the Roof tool's click): see roof_blocks.py."""
+        from . import roof_blocks
+
+        self.last_roof_note = ""
+        return roof_blocks.put(self, bid, spec, point, normal, checkpoint)
 
     def _walls_to_the_eaves(self, b: Building) -> tuple:
         """(building, kept, lost): *b*'s walls rebuilt as a block up to its eaves with its doors and windows pushed
@@ -2819,7 +2827,7 @@ class Project(GroupOps):
 
         b0, b1 = self._roof_piece(bid)
         r = b1.roof
-        F, eave = roofs.walls_top(b1.solid, b1.polygon, b1.roof_z)
+        F, eave = roofs.walls_top(b1.solid, b1.polygon, b1.roof_z, near=(r.outline, r.eave))
         if r.fits(F, eave):
             return b1
         if r.parametric:
@@ -3240,7 +3248,8 @@ class Project(GroupOps):
             return True
         from . import roofs
 
-        return bool(b.roof.fits(*roofs.walls_top(b.solid, b.polygon, b.roof_z)))
+        return bool(b.roof.fits(*roofs.walls_top(b.solid, b.polygon, b.roof_z,
+                                                  near=(b.roof.outline, b.roof.eave))))
 
     def _gable_over(self, b, point, normal) -> int | None:
         """The upright face of *b*'s roof (a gable's triangle) that stands on the wall face through *point*, on the same
@@ -3286,7 +3295,7 @@ class Project(GroupOps):
 
         walls = self.pushed_face(_solid_of(b0), wall_point, normal, distance, soft)
         nb = _with_solid(b0, walls)
-        F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z)
+        F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z, near=(b0.roof.outline, b0.roof.eave))
         rs = self.pushed_face(b0.roof.solid, roof_point, normal, distance)
         src_ft = base.get("face_textures", {}).get(b0.id) if base else None
         return self._put_roof(b0, replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave)), checkpoint,
@@ -3357,7 +3366,7 @@ class Project(GroupOps):
                     _rf, rpt, rn = hit_r
                     walls = self.pushed_face(_solid_of(b0), point, normal, distance, soft)
                     nb = _with_solid(b0, walls)
-                    F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z)
+                    F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z, near=(b0.roof.outline, b0.roof.eave))
                     rs = self.pushed_face(b0.roof.solid, rpt, rn, distance)
                     nb = replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave))
                     bm = extrude_buildings([nb])
@@ -3378,7 +3387,7 @@ class Project(GroupOps):
         else:
             walls = self.pushed_face(_solid_of(b0), q, n, distance, soft)
             nb = _with_solid(b0, walls)
-            F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z)
+            F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z, near=(b0.roof.outline, b0.roof.eave))
             rs = self.pushed_face(b0.roof.solid, point, n, distance)
             nb = replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave))
         bm = extrude_buildings([nb])
@@ -4795,7 +4804,8 @@ class Project(GroupOps):
         if r is None:
             return b, ""
         note = ""
-        F, eave = roofs.walls_top(b.solid, b.polygon, b.roof_z) if (r.spec.locked or force) else (r.outline, r.eave)
+        F, eave = (roofs.walls_top(b.solid, b.polygon, b.roof_z, near=(r.outline, r.eave)) if (r.spec.locked or force)
+                   else (r.outline, r.eave))
         if not r.fits(F, eave):  # (an unforced free roof always fits: it stays where it is)
             r, note = Project._refit_roof_piece(r, F, eave)
         walls_top_z = float(b.solid.vertices[:, 2].max()) if b.solid is not None else float(b.roof_z)

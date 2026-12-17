@@ -78,6 +78,7 @@ def win(qapp):
     from postterra_sketchmapper.gui import MainWindow
 
     w = MainWindow()
+    w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w._may_close = lambda *a: True
     yield w
     w.close()

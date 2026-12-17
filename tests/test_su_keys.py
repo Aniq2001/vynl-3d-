@@ -77,6 +77,7 @@ def win(qapp, tmp_path, monkeypatch):
     from postterra_sketchmapper import gui
 
     w = gui.MainWindow()
+    w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w.synchronous = True
     yield w
     w._may_close = lambda: True

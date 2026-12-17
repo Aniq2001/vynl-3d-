@@ -125,7 +125,9 @@ class ShapesPanel(QtWidgets.QWidget):
         self.height_box.setDecimals(1)
         self.height_box.setSingleStep(0.5)
         self.height_box.setSuffix(" m")
-        self.height_box.setToolTip("How tall the new building is (the same as New height) · 0: a flat face")
+        self.height_box.setToolTip("Flat: Push/Pull (P) pulls it up · or how tall the new building is (the same as "
+                                   "New height)")
+        self.height_box.setSpecialValueText("Flat")
         form.addRow("Height", self.height_box)
         lay.addLayout(form)
         if height_source is not None:  # one value: this box and New height move together

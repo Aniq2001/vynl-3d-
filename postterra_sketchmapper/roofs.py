@@ -1137,6 +1137,9 @@ def whole(b) -> Solid:
     if hit is not None and hit[0] is roof.solid:
         return hit[1]
     out = joined(walls if walls is not None else Solid.from_prism(b.polygon, b.base_z, b.roof_z), roof.solid)
+    marks = {**((walls.marks if walls is not None else None) or {}), **(roof.solid.marks or {})}
+    if marks and out.marks is None:  # lines hidden or softened with the Eraser stay so
+        out = out.with_marks(out.carried_marks(marks))
     holder._memo[key] = (roof.solid, out)
     return out
 

@@ -1165,6 +1165,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             pts.extend(np.asarray(v, float) for v in new)
             if t is not None:
                 self._poly_tangent = t
+            if self._poly_meets_face():  # it closed against a drawn face, or cut one in two (ui/plane_draw.py)
+                return True
         self._poly_hint()
         return True
 
@@ -1717,7 +1719,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             return
         if d["erased"] > 1:
             self.statusBar().showMessage(f"{d['erased']} item(s) erased (Ctrl+Z to undo)")
-        elif d.get("erased_edge"):
+        elif d.get("erased_edge") or d.get("erased_line"):
             self.statusBar().showMessage("Erased face edge and healed surface (Ctrl+Z to undo)")
 
     def _erase_at(self, x, y):

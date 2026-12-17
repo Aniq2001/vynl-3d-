@@ -2,7 +2,8 @@
 
 An arrow key before the first click chooses the plane the shape stands on (Right: square to red, Left: square to green,
 Up: level), shown by its colour. The shape is then a flat face that stands alone; an open arc is a line (face_make.py,
-lines3d.py). With New height 0 the Rectangle, Circle and Polygon tools make a flat face on the ground, too.
+lines3d.py). The Rectangle, Circle, Polygon and the others make a flat face on the ground, too, as SketchUp does: it is a
+block only when Push/Pull pulls it up (or at once, when New height is set to more than 0).
 
 The 2 Point Arc (ui/arc_two.py) is drawn by the same steps."""
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import shapely
 
 from .. import cad, lines3d
 from .arc3 import arc_through
@@ -240,7 +242,8 @@ class PlaneDraw(TwoPointArc):
 
     def _flat_face(self, poly) -> bool:
         """gui._create_building with New height 0: the outline as a flat face on the ground, to pull up later."""
-        prj, z = self.project, float(self.project.ground_z())
+        prj, c = self.project, poly.representative_point()
+        z = float(prj.ground_z((c.x, c.y)))
 
         def at(ring):
             xy = np.asarray(ring.coords, float)[:-1, :2]
@@ -260,8 +263,40 @@ class PlaneDraw(TwoPointArc):
         else:
             ok = self._pd_finish(at(poly.exterior), True)
         if ok:
-            self._hint("A flat face, as New height is 0 · Push/Pull (P) raises it")
+            self._hint(f"{poly.area:,.1f} m² drawn flat on the ground · Push/Pull (P) pulls it up into a block")
         return ok
+
+    def _poly_meets_face(self) -> bool:
+        """The Polygon's corners so far go from one drawn flat face (or line) to another place on one: as in SketchUp,
+        they cut the face in two there, or close a new face against it. False: it goes on."""
+        from .. import face_make
+
+        pts = self._draw_pts
+        if self.new_h.value() or len(pts) < 2:
+            return False
+        prj, z = self.project, None
+        ends = np.array([pts[0], pts[-1]], float)
+        hidden = self._hidden_now()[1] | set(self.outside_context()[1])
+        for _m, plane, poly in face_make._own_faces(prj, hidden):
+            if abs(float(plane.n[2])) < 0.99999:
+                continue
+            q = plane.flat(np.column_stack([ends, np.full(2, plane.origin[2])]))
+            if all(poly.boundary.distance(shapely.Point(p)) <= face_make.TOUCH for p in q):
+                z = float(plane.origin[2])
+                break
+        if z is None:
+            return False
+        before = (list(prj._undo), list(prj._redo), prj._rev)
+        prj.checkpoint()
+        got = face_make.auto_face(prj, np.column_stack([np.array(pts, float), np.full(len(pts), z)]), False, hidden)
+        if got is None or not got["faces"]:
+            prj._undo[:], prj._redo[:], prj._rev = before  # nothing changed
+            return False
+        self._cancel_drawing()
+        self._md_done(got["faces"], "The line cut the face in two" if got["what"] == "split" else "Face made")
+        self._hint("The line cut the face in two · Push/Pull (P) pulls one part up" if got["what"] == "split" else
+                   "Face drawn · Push/Pull (P) pulls it up into a block")
+        return True
 
     # ------------------------------------------------------------------ the mouse moving
     def _su_draw_move(self, x, y) -> bool:

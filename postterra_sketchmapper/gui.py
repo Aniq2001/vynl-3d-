@@ -209,16 +209,19 @@ TOOLS = [
     ("select", "Select", "Space", "Click a building or sticker to select it (Ctrl+click adds, Shift+click adds or "
                                   "takes out, Ctrl+Shift+click takes out) · drag a box: left to right takes what "
                                   "is wholly inside, right to left whatever it touches"),
-    ("rect", "Rectangle", "R", "Click two corners on the ground to draw a new building, or on a face to draw on it · "
+    ("rect", "Rectangle", "R", "Click two corners on the ground to draw a flat face, or on a face to draw on it · then "
+                               "Push/Pull (P) pulls it up · "
                                "type width,height after the first corner · Alt at the first click: from the centre · "
                                "Tab: turned, at any angle · Esc cancels"),
-    ("poly", "Polygon", "Shift+L", "Click the corners of a new building · click the first corner or press Enter to finish"),
-    ("circle", "Circle", "C", "Click the centre, then click or type the radius: a round building of the New height"),
+    ("poly", "Polygon", "Shift+L", "Click the corners of a flat face on the ground · click the first corner or press Enter to "
+                                "finish · then Push/Pull (P) pulls it up into a block"),
+    ("circle", "Circle", "C", "Click the centre, then click or type the radius: a round flat face · then Push/Pull (P) "
+                              "pulls it up"),
     ("curve", "Curve", "A", "Press on a wall and drag out or in to bend it into a curve · then type the exact bulge · "
                             "while drawing a Polygon, A makes the next side curved and L straight again"),
     ("line", "Line", "L", "Click an edge of a face, then another edge: the line splits the face (clicks between "
                           "bend it) · on a wall, R runs a level line round every wall · then Push/Pull (P) a part "
-                          "in or out · click on open ground to draw a new building's outline"),
+                          "in or out · click on open ground to draw the outline of a new face"),
     ("offset", "Offset", "F", "Click a face, move inwards or outwards and click (or type the distance): a copy of its "
                               "outline · click a 3D line: parallel lines"),
     ("cut", "Cut", "U", "Draw a square, circle, curve or free shape on a wall, then push it in, pull it out or right "
@@ -2364,8 +2367,9 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             self.snap.addItem(label, step)
         self.snap.setCurrentIndex(self.snap.findData(0.05))
         self.snap.setToolTip("Round drawn corners and drag distances; also snaps to existing corners and 15° turns")
-        self.new_h = spin(0.0, 500, 6.0, 0.5, 1, " m", "Height of buildings drawn with Rectangle, Circle or "
-                          "Polygon · 0: a flat face, for Push/Pull to raise")
+        self.new_h = spin(0.0, 500, 0.0, 0.5, 1, " m", "What you draw on the ground stays flat until you pull it up "
+                          "with Push/Pull (P) · set a height here to get a block of that height at once")
+        self.new_h.setSpecialValueText("Flat")  # 0, as in SketchUp
         f.addRow("Snap", self.snap)
         f.addRow("New height", self.new_h)
         self._sketch_drawing_rows(f)
@@ -5897,7 +5901,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             hit = None if (self._in_plan(x, y) or not self.model_actors) else self._model_hit(x, y)
             if hit is None or hit.get("bid") is None or self._is_ground_model_hit(hit):
                 self.set_mode("poly")  # SketchUp's Line on open ground / GeoTIFF: closes into a new building
-                self._hint("Line on the ground draws a new building · click the corners, then the first corner or Enter")
+                self._hint("Line on the ground draws a new face · click the corners, then the first corner or Enter")
                 return self._poly_click(x, y)
         if self._in_plan(x, y):
             if mode in ("pushpull", "paint", "place", "move", "section", "line", "offset"):
@@ -6045,6 +6049,9 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             return True
         if self.click_mode != "poly" and not self._draw_pts and self._single_group() is not None:
             return self.open_selected_group()  # Enter opens the selected group, as in SketchUp
+        if self.click_mode == "poly" and len(self._draw_pts) == 2 and not getattr(self, "_poly_arc", False):
+            z = float(self.project.ground_z(self._draw_pts[0]))
+            return self._pd_finish([[*p, z] for p in self._draw_pts], False)  # two points and Enter: a line
         ring = self._poly_ring()  # the corners, with the closing side curved when A is on
         if self.click_mode != "poly" or len(ring) < 3:
             return False

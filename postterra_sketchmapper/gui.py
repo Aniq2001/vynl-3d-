@@ -3367,9 +3367,10 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                 ren.RemoveActor(a)
             ren.update_bounds_axes()
             ren.Modified()
-        if out_b or out_m:
-            faded = kb.dressed(prj.model_objects(hidden=set(self.hidden_ids) | (all_b - out_b), plain=True,
-                                                 hidden_models=set(self.hidden_models) | (all_m - out_m), scan=False,
+        fade_b, fade_m = self.faded_context() if hasattr(self, "faded_context") else (out_b, out_m)
+        if fade_b or fade_m:
+            faded = kb.dressed(prj.model_objects(hidden=set(self.hidden_ids) | (all_b - fade_b), plain=True,
+                                                 hidden_models=set(self.hidden_models) | (all_m - fade_m), scan=False,
                                                  hidden_roofs=hid_r),
                                prj, outfit)
             for i, o in enumerate(faded):
@@ -3612,7 +3613,9 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         key = id(st)
         if key in self.sticker_actors:
             self.plotter.remove_actor(self.sticker_actors.pop(key), render=False)
-        if st.decal is None or len(st.decal.faces) == 0 or st.building_id in self.hidden_ids:
+        iso_b, iso_m = self.edit_hidden_context() if hasattr(self, "edit_hidden_context") else (set(), set())
+        if (st.decal is None or len(st.decal.faces) == 0 or st.building_id in self.hidden_ids
+                or st.building_id in iso_b or st.model_id in self.hidden_models or st.model_id in iso_m):
             return
         mesh = poly_mesh(st.decal.vertices, st.decal.faces, st.decal.uv)
         actor = self.plotter.add_mesh(mesh, texture=make_texture(st.image, False), color="white",
@@ -6735,12 +6738,15 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         want_shadows = bool(
             self._shadows_on and vec is not None and ((prj.buildings and prj.building_mesh is not None) or facecam)
         )
+        iso_b, iso_m = self.edit_hidden_context() if hasattr(self, "edit_hidden_context") else (set(), set())
+        sh_hid_b = set(self.hidden_ids) | iso_b
+        sh_hid_m = set(self.hidden_models) | iso_m
         cache_key = None
         if want_shadows:
             cache_key = (
                 round(float(vec[0]), 4), round(float(vec[1]), 4), round(float(vec[2]), 4),
                 getattr(prj, "_rev", 0), id(prj.building_mesh), len(prj.buildings),
-                frozenset(self.hidden_ids), frozenset(self.hidden_models), frozenset(self.hidden_roof_ids),
+                frozenset(sh_hid_b), frozenset(sh_hid_m), frozenset(self.hidden_roof_ids),
                 outfit, len(facecam),
             )
             if cache_key == getattr(self, "_shadow_cache_key", None) and getattr(self, "_shadow_actor", None) is not None:
@@ -6763,14 +6769,14 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
                     turned[bid] = (o, ang)
                 for mid in gm:
                     m = prj.model(mid)
-                    if m is None or mid in self.hidden_models or m.triangles > FACECAM_SHADOW_TRIANGLES:
+                    if m is None or mid in sh_hid_m or m.triangles > FACECAM_SHADOW_TRIANGLES:
                         continue
                     z0 = prj.ground_z((o[0], o[1]))
                     shade = model_shadow_polygon(*kb.view_mesh(m, outfit), vec, z0, origin=o, angle=ang)
                     if not shade.is_empty:
                         by_level.setdefault(round(z0, 1), []).append(shade)
             for b in prj.buildings:
-                if b.id in self.hidden_ids or prj.building_mesh is None:
+                if b.id in sh_hid_b or prj.building_mesh is None:
                     continue
                 poly = b.polygon
                 if b.id in turned:
@@ -6839,6 +6845,7 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         row = self.placed_list.currentRow()
         scan = getattr(self.project.data, "turned", None)  # Turn the scan is undone too (turning.py)
         fog = dict(self.project.fog)  # so is a fog change (ui/sketchup_pro_panels.py)
+        scenes_before = repr(self.project.scenes)
         if not fn():
             self.statusBar().showMessage(nothing)
             return
@@ -6847,6 +6854,8 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
             self._infer_reset(render=False)
         if getattr(self.project.data, "turned", None) is not scan:
             self._scan_moved()
+        if hasattr(self, "_trim_context"):
+            self._trim_context()
         self._sync_color_buttons()
         self.render_model()
         self.render_stickers()
@@ -6859,6 +6868,13 @@ class MainWindow(ToolbarCustomizeTools, PresentExploreTools, EscalatorAnimTools,
         self._update_info()
         if self.project.fog != fog:
             self.sync_fog_from_project()
+        if repr(self.project.scenes) != scenes_before:
+            if hasattr(self, "_refresh_scenes_bar"):
+                self._refresh_scenes_bar(force=True)
+            if hasattr(self, "_scenes_changed"):
+                self._scenes_changed()
+        if hasattr(self, "_outliner_follow"):
+            self._outliner_follow()
         self.statusBar().showMessage(done)
 
     # ------------------------------------------------------------------ surface materials

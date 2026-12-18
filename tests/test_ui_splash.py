@@ -103,6 +103,18 @@ def test_the_libraries_load_while_the_logo_draws(qapp, monkeypatch):
     card.close()
 
 
+def test_a_slow_import_is_waited_for_past_the_time_limit(qapp, tmp_path, monkeypatch):
+    # on a busy PC the libraries took longer than the limit, and the app then imported pyvista while the helper still
+    # was: half loaded, and the start ended
+    (tmp_path / "pt_slow_library.py").write_text("import time\ntime.sleep(0.6)\nREADY = True\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    card = StartCard("light", animate=False)
+    card.show_card()
+    card.preload(["pt_slow_library"], timeout_s=0.05)
+    assert getattr(sys.modules.get("pt_slow_library"), "READY", False)
+    card.close()
+
+
 def test_without_animations_loading_does_not_wait(qapp):
     card = StartCard("light", animate=False)
     card.show_card()

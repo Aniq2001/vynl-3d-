@@ -354,7 +354,9 @@ class StartCard(QtWidgets.QWidget):
 
     def preload(self, modules=PRELOAD, timeout_s: float = 30.0) -> None:
         """Import *modules* on a helper thread while the logo draws itself, and come back once both are done (an
-        import that fails is left for the app's own import to report)."""
+        import that fails is left for the app's own import to report). Never before the imports are done, however long
+        they take on a busy PC: the app importing the same libraries at the same time gets them half loaded
+        ("cannot import name 'global_theme' from 'pyvista'"). After *timeout_s* it stops waiting for the drawing only."""
         done = threading.Event()
 
         def work():
@@ -372,7 +374,7 @@ class StartCard(QtWidgets.QWidget):
 
         def check():
             drawing = motion.is_running(self, b"progress")
-            if (done.is_set() and not drawing) or clock.elapsed() > timeout_s * 1000:
+            if done.is_set() and (not drawing or clock.elapsed() > timeout_s * 1000):
                 loop.quit()
 
         poll = QtCore.QTimer()

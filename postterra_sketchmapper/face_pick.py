@@ -213,6 +213,37 @@ def close_openings(s: Solid, rims=None) -> tuple:
     return _with_faces(s, _as_faces(s.vertices, flat)), len(flat), len(rims) - len(flat)
 
 
+def fill_with_chord(s: Solid, a, b, tol: float = 1e-3) -> tuple:
+    """A line drawn from corner *a* to corner *b* of an opening of *s* (SketchUp, the owner's video of 18 December:
+    edges drawn again where a block was erased fill it back in): the opening's rim is cut in two along the line, and
+    each part that is flat becomes a face. (the new solid or None when no face was made, how many faces)."""
+    V = s.vertices
+    idx = []
+    for p in (a, b):
+        d = np.linalg.norm(V - np.asarray(p, float)[:3], axis=1)
+        k = int(np.argmin(d)) if len(d) else -1
+        if k < 0 or d[k] > tol:
+            return None, 0
+        idx.append(k)
+    ia, ib = idx
+    if ia == ib:
+        return None, 0
+    loops = []
+    for rim in open_rims(s):
+        if ia not in rim or ib not in rim:
+            continue
+        i, j = rim.index(ia), rim.index(ib)
+        n = len(rim)
+        if (j - i) % n in (1, n - 1):
+            continue  # the line runs along the rim: it closes nothing
+        one = [rim[(i + k) % n] for k in range((j - i) % n + 1)]
+        two = [rim[(j + k) % n] for k in range((i - j) % n + 1)]
+        loops += [loop for loop in (one, two) if len(loop) >= 3 and _plane_of_loop(V, loop)[2] <= FLAT]
+    if not loops:
+        return None, 0
+    return _with_faces(s, [[list(loop)] for loop in loops]), len(loops)
+
+
 # ---------------------------------------------------------------------------------------------- deleting
 def _sits_on_a_plane(s: Solid, group) -> bool:
     """Is the group of faces a recess or a bump: all round, the faces beside it lie on the one plane of its rim?"""

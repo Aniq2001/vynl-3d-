@@ -23,8 +23,8 @@ from .. import lines3d
 
 log = logging.getLogger(__name__)
 
-PIN_PX = 8.0  # the pin of a kept line, in screen pixels
-PREVIEW_PIN_PX = 10.0  # the pins while drawing
+PIN_PX = 9.0  # the pin of a kept line, in screen pixels
+PREVIEW_PIN_PX = 11.0  # the pins while drawing
 PREVIEW_PIN_RGB = "#00e5ff"  # as the preview line
 
 

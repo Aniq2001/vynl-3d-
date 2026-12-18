@@ -589,7 +589,7 @@ def test_the_menu_the_names_and_the_methods_are_free(win):
     assert [a.text() for a in sub.actions() if not a.isSeparator()] == [
         "Generate Report…", "Measure Selection…", "Face Area", "Radius Dimension", "Diameter Dimension",
         "Angle Dimension", "Cut List…", "3D Print Check…"]
-    assert not any(a.shortcuts() for a in sub.actions())
+    assert [a.shortcut().toString() for a in sub.actions() if a.shortcuts()] == ["Shift+D"]  # IngeTrazo's key
     assert isinstance(win.tool_actions["mmradius"], QtGui.QAction)
 
 
@@ -674,7 +674,10 @@ def test_the_angle_tool_by_clicks(win, monkeypatch):
     assert win.click_at(2, 2)
     win._su_tools_move(3, 3)
     assert "dimension_preview" in win.plotter.actors
-    assert win.click_at(3, 3)
+    assert win.click_at(3, 3)  # the second side: then the arc is placed (ui/inge_angledim.py)
+    assert "dimension_preview" in win.plotter.actors and not win.project.dimensions
+    monkeypatch.setattr(win, "_ig_ang_place_point", lambda x, y, st: np.array([2.0, 0.5, 3.0]))  # inside the 45°
+    assert win.click_at(4, 4)
     assert "dimension_preview" not in win.plotter.actors
     d = win.project.dimensions[0]
     assert dims.dimension_text(d) == "45.0°" and d["owner"] == ["b", b.id]
@@ -708,7 +711,7 @@ def test_real_clicks_in_the_view(win):
     assert click("mmradius", (23.95, 4, 5)) and click("mmdiameter", (20, 0.02, 5))
     assert not click("mmradius", (5, 0.02, 3)) and not click("mmradius", (20, 4, 5))
     assert click("mmface", (5, 4, 3)) and "80.00 m²" in win.statusBar().currentMessage()
-    assert click("mmangle", (0, 0, 3), (10, 0, 3), (10, 8, 3))
+    assert click("mmangle", (0, 0, 3), (10, 0, 3), (10, 8, 3), (5, 1, 3))  # the last click places the arc
     assert [dims.dimension_text(d) for d in prj.dimensions] == ["R 4.00 m", "Ø 8.00 m", "38.7°"]
 
 

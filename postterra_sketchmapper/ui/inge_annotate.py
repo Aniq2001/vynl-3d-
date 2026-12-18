@@ -67,9 +67,21 @@ class IngeAnnotate:
         if snapped is not None and float(np.linalg.norm(np.asarray(snapped, float) - np.asarray(raw, float))) > 1e-9:
             return None  # held by a corner or a middle: that point
         try:
-            return self._ig_edge_under(x, y)
+            seg = self._ig_edge_under(x, y)
         except (AttributeError, IndexError, KeyError, TypeError, ValueError):
             return None
+        if seg is None:
+            return None
+        from ..gui import _world_to_display
+        from .extension_tools import SNAP_PIXELS
+
+        ren = self._renderer_at(x, y)
+        a, b = seg
+        for q in (a, b, (a + b) / 2.0):  # at an end or the middle: that point, not the edge
+            sx, sy = _world_to_display(self.plotter, q, ren)[:2]
+            if float(np.hypot(sx - x, sy - y)) <= SNAP_PIXELS:
+                return None
+        return seg
 
     def dimension_click_at(self, p) -> bool:
         ok = super().dimension_click_at(p)

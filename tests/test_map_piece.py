@@ -158,7 +158,7 @@ def test_move_turn_and_copy_keep_the_same_picture(site):
     # undo puts the building back where it was, still with the same picture
     while len(prj._undo) > steps:
         prj.undo()
-    assert prj.building(b.id).tex_frame is None
+    assert np.allclose(prj.building(b.id).tex_frame, np.eye(4).ravel())
     assert prj.building(b.id).polygon.bounds == pytest.approx((-8.0, -5.0, 8.0, 5.0))
     assert np.allclose(_sorted_uv(prj, b.id), before, atol=1e-6)
 
@@ -195,6 +195,15 @@ def test_a_wall_takes_a_piece_too(site):
     prj.rotate_items([b.id], [], 45.0)
     walls = [g for g in _drawn(prj, b.id, "walls") if g[2] is piece.image or np.shares_memory(g[2], piece.image)]
     assert np.allclose(walls[0][1], uv0, atol=1e-6)
+
+
+def test_no_frame_without_a_glued_picture(site):
+    """Buildings never given a piece get no frame, so files without pieces are written as before."""
+    prj, _gm, b = site
+    prj.move_items([b.id], [], 3.0, 4.0)
+    prj.rotate_items([b.id], [], 20.0)
+    new_b, _ = prj.copy_items([b.id], [], 50.0, 0.0)
+    assert prj.building(b.id).tex_frame is None and prj.building(new_b[0]).tex_frame is None
 
 
 def test_unglued_textures_are_as_before(site):

@@ -50,7 +50,7 @@ class MapPiecePart:
             self._tool_chosen(MODE)
             return self.click_mode == MODE
 
-        return [(MODE, "mapcopy mappiece", "Copy a piece of the map (two corners) and paste it on faces: it stays "
+        return [(MODE, "mapcopy", "Copy a piece of the map (two corners) and paste it on faces: it stays "
                                            "on them when the building moves.", LABEL)], {MODE: run}
 
     # ------------------------------------------------------------------ the piece

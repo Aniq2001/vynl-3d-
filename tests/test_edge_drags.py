@@ -73,6 +73,8 @@ def test_a_wall_top_of_a_plain_block_goes_up_and_sideways(win):
     win.arrow_lock(Qt.Key_Right)
     move(win, px(win, (7, 1, 4)))
     event(win, "LeftButtonReleaseEvent", px(win, (7, 1, 4)))
+    event(win, "LeftButtonPressEvent", px(win, (7, 1, 4)))  # IngeTrazo's Move: the next click puts it down
+    event(win, "LeftButtonReleaseEvent", px(win, (7, 1, 4)))
     V = verts(win, b.id)
     assert has(V, (2, 0, 4), 0.3) and np.isclose(V[:, 1].min(), 0) and "red" in win.statusBar().currentMessage()
 

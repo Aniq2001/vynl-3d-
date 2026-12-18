@@ -106,7 +106,9 @@ class MoreTools(*PARTS):
         head, _, rest = str(text).strip().partition(" ")
         runners = getattr(self, "_more_runners", {})
         found = runners.get(head.lower())
-        if found is None:  # the start of a name: MEASURESEL
+        edit = getattr(getattr(self, "cmd_bar", None), "edit", None)
+        own = head.lower() in getattr(edit, "_base_commands", ())  # a whole word the window knows (PIE, not PIECES)
+        if found is None and not own:  # the start of a name: MEASURESEL
             spec = cad.resolve_command(text) or cad.resolve_command(head)
             found = runners.get(spec.name) if spec is not None and spec.name in cad.EXTRA_COMMANDS else None
         if found is None:

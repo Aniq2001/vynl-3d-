@@ -870,10 +870,14 @@ class FreeMoveTools:
             axis_lock = "z"
             alt_vertical = True
 
-        from .photo_grips import is_only_photo_grounds
+        from .photo_grips import is_only_photo_grounds, is_photo_ground
 
         in_plan = hasattr(self, "_in_plan") and self._in_plan(x, y)
-        has_models = bool(d.get("mids"))
+        # only models that really move in 3D turn Free 3D on: a flat ground photo stays on the ground and a locked
+        # one doesn't move, so a building chosen with its map photo still slides on the ground, not up off it
+        mids = d.get("mids") or ()
+        locked = self.project.locked_items()[1] if mids and hasattr(self.project, "locked_items") else set()
+        has_models = any(m not in locked and not is_photo_ground(self.project.model(m)) for m in mids)
         photo_only = is_only_photo_grounds(self.project, d.get("ids", ()), d.get("mids", ()))
         free_3d = has_models and bool(d.get("free_3d", self.is_free_3d())) and not in_plan and not photo_only
         snap_pos = None

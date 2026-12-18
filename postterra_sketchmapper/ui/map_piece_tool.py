@@ -1,0 +1,244 @@
+"""Copy Map Piece (a part of the main window): take a piece of the map as a picture, paste it on any face.
+
+* The tool (More › Copy Map Piece, the MAPPIECE command): click two corners on the map (a GeoTIFF / TIFF, an aerial
+  ground photo, the map plate): that rectangle of the map is copied. One click and a click on the same spot copies
+  the patch of one colour there instead (a roof seen from above).
+* The Paint Bucket: Alt+click (or the Eyedropper) on the map copies the patch of one colour under the click.
+* Then the Paint Bucket holds the piece: each face clicked takes it, fitted to that face, glued to its building
+  (map_piece.py). Moving, turning or copying the building keeps the same picture; Save and Open keep it too.
+  A 3D model clicked takes it stretched over the part, as any whole photo.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pyvista as pv
+
+from .. import map_piece as mp
+from .. import map_texture_copy as mtc
+from .section_box_part import add_tool
+
+MODE = "mappiece"
+LABEL = "Copy Map Piece"
+ICON = "map-piece"
+HINT = ("Copy Map Piece: click two corners on the map, or click twice on one spot to take the roof (the patch of one "
+        "colour) there · then click faces to paste it · Esc cancels")
+STEPS = ("Copy a piece of the map and paste it on faces: it stays on them when the building moves.",
+         ["Click one corner of the piece on the map (a GeoTIFF, a TIFF or the map plate).",
+          "Click the opposite corner: that piece is copied, and the Paint Bucket holds it.",
+          "Click any wall or roof: the piece is laid over that face. Move the building: the picture stays."],
+         ["Click twice on the same spot: the patch of one colour there is copied (a roof seen from above)",
+          "With the Paint Bucket, Alt+click on the map does the same",
+          "Ctrl+Z takes back a paste"])
+PREVIEW = "#f97316"
+SAME_SPOT = 0.6  # metres: a second click this close to the first takes the patch of one colour there
+LIFT = 0.05  # the rectangle is drawn this far above the map, so it shows
+
+
+class MapPiecePart:
+    _mpc_start = None  # (first corner (x, y, z), the map model clicked)
+    _map_piece = None  # the MapPiece the Paint Bucket holds
+
+    def _install_map_piece(self) -> tuple:
+        act = add_tool(self, MODE, LABEL, HINT, STEPS, ICON)
+        tools = self._menu_named("Tools")
+        acts = tools.actions()
+        copy_act = getattr(self, "copy_texture_act", None)
+        at = acts.index(copy_act) + 1 if copy_act in acts else len(acts)
+        tools.insertAction(acts[at] if at < len(acts) else None, act)
+
+        def run(text=""):
+            self._tool_chosen(MODE)
+            return self.click_mode == MODE
+
+        return [(MODE, "mapcopy mappiece", "Copy a piece of the map (two corners) and paste it on faces: it stays "
+                                           "on them when the building moves.", LABEL)], {MODE: run}
+
+    # ------------------------------------------------------------------ the piece
+    def take_map_piece(self, piece) -> bool:
+        """Make *piece* (a map_piece.MapPiece) the Paint Bucket's material: faces clicked next take it."""
+        if piece is None:
+            self._hint("There is no map there to copy: point at the map (a GeoTIFF, a TIFF or the map plate)")
+            return False
+        self._map_piece = piece
+        self._paint_projected_active = False
+        self._copied_texture = mtc.MapTextureSample(kind="material", label=piece.name, image=piece.image,
+                                                    tile=piece.size, fit=True)
+        self._set_material(piece.name, piece.image, tile=piece.size, fit=True)
+        if getattr(self, "click_mode", None) != "paint" and hasattr(self, "set_mode"):
+            self.set_mode("paint")
+        if hasattr(self, "_sync_copied_texture_ui"):
+            self._sync_copied_texture_ui()
+        w, h = piece.size
+        msg = (f"Copied a {w:.1f} × {h:.1f} m piece of {piece.source or 'the map'} · click any wall or roof to paste "
+               "it · it stays on the face when the building moves")
+        self.statusBar().showMessage(msg)
+        if hasattr(self, "cmd_bar"):
+            self.cmd_bar.log(msg)
+        note = getattr(self, "mat_note", None)
+        if note is not None:
+            note.setText(f"Painting with {piece.name}: click a wall or roof · it stays there when the building moves.")
+        return True
+
+    def map_piece_active(self) -> bool:
+        """Is the Paint Bucket holding a copied map piece now (not another material chosen since)?"""
+        piece = self._map_piece
+        custom = getattr(self, "_custom_texture", None)
+        src = getattr(self, "t_source", None)
+        return (piece is not None and custom is not None and custom[0] == piece.name and src is not None
+                and src.currentIndex() == src.count() - 1)
+
+    def copy_map_piece_at(self, pos, model=None) -> bool:
+        """Copy the patch of one colour round *pos* (x, y[, z]) on the map."""
+        p = np.asarray(pos, float)
+        return self.take_map_piece(mp.copy_piece_at(self.project, float(p[0]), float(p[1]), model))
+
+    def copy_map_piece(self, a, b, model=None) -> bool:
+        """Copy the rectangle of the map with opposite corners *a* and *b* ((x, y[, z]))."""
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        piece = mp.copy_piece(model, (a[0], a[1], b[0], b[1]), project=self.project)
+        return self.take_map_piece(piece)
+
+    # ------------------------------------------------------------------ the Paint Bucket pastes it
+    def _paint_map_piece(self, x, y) -> bool:
+        """A Paint Bucket click while it holds a map piece: the face clicked takes it (True when handled)."""
+        if not self.map_piece_active():
+            return False
+        hit = self._model_hit(x, y)
+        if hit is None:
+            ground = self._ground_map_hit_at(x, y) if hasattr(self, "_ground_map_hit_at") else None
+            self._hint("This is the map: click a wall or roof to paste the piece (Alt+click copies another piece)"
+                       if ground is not None else "Click a wall or roof of a building to paste the piece")
+            return True
+        if hit.get("mid") is not None:
+            m = self.project.model(hit["mid"])
+            if m is not None and mtc.is_ground_map_model(m):
+                self._hint("This is the map: click a wall or roof to paste the piece (Alt+click copies another piece)")
+                return True
+            return False  # a 3D model: painted with the whole picture, as any photo (the Paint Bucket's own way)
+        return self.paste_map_piece(hit)
+
+    def paste_map_piece(self, hit) -> bool:
+        """Lay the held piece over the face of building *hit* (a _model_hit result): one undo step."""
+        piece = self._map_piece
+        if piece is None or hit is None or hit.get("bid") is None:
+            return False
+        prj = self.project
+        bid = int(hit["bid"])
+        fk = hit.get("face_key") or prj.face_key_at(bid, hit["pos"], hit["normal"],
+                                                     roof_part=bool(hit.get("roof", False)))
+        if not fk:
+            self._hint("Click one face of the building (a wall or the roof)")
+            return True
+        try:
+            mp.paste_on_face(prj, bid, fk, piece)
+        except ValueError as e:
+            self._hint(str(e))
+            return True
+        if getattr(self, "edit_path", None) and hasattr(self, "_components_after_change"):
+            self._components_after_change()
+        self.render_model()
+        kind = prj._face_key_kind(bid, fk)
+        face = {"walls": "wall", "roof": "roof", "floor": "floor"}.get(kind, "face")
+        self.statusBar().showMessage(f"Pasted {piece.name} on the {face} of building #{bid} · it stays there when "
+                                     "the building moves (Ctrl+Z to undo)")
+        return True
+
+    def paste_texture_to_selection(self, bids=None, mids=None, *, surface: str = "roof") -> bool:
+        """Ctrl+Shift+V: with a map piece held, every roof face of the selected buildings takes it (one undo step);
+        else as before (ui/mappaint.py)."""
+        piece = self._map_piece
+        sample = getattr(self, "_copied_texture", None)
+        if not self.map_piece_active() or sample is None or sample.label != piece.name:
+            return super().paste_texture_to_selection(bids, mids, surface=surface)
+        if bids is None:
+            bids, _m = self._selection_with_groups()
+        prj = self.project
+        locked = prj.locked_items()[0]
+        todo = [(int(b), fk) for b in bids if prj.building(int(b)) is not None and int(b) not in locked
+                for fk, kind in prj.building_face_keys(int(b)) if kind == surface]
+        if not todo:
+            return super().paste_texture_to_selection(bids, mids, surface=surface)
+        prj.checkpoint()
+        done = 0
+        for bid, fk in todo:
+            try:
+                mp.paste_on_face(prj, bid, fk, piece, checkpoint=False, include_merged=False)
+                done += 1
+            except ValueError:
+                continue
+        self.render_model()
+        self.statusBar().showMessage(f"Pasted {piece.name} on {done} {surface} face{'s' if done != 1 else ''} · it "
+                                     "stays there when the buildings move (Ctrl+Z to undo)")
+        return done > 0
+
+    # ------------------------------------------------------------------ the tool's clicks
+    def _mpc_point(self, x, y):
+        """(point on the map, the map model) under the mouse, else (None, None)."""
+        hit = self._ground_map_hit_at(x, y) if hasattr(self, "_ground_map_hit_at") else None
+        if hit is None:
+            hit = self._model_hit(x, y)
+            if hit is None or hit.get("mid") is None or not mtc.is_ground_map_model(self.project.model(hit["mid"])):
+                return None, None
+        return np.asarray(hit["pos"], float)[:3], self.project.model(hit["mid"])
+
+    def _mpc_draw(self, a=None, b=None):
+        self.plotter.remove_actor("map_piece_rect", render=False)
+        if a is not None and b is not None:
+            z = max(float(a[2]), float(b[2])) + LIFT
+            ring = np.array([[a[0], a[1], z], [b[0], a[1], z], [b[0], b[1], z], [a[0], b[1], z], [a[0], a[1], z]])
+            self.plotter.add_mesh(pv.lines_from_points(ring), color=PREVIEW, line_width=3.0, name="map_piece_rect",
+                                  pickable=False, render=False, reset_camera=False, lighting=False)
+        self.plotter.render()
+
+    def _mpc_clear(self):
+        self._mpc_start = None
+        if getattr(self, "plotter", None) is not None:
+            self._mpc_draw()
+
+    def _mpc_click(self, x, y) -> bool:
+        p, model = self._mpc_point(x, y)
+        if p is None:
+            self._hint("Point at the map (a GeoTIFF, a TIFF or the map plate)")
+            return True
+        if self._mpc_start is None:
+            self._mpc_start = (p, model)
+            self._hint("Click the opposite corner of the piece · click the same spot again to take the roof there")
+            return True
+        a, model0 = self._mpc_start
+        self._mpc_clear()
+        if np.hypot(*(p[:2] - a[:2])) < SAME_SPOT:
+            return self.copy_map_piece_at(p, model0)
+        return self.copy_map_piece(a, p, model0)
+
+    # ------------------------------------------------------------------ the window's hooks
+    def _cad_click(self, x, y, ctrl=False) -> bool:
+        if super()._cad_click(x, y, ctrl):
+            return True
+        return self.click_mode == MODE and self._mpc_click(x, y)
+
+    def _su_draw_move(self, x, y) -> bool:
+        if self.click_mode != MODE:
+            return super()._su_draw_move(x, y)
+        if self._mpc_start is not None:
+            p, _m = self._mpc_point(x, y)
+            if p is not None:
+                a = self._mpc_start[0]
+                self._mpc_draw(a, p)
+                self.statusBar().showMessage(f"Copy Map Piece: {abs(p[0] - a[0]):.1f} × {abs(p[1] - a[1]):.1f} m · "
+                                             "click the opposite corner")
+        return True
+
+    def _su_tools_mode_changed(self, mode):
+        super()._su_tools_mode_changed(mode)
+        if mode != MODE and self._mpc_start is not None:
+            self._mpc_clear()
+
+    def escape_pressed(self):
+        if self._mpc_start is not None and getattr(self, "click_mode", None) == MODE:
+            self._mpc_clear()
+            self._hint(MODE)
+            return
+        super().escape_pressed()
+
+    def _tool_busy(self) -> bool:
+        return bool(super()._tool_busy() or self._mpc_start is not None)

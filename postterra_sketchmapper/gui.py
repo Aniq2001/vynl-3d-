@@ -6321,6 +6321,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             if was_pick and ok:
                 self.set_sample_pick_mode(False, quiet=True)
             return ok
+        if hasattr(self, "_paint_map_piece") and self._paint_map_piece(x, y):  # a copied map piece (ui/map_piece_tool.py)
+            return True
         clicked_st = self._sticker_at(x, y)
         hit = self._model_hit(x, y)
         if self.is_projected_map_paint_active():  # copied GeoTIFF/ground map or online map: projects onto roofs & 3D models

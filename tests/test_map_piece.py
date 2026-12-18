@@ -225,3 +225,82 @@ def test_save_and_open_keep_the_pasted_piece(site, tmp_path):
     # and it still stays when moved after opening
     back.move_items([b.id], [], -70.0, 3.0)
     assert np.allclose(_sorted_uv(back, b.id), before, atol=1e-6)
+
+
+# --------------------------------------------------------------------------- the window (offscreen)
+def _map_hit(gm, x, y):
+    return {"bid": None, "mid": gm.id, "pos": np.array([x, y, 0.005]), "normal": np.array([0.0, 0.0, 1.0]),
+            "obj": None, "part": 0, "roof": False}
+
+
+def _roof_hit(b):
+    x0, y0, x1, y1 = b.polygon.bounds
+    return {"bid": b.id, "mid": None, "pos": np.array([(x0 + x1) / 2, (y0 + y1) / 2, b.roof_z]),
+            "normal": np.array([0.0, 0.0, 1.0]), "roof": False}
+
+
+@pytest.fixture()
+def window(qapp, tmp_path):
+    from postterra_sketchmapper.gui import MainWindow
+
+    win = MainWindow()
+    win.synchronous = True
+    win._may_close = lambda: True
+    gm = _add_geotiff_ground_model(win.project, tmp_path, lock_group=True)
+    b = win.project.add_building(box(-8.0, -5.0, 8.0, 5.0), height=6.0, base_z=0.0)
+    win.project.build_3d()
+    win._after_model_change()
+    yield win, gm, b
+    win.close()
+
+
+def test_window_alt_click_on_the_map_then_click_a_roof(window):
+    win, gm, b = window
+    win.set_mode("paint")
+    assert win.sample_material(_map_hit(gm, 10.0, 10.0)) is True  # Alt+click in the green quarter
+    assert win.map_piece_active()
+    assert win.click_mode == "paint"
+    _assert_close_rgb(win._map_piece.image.reshape(-1, 3).mean(axis=0), GREEN, tol=20.0, label="copied")
+    steps = len(win.project._undo)
+    assert win.paste_map_piece(_roof_hit(b)) is True
+    assert len(win.project._undo) == steps + 1
+    fk = _roof_key(win.project, b.id)
+    tex = win.project.building_face_textures[b.id][fk]
+    assert mp.is_pinned(tex)
+    before = _sorted_uv(win.project, b.id)
+    win.project.move_items([b.id], [], 25.0, 30.0)
+    win._after_model_change()
+    assert np.allclose(_sorted_uv(win.project, b.id), before, atol=1e-6)
+    _assert_close_rgb(_drawn(win.project, b.id)[0][2].reshape(-1, 3).mean(axis=0), GREEN, tol=20.0,
+                      label="after the move")
+    win.undo()
+    win.undo()
+    assert fk not in win.project.building_face_textures.get(b.id, {})
+
+
+def test_window_tool_two_corners_and_ctrl_shift_v(window):
+    win, gm, b = window
+    assert win.run_command("MAPPIECE") is True
+    assert win.click_mode == "mappiece"
+    assert win.copy_map_piece((-18.0, -2.0, 0.0), (-2.0, -18.0, 0.0), gm) is True  # the blue quarter
+    assert win.map_piece_active() and win.click_mode == "paint"
+    assert win._map_piece.size == pytest.approx((16.0, 16.0))
+    _assert_close_rgb(win._map_piece.image.reshape(-1, 3).mean(axis=0), BLUE, label="rectangle")
+    win._select_building(b.id)
+    assert win.paste_texture_to_selection() is True
+    fk = _roof_key(win.project, b.id)
+    assert mp.is_pinned(win.project.building_face_textures[b.id][fk])
+    # choosing another material: the Paint Bucket no longer holds the piece, and paints as before
+    win._set_material("Brick")
+    assert not win.map_piece_active()
+
+
+def test_window_paint_click_on_the_map_only_hints(window):
+    win, gm, b = window
+    win.set_mode("paint")
+    win.copy_map_piece_at((10.0, 10.0), gm)
+    win._model_hit = lambda x, y: None
+    win._ground_map_hit_at = lambda x, y: _map_hit(gm, 0.0, 0.0)
+    steps = len(win.project._undo)
+    assert win._paint_map_piece(5, 5) is True
+    assert len(win.project._undo) == steps

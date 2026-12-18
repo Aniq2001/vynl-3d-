@@ -726,6 +726,9 @@ class MapPaintTools:
             if m is None:
                 return False
             if mtc.is_ground_map_model(m):
+                # the piece of the map clicked, as a picture of its own: pasted on faces it stays when they move
+                if hasattr(self, "copy_map_piece_at") and self.copy_map_piece_at(hit["pos"], m):
+                    return True
                 sample = mtc.sample_from_ground_model(m)
                 if sample is not None:
                     self._activate_copied_sample(sample, sync_bucket=True)

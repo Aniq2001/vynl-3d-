@@ -38,6 +38,8 @@ class IngeSection:
         return np.asarray(p, float), np.array([0.0, 0.0, up])
 
     def _begin_section_drag(self, x, y):
+        if getattr(self, "click_mode", None) != "section":
+            return super()._begin_section_drag(x, y)
         got = self._ig_sec_at(x, y)
         if got is None:
             self._hint(HINT)

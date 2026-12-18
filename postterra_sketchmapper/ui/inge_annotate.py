@@ -87,10 +87,13 @@ class IngeAnnotate:
         point, info = self._ig_tx_target(x, y)
         if point is None:
             return False
-        if info is None:
-            p = np.asarray(point, float)[:3]
-            info = {"anchor": p.tolist(), "text": f"({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f})", "auto_kind": "note",
-                    "normal": None}
+        if info is not None:  # on a corner, an edge or a face: sketchtools' first click (its length, area ...)
+            ok = super()._text_at(x, y)
+            self._hint(TEXT_STARTED)
+            return ok
+        p = np.asarray(point, float)[:3]  # empty space: the point's coordinates
+        info = {"anchor": p.tolist(), "text": f"({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f})", "auto_kind": "note",
+                "normal": None}
         from .. import section_fill
 
         anchor = np.asarray(info["anchor"], float)
@@ -128,7 +131,7 @@ class IngeAnnotate:
     def _text_callout_commit(self, leader_end=None, exact=False) -> bool:
         pending = getattr(self, "_text_callout_pending", None)
         if pending is None:
-            return False
+            return super()._text_callout_commit(leader_end)
         self._text_callout_pending = None
         for name in ("preview", "preview_label"):
             self.plotter.remove_actor(name, render=False)

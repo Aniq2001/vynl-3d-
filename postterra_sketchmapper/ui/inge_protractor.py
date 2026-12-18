@@ -52,6 +52,8 @@ class IngeProtractor:
         from .sketchup_tools import signed_angle
 
         st = self._su_state
+        if getattr(self, "click_mode", None) != "protractor" or st is None:
+            return super()._protractor_angle(q)
         n = np.asarray(st.get("n", (0.0, 0.0, 1.0)), float)[:3]
         if abs(n[2]) >= 0.999 and st.get("u3") is None:
             a = signed_angle(st["u"], q[:2] - st["c"][:2])

@@ -313,6 +313,11 @@ def load_any(path):
     """A .skp file as a MeshModel, trying the readers in turn: skp_native (2021+ files), then OpenSKP (any version),
     then Trimble's SDK, only when it is set up and both built-in readers could not follow the file.
 
+    A 2021+ file with textured materials (skp_native.has_textures) goes to OpenSKP first, as skp_native reads colours
+    only. When OpenSKP can't read all of it (an error, only part of the file, not enough memory, no faces), skp_native
+    reads the whole file and the model's note says its textures came in as plain colours; OpenSKP is not tried again.
+    Only when skp_native fails too does what OpenSKP read in part come in (or its "No faces found" is raised).
+
     Whatever stops skp_native (its own SkpFormatError, or a damaged archive: BadZipFile, zlib.error, OSError ...) goes
     on to OpenSKP, and then the SDK. Only MemoryError and skp_native's "No faces found" ValueError (the file really has
     nothing visible) pass straight up; so does OpenSKP's ValueError. When every reader fails, raises
@@ -321,21 +326,50 @@ def load_any(path):
 
     name = Path(path).name
     reason = ""
-    if skp_native.can_read(path):
+    native = skp_native.can_read(path)
+    tried = False  # OpenSKP has read this file already (a textured 2021+ one): not again
+    part = None  # what OpenSKP read of it, when it could read only part of it
+    no_faces = None  # OpenSKP found nothing visible in it: raised if skp_native can't read it either
+    left_out = ""  # why its textures come in as plain colours
+    if native and skp_native.has_textures(path):
+        tried = True
         try:
-            return skp_native.load(path)
+            model = load(path)
+        except MemoryError:
+            left_out = "not enough memory to read them"
+        except SkpOpenError as e:
+            reason, left_out = str(e), "their reader could not follow this file"
+        except ValueError as e:
+            no_faces, left_out = e, "their reader found no faces"
+        else:
+            if not model.note:
+                return model
+            part, left_out = model, "their reader could read only part of this file"
+        log.warning("%s: textures left out (%s); reading it again with skp_native.", name, reason or left_out)
+    if native:
+        try:
+            model = skp_native.load(path)
         except MemoryError:
             raise
         except ValueError as e:
             if str(e).startswith("No faces found"):
                 raise
-            reason = _reason(e)
+            reason = reason or _reason(e)
         except Exception as e:  # SkpFormatError, or a damaged archive
-            reason = _reason(e)
-    try:
-        return load(path)
-    except SkpOpenError as e:
-        reason = str(e)
+            reason = reason or _reason(e)
+        else:
+            if left_out:
+                model.note = "; ".join(t for t in (model.note, f"textures came in as plain colours: {left_out}") if t)
+            return model
+    if part is not None:
+        return part
+    if no_faces is not None:
+        raise no_faces
+    if not tried:
+        try:
+            return load(path)
+        except SkpOpenError as e:
+            reason = str(e)
     sdk = "Trimble's SketchUp C SDK can try it too (optional: ☰ File → SketchUp files…)."
     if skp.find_dll() is not None:
         try:

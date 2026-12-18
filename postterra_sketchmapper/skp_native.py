@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 import struct
 import zipfile
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -53,6 +54,21 @@ def can_read(path) -> bool:
             return "model.dat" in z.namelist()
     except (OSError, zipfile.BadZipFile):
         return False
+
+
+def has_textures(path) -> bool:
+    """True for a SketchUp 2021+ file with a textured material (its materials/<name>/material.xml says
+    hasTexture="1"). This reader brings those in as their colour; skp_open reads their pictures. False when the file
+    is older, or its materials can't be read."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            for name in z.namelist():
+                if name.startswith("materials/") and name.endswith("/material.xml"):
+                    if re.search(rb'\bhasTexture="1"', z.read(name)):
+                        return True
+    except (OSError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError):
+        pass
+    return False
 
 
 # --------------------------------------------------------------------------- records

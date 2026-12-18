@@ -12,7 +12,9 @@ from skp_helpers import DATA  # noqa: E402
 from postterra_sketchmapper import features, skp, skp_native, skp_open  # noqa: E402
 from postterra_sketchmapper.project import Project  # noqa: E402
 
-CHURCH = Path.home() / "Downloads" / "Telegram Desktop" / "ST_PETER_CHURCH.skp"
+CHURCH = next((p for p in (Path.home() / "Downloads" / "Telegram Desktop" / "ST_PETER_CHURCH.skp",
+                            Path("D:/tele download/ST_PETER_CHURCH.skp")) if p.is_file()),
+              Path.home() / "Downloads" / "Telegram Desktop" / "ST_PETER_CHURCH.skp")
 SENTINEL = object()
 
 
@@ -66,7 +68,7 @@ def test_switch_on_an_old_file_opens_without_the_sdk(on, no_sdk):
     assert sum(len(p.faces) for p in m.parts) > 0
 
 
-def test_2021_files_still_go_through_skp_native(on, monkeypatch):
+def test_2021_files_with_no_textures_still_go_through_skp_native(on, monkeypatch):
     monkeypatch.setattr(skp_open, "load", fail)
     calls = spy(monkeypatch, skp_native, "load")
     assert skp.load_skp(DATA / "nesting_2021.skp").parts
@@ -155,13 +157,14 @@ def test_an_empty_file_says_it_has_no_faces(on, no_sdk):
 
 
 @pytest.mark.skipif(not CHURCH.is_file(), reason="the user's own SketchUp 2024 file is not on this computer")
-def test_st_peter_opens_through_skp_native_with_no_extra_work(on, monkeypatch):
-    monkeypatch.setattr(skp_open, "load", fail)
-    calls = spy(monkeypatch, skp_native, "load")
+def test_st_peter_opens_with_its_textures_read_once(on, monkeypatch):
+    monkeypatch.setattr(skp_native, "load", fail)  # textured, so OpenSKP reads it, and only OpenSKP
+    calls = spy(monkeypatch, skp_open, "load")
     t0 = time.perf_counter()
     m = skp.load_skp(CHURCH)
-    assert len(calls) == 1 and calls[0][1] - t0 < 0.05
+    assert len(calls) == 1 and calls[0][1] - t0 < 0.05 and m.note == ""
     assert sum(len(p.faces) for p in m.parts) > 4_000_000
+    assert sum(1 for p in m.parts if p.image is not None and p.uv is not None) >= 10
 
 
 # --------------------------------------------------------------------------- importing in the window

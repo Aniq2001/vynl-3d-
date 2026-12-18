@@ -6,7 +6,8 @@ IngeTrazo is GPL, only what its tool does on screen was looked at.
 * A tap of **Ctrl cycles** guide lines -> guide points -> measure only -> guide lines, with "Guides: guide lines",
   "Guides: guide points", "Guides: off - measure only".
 * In **guide points** the second click leaves a guide point wherever it is.
-* Started on open space (not an edge or a corner), the second click only measures, as in IngeTrazo.
+* Started on open space (not an edge or a corner), or from a corner to a corner, the second click only measures, as in
+  IngeTrazo.
 """
 from __future__ import annotations
 
@@ -39,7 +40,17 @@ class IngeTape:
         return self._guide_mode
 
     def _guide_click(self, x, y) -> bool:
+        tape = getattr(self, "click_mode", None) == "tape"
+        if tape and self._guide is None and self._tape_start is not None:
+            return False  # the second click of a plain measurement (gui._tape_at)
         first = self._guide is None or self._tape_start is None
+        g = self._guide
+        if (not first and getattr(self, "click_mode", None) == "tape" and self._ig_tape == "lines"
+                and isinstance(g, dict) and g.get("kind") == "point"):
+            p = self._tape_point(x, y)
+            if p is not None and self._ig_on_corner(np.asarray(p, float), x, y):
+                self._guide = None  # from a corner to a corner: it only measures
+                return False
         if first and getattr(self, "click_mode", None) == "tape" and self._ig_tape == "points":
             p = self._tape_point(x, y)
             if p is None:
@@ -61,4 +72,4 @@ class IngeTape:
             near = self._edge_near(np.asarray(p, float)[:2], self._pick_tolerance((x, y)), z=float(p[2]))
         except Exception:  # noqa: BLE001 (no corner known: as a corner, so the guide stays)
             return True
-        return near is not None
+        return near is not None and near[1] is None  # (a, None, z): a corner

@@ -144,13 +144,10 @@ def test_classify_face_line_snap_snaps_to_guide_intersection_point_and_line():
 # ------------------------------------------------------------------ 2. Horizontal & vertical wall ruler guides
 def test_horizontal_wall_guide_from_bottom_edge_and_typed_height(wall_win):
     win, _bid = wall_win
-    # Default _guide_mode must remain False (selftest_more compatibility)
-    assert win._guide_mode is False
     win.set_mode("tape")
     assert "Wall & Ground Ruler Guides" in win.statusBar().currentMessage() or "Wall & Ground Ruler Guides" in win.tool_actions["tape"].toolTip()
 
-    win.toggle_guide_mode()
-    assert win._guide_mode is True
+    assert win._guide_mode is True  # the Tape starts with guide lines (ui/inge_tape.py)
 
     # Click bottom horizontal edge of south wall at x = 4.0 m, z = 0.0 m
     assert win.click_at(400, 0)
@@ -166,8 +163,7 @@ def test_horizontal_wall_guide_from_bottom_edge_and_typed_height(wall_win):
 
 def test_vertical_wall_guide_from_left_vertical_edge_and_typed_offset(wall_win):
     win, _bid = wall_win
-    win.set_mode("tape")
-    win.toggle_guide_mode()
+    win.set_mode("tape")  # (guide lines from the start: ui/inge_tape.py)
 
     # Click left vertical edge of south wall at x = 0.0 m, z = 2.5 m (well away from corners z=0 and z=6)
     assert win.click_at(0, 250)
@@ -191,8 +187,7 @@ def test_vertical_wall_guide_from_left_vertical_edge_and_typed_offset(wall_win):
 
 def test_corner_click_still_creates_guide_point(wall_win):
     win, _bid = wall_win
-    win.set_mode("tape")
-    win.toggle_guide_mode()
+    win.set_mode("tape")  # (guide lines from the start: ui/inge_tape.py)
 
     # Click very close to bottom-left 3D corner (0, 0, 0) -> must start a Guide Point, not a line3d
     assert win.click_at(5, 5)
@@ -201,8 +196,7 @@ def test_corner_click_still_creates_guide_point(wall_win):
 
 def test_parallel_guides_pulled_from_existing_horizontal_and_vertical_wall_guides(wall_win):
     win, _bid = wall_win
-    win.set_mode("tape")
-    win.toggle_guide_mode()
+    win.set_mode("tape")  # (guide lines from the start: ui/inge_tape.py)
 
     # Create first horizontal wall guide at z = 1.0 m
     assert win.click_at(500, 0)

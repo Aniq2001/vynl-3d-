@@ -3367,16 +3367,14 @@ def check_sketchup_repeats_paint_keys_and_guides(win, files):
     win.undo()
     assert roof(c.id) is None, "one undo did not take the Ctrl+Shift paint back"
 
-    # Tape Measure guides: tap Ctrl, then from a's south edge a guide 5 m south, from its west edge one 4 m west
+    # Tape Measure guides (guide lines from the start, as IngeTrazo's): from a's south edge a guide 5 m south, from its
+    # west edge one 4 m west
     win.set_mode("tape")
     win.standard_view("Top")
     _settle()
     win.delete_guides()
     win.snap.setCurrentIndex(0)  # no grid snap: only the guides pull the points
-    for kind in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease):
-        QtWidgets.QApplication.sendEvent(win.plotter.interactor, QtGui.QKeyEvent(kind, Qt.Key_Control,
-                                                                                 Qt.ControlModifier))
-    assert win._guide_mode, "a tap of Ctrl in Measure did not turn guides on"
+    assert win._guide_mode, "the Tape did not start with guide lines (ui/inge_tape.py)"
     click((3, 0.1, 3))
     assert win._guide is not None and win._guide["kind"] == "line", "a click by an edge did not start a guide line"
     _vtk_hover(win, px((3, -3, 0)))

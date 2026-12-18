@@ -22,7 +22,7 @@ class PhotoLayers:
         """Give every ground photo's surfaces a depth layer by size; returns the model ids, back to front."""
         mids = getattr(self, "_model_mids", None)
         actors = getattr(self, "model_actors", None)
-        if not mids or not actors or len(mids) != len(actors):
+        if not mids or not actors:  # 3D lines' actors come after the surfaces' (ui/more_drawing.py): zip pairs these
             return []
         prj = self.project
         test = getattr(self, "_is_ground_model", None)

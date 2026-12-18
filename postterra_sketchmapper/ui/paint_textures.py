@@ -47,9 +47,12 @@ class PaintTexturesPart:
         note.setProperty("muted", True)
         v.addWidget(lst)
         v.addWidget(note)
+        box.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Maximum)  # the Scene list keeps the room
         self._ptx_note = note
         idx = lay.indexOf(tree)
         lay.insertWidget(idx + 1 if idx >= 0 else lay.count(), box)
+        if idx >= 0:
+            lay.setStretchFactor(tree, 1)
         box.setVisible(False)
         self._ptx_box, self._ptx_list = box, lst
         return [], {}
@@ -61,7 +64,7 @@ class PaintTexturesPart:
 
     def _ptx_show(self, on: bool):
         box = self._ptx_box
-        if box is not None and box.isVisible() != bool(on):
+        if box is not None and box.isHidden() == bool(on):  # isHidden: its own flag (isVisible needs the window shown)
             box.setVisible(bool(on))
 
     # ------------------------------------------------------------------ each copy is kept

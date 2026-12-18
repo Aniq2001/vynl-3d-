@@ -234,3 +234,20 @@ def test_over_the_map_with_hills_the_strip_takes_its_heights(win):
     W, _F = road.world_mesh()
     assert np.allclose(W[:, 2], 0.05 * W[:, 0] + 2.0 + geopath.LIFT, atol=1e-6)
     assert poly.area == pytest.approx(30.0, rel=0.01)
+
+
+def test_push_pull_raises_the_strip_like_any_drawn_face(win):
+    prj = win.project
+    win.set_mode("geopath")
+    for p in [(0, 0), (12, 0)]:
+        _click(win, p)
+    win._cmd_submit("")
+    road, = _roads(win)
+    win.set_mode("pushpull")
+    n = len(prj._undo)
+    assert win._begin_drag(*_px(win, (6, 1, 0)))
+    win._drag_update(*_px(win, (6, 1, 2)))
+    win._end_drag()
+    assert len(prj._undo) == n + 1 and prj.model(road.id) is None and len(prj.buildings) == 1
+    b = prj.buildings[0]
+    assert b.area == pytest.approx(36.0, rel=0.01) and b.height > 0.5

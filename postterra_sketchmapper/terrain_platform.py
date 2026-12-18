@@ -110,8 +110,9 @@ def _clean_points(raw) -> list:
         return []
     try:
         P = np.asarray(raw, float).reshape(-1, 3)
-    except (TypeError, ValueError):
-        return []
+    except (TypeError, ValueError):  # a damaged point: the others are kept
+        P = np.array([q for row in raw if isinstance(row, (list, tuple)) and len(row) == 3
+                      and None not in (q := [_num(v) for v in row])], float).reshape(-1, 3)
     P = P[np.isfinite(P).all(axis=1)]
     return [[_round(x), _round(y), _round(z)] for x, y, z in P]
 

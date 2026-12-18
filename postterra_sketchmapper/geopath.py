@@ -7,8 +7,9 @@ with square ends and mitred corners (a very sharp turn is cut off). It is one fa
 
 Heights: with no terrain the strip lies level at the height it is given. Over a terrain or a map with hills
 (*heights*(xy) says how high the surface is, NaN where there is none) each corner sits just over the surface; when they
-all still lie in one plane (a level or evenly sloping terrain) the strip is a flat face, else it follows the surface in
-small steps (a face that bends, which Paint and the Eraser take as any face)."""
+all still lie in one plane (a level or evenly sloping terrain) the strip is a flat face, else it is cut where the
+terrain's triangles meet and lies on each of them (a face that bends, which Paint and the Eraser take as any face).
+Where there is no terrain under a part of the strip, that part lies level at the height given."""
 from __future__ import annotations
 
 import math
@@ -154,6 +155,43 @@ class Surface:
             out[got] = best[got]
         return out
 
+    def ray_hit(self, origin, way):
+        """(distance, point) where the ray from *origin* along *way* first meets the surface; None if it misses."""
+        if self.tree is None:
+            return None
+        o, d = np.asarray(origin, float), np.asarray(way, float)
+        zlo, zhi = float(self.T[:, :, 2].min()), float(self.T[:, :, 2].max())
+        if abs(d[2]) > 1e-12:  # only where the ray is as high as the surface
+            t0, t1 = sorted(((zlo - 1e-6 - o[2]) / d[2], (zhi + 1e-6 - o[2]) / d[2]))
+        elif zlo - 1e-6 <= o[2] <= zhi + 1e-6:
+            t0, t1 = 0.0, 1e7
+        else:
+            return None
+        t0, t1 = max(t0, 0.0), min(t1, 1e7)
+        if t1 < t0:
+            return None
+        a, b = (o + d * t0)[:2], (o + d * t1)[:2]
+        span = shapely.LineString([a, b]) if np.linalg.norm(b - a) > 1e-9 else shapely.Point(a)
+        idx = self.tree.query(span)
+        if not len(idx):
+            return None
+        T = self.T[idx]  # Moller and Trumbore, for all of them at once
+        e1, e2 = T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
+        p = np.cross(d, e2)
+        det = (e1 * p).sum(axis=1)
+        ok = np.abs(det) > 1e-12
+        inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+        s = o - T[:, 0]
+        u = (s * p).sum(axis=1) * inv
+        q = np.cross(s, e1)
+        v = (q * d).sum(axis=1) * inv
+        t = (e2 * q).sum(axis=1) * inv
+        good = ok & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9) & (t > 0)
+        if not good.any():
+            return None
+        t = float(t[good].min())
+        return t, o + d * t
+
     def cover(self, poly) -> tuple:
         """([(piece of *poly*, the (3, 3) triangle it lies on)], the triangles' plan area together, or None)."""
         if self.tree is None:
@@ -181,6 +219,11 @@ class Heights:
             z = s.z_at(xy)
             out = z if out is None else np.where(np.isnan(out), z, out)
         return out
+
+    def ray_hit(self, origin, way):
+        """The nearest point where the ray meets one of the surfaces; None if it misses them all."""
+        hits = [h for h in (s.ray_hit(origin, way) for s in self.surfaces) if h is not None]
+        return min(hits, key=lambda h: h[0])[1] if hits else None
 
 
 def heights_of(surfaces) -> Heights | None:
@@ -310,14 +353,19 @@ def make_strip(points, width: float = DEFAULT_WIDTH, heights=None, z: float = 0.
     return out
 
 
-def add_geopath(prj, points, width: float = DEFAULT_WIDTH, heights=None, z: float = 0.0, lift: float = LIFT,
-                step: float = STEP) -> tuple:
-    """(the strip's face model, its centre line model, make_strip's answer), added to *prj* (no undo step of their
-    own)."""
-    s = make_strip(points, width, heights, z, lift, step)
+def add_strip(prj, s: dict) -> tuple:
+    """(face model, centre line model) of make_strip's answer *s*, added to *prj* (no undo step of their own)."""
     if s["plane"] is not None:
         face = face_make.add_face(prj, s["plane"], s["flat"], name=NAME)
     else:
         face = prj._add_geo_model(NAME, s["parts"], face_make.SOURCE)
     line = ln.add_lines(prj, [(s["centre"], False)], name=LINE_NAME)
-    return face, line, s
+    return face, line
+
+
+def add_geopath(prj, points, width: float = DEFAULT_WIDTH, heights=None, z: float = 0.0, lift: float = LIFT,
+                step: float = STEP) -> tuple:
+    """(the strip's face model, its centre line model, make_strip's answer), added to *prj* (no undo step of their
+    own)."""
+    s = make_strip(points, width, heights, z, lift, step)
+    return (*add_strip(prj, s), s)

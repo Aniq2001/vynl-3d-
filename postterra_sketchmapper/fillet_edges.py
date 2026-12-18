@@ -27,6 +27,7 @@ SEGMENTS = 6  # flat pieces of the round, unless the user types another number (
 MOST_SEGMENTS = 64
 FIND_TOL = 1e-4  # m: an edge's end given as a point is the vertex this near it
 FLAT_DEG = 1.0  # faces meeting flatter than this have no edge to round
+SMOOTH_DEG = 30.5  # an edge goes on round a corner where the faces beside it turn by no more than this
 SAME = 1e-6  # m: two points this near are one (solid.WELD)
 TOO_BIG = "The radius is too big for that edge: the round runs past the faces' other edges. Try a smaller one."
 
@@ -39,8 +40,8 @@ def _unit(v) -> np.ndarray:
 
 # ---------------------------------------------------------------------------------------------- finding edges
 def find_edge(s: Solid, a, b, tol: float = FIND_TOL):
-    """(i, j): the edge of *s* from the vertex at point *a* to the one at *b*; else the longest edge lying on the line
-    a-b between them (an edge cut shorter by an earlier rounding); None if there is none."""
+    """(i, j): the edge of *s* from the vertex at point *a* to the one at *b*; else the edge on the line a-b that covers
+    most of it (an edge cut shorter by an earlier rounding, or a piece of a longer one); None if there is none."""
     V = s.vertices
     a, b = np.asarray(a, float)[:3], np.asarray(b, float)[:3]
     edges = s.edges()
@@ -60,8 +61,8 @@ def find_edge(s: Solid, a, b, tol: float = FIND_TOL):
         p, q = V[i], V[j]
         tp, tq = float((p - a) @ d) / L2, float((q - a) @ d) / L2
         off = max(float(np.linalg.norm(a + tp * d - p)), float(np.linalg.norm(a + tq * d - q)))
-        if off <= tol and -1e-6 <= min(tp, tq) and max(tp, tq) <= 1 + 1e-6:
-            size = abs(tq - tp)
+        size = min(1.0, max(tp, tq)) - max(0.0, min(tp, tq))  # how much of a-b it covers
+        if off <= tol and size > 1e-9:
             if best is None or size > best[0]:
                 best = (size, (int(i), int(j)) if tp <= tq else (int(j), int(i)))
     return None if best is None else best[1]
@@ -159,9 +160,10 @@ def _chain(s: Solid, i: int, j: int, owner: dict, at: dict) -> dict:
     return {"chain": chain, "a": a, "b": b, "f1": f1, "f2": f2, "d": _unit(V[b] - V[a])}
 
 
-def _run(s: Solid, i: int, j: int, owner: dict) -> list:
-    """The edge i-j and the edges going on along its straight line between faces on the same two planes (a wall split
-    by a line drawn across it): [(a, b)], each along i-j's way."""
+def _run(s: Solid, i: int, j: int, owner: dict, at: dict) -> list:
+    """The edge i-j and the edges it goes on into: along its straight line between faces on the same two planes (a
+    wall split by a line drawn across it), and on round a corner that is rounded already (a turn of at most SMOOTH_DEG
+    between the faces beside it, or a softened seam), until a sharp corner. [(a, b)], each the run's way round."""
     f1, f2 = owner.get((i, j)), owner.get((j, i))
     if f1 is None or f2 is None:
         return [(i, j)]
@@ -170,6 +172,9 @@ def _run(s: Solid, i: int, j: int, owner: dict) -> list:
     for a, b in s.edges():
         nbrs.setdefault(a, []).append(b)
         nbrs.setdefault(b, []).append(a)
+    soft = {k for k, kind in (s.marks or {}).items() if kind == "soft"}
+    smooth = math.cos(math.radians(SMOOTH_DEG))
+    flat = math.cos(math.radians(FLAT_DEG))
 
     def offset(f):
         return float(N[f] @ V[s.faces[f][0][0]])
@@ -177,26 +182,43 @@ def _run(s: Solid, i: int, j: int, owner: dict) -> list:
     def same(f, g):
         return float(N[f] @ N[g]) > 1 - 1e-9 and abs(offset(f) - offset(g)) < 1e-6
 
-    d = _unit(V[j] - V[i])
+    def going_on(v, came, c1, c2, forward):
+        """(next vertex, its piece, its two faces) where the run goes on at *v*, or None."""
+        d = _unit(V[v] - V[came]) if forward else _unit(V[came] - V[v])
+        for x in nbrs.get(v, []):
+            if x == came:
+                continue
+            pair = (v, x) if forward else (x, v)
+            g1, g2 = owner.get(pair), owner.get(pair[::-1])
+            if g1 is None or g2 is None or float(N[g1] @ N[g2]) > flat:
+                continue
+            u = _unit(V[pair[1]] - V[pair[0]])
+            if np.linalg.norm(np.cross(u, d)) < 1e-6 and float(u @ d) > 0 and same(g1, c1) and same(g2, c2):
+                return x, pair, (g1, g2)  # straight on
+            if len(set(at.get(v, []))) != 3 or float(u @ d) <= 0 or not (g1 == c1 or g2 == c2):
+                continue
+            o1, o2 = (c2, g2) if g1 == c1 else (c1, g1)  # the faces that turn the corner
+            third = [w for w in nbrs.get(v, []) if w not in (came, x)]
+            seam = len(third) == 1 and mark_key(V[v], V[third[0]]) in soft
+            if float(N[o1] @ N[o2]) >= smooth or seam:
+                return x, pair, (g1, g2)  # round a rounded corner
+        return None
+
     out, used = [(i, j)], {i, j}
-    for step in (d, -d):
-        v = j if step is d else i
-        while True:
-            found = None
-            for x in nbrs.get(v, []):
-                u = V[x] - V[v]
-                if x in used or float(u @ step) <= 0 or np.linalg.norm(np.cross(_unit(u), step)) > 1e-6:
-                    continue
-                pair = (v, x) if step is d else (x, v)
-                g1, g2 = owner.get(pair), owner.get(pair[::-1])
-                if g1 is not None and g2 is not None and same(g1, f1) and same(g2, f2):
-                    found = (x, pair)
-                    break
-            if found is None:
+    for forward in (True, False):
+        v, came, faces = (j, i, (f1, f2)) if forward else (i, j, (f1, f2))
+        for _ in range(len(V)):
+            got = going_on(v, came, *faces, forward)
+            if got is None:
                 break
-            v, pair = found
-            used.add(v)
+            x, pair, faces = got
+            if pair in out:
+                break
             out.append(pair)
+            if x in used:  # all the way round
+                break
+            used.add(x)
+            came, v = v, x
     return out
 
 
@@ -214,7 +236,7 @@ def _plan(s: Solid, edges, r: float, k: int) -> dict:
         ij = find_edge(s, pa, pb)
         if ij is None:
             raise FaceError("That line isn't an edge of the building any more.")
-        for piece in _run(s, *ij, owner):
+        for piece in _run(s, *ij, owner, at):
             e = _chain(s, *piece, owner, at)
             key = frozenset(e["chain"])
             if key in seen:
@@ -382,24 +404,38 @@ def fillet_solid(s: Solid, edges, r: float, k: int = SEGMENTS) -> Solid:
     return Solid(out.vertices, out.faces, s.zones, marks or None)
 
 
-def fillet_building(prj, bid: int, edges, r: float, k: int = SEGMENTS):
-    """Round *edges* of building *bid* (one undo step). A plain block becomes faces first; a copy of a component is
-    made unique first, so the other copies stay as they were. Returns the building; raises ValueError (FaceError)
-    before anything changes."""
+def fillet_building(prj, bid: int, edges, r: float, k: int = SEGMENTS, made=None):
+    """Round *edges* of building *bid* (one undo step). Returns the building; see fillet_buildings."""
+    fillet_buildings(prj, {int(bid): edges}, r, k, made)
+    return prj.building(int(bid))
+
+
+def fillet_buildings(prj, edges_of: dict, r: float, k: int = SEGMENTS, made=None) -> list:
+    """Round the edges of several buildings ({building id: [(point a, point b)]}) by radius *r* in *k* pieces, all in
+    one undo step. A plain block becomes faces first; a copy of a component is made unique first, so the other copies
+    stay as they were. *made*: {building id: its new Solid} worked out already (the tool's preview). Returns the
+    building ids; raises ValueError (FaceError, with a sentence for the user) before anything changes."""
     from .project import _solid_of
     from .solid_ops import _OneStep, _unique_for
 
-    b = prj.building(int(bid))
-    if b is None:
-        raise ValueError("There is no such building.")
-    label = f"'{b.name}'" if b.name else f"Building #{b.id}"
-    if b.id in prj.locked_items()[0]:
-        raise ValueError(f"{label} is locked (its tag or its group): unlock it first.")
-    new = fillet_solid(_solid_of(b), edges, r, k)
+    locked = prj.locked_items()[0]
+    new = {}
+    for bid, edges in edges_of.items():
+        b = prj.building(int(bid))
+        if b is None:
+            raise ValueError("There is no such building.")
+        label = f"'{b.name}'" if b.name else f"Building #{b.id}"
+        if b.id in locked:
+            raise ValueError(f"{label} is locked (its tag or its group): unlock it first.")
+        got = (made or {}).get(b.id)
+        new[b.id] = got if got is not None else fillet_solid(_solid_of(b), edges, r, k)
+    if not new:
+        raise ValueError("Pick an edge of a building to round.")
     with _OneStep(prj):
-        _unique_for(prj, [b.id])
-        prj._face_edit(b.id, lambda _s: new)
-    return prj.building(b.id)
+        _unique_for(prj, list(new))
+        for bid, s in new.items():
+            prj._face_edit(bid, lambda _s, s=s: s)
+    return list(new)
 
 
 def radius_at(a, b, o, ray) -> float | None:

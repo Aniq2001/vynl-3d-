@@ -826,7 +826,7 @@ class MoreDrawing:
         if hit is not None and hit.kind not in ("on_face", "on_edge", "guide"):
             self._pp_show_hit(hit, ren=ren)
             return np.asarray(hit.point, float), None, False
-        if base is not None and project is not None:
+        if base is not None and project is not None and getattr(self, "axis_snap_on", True):  # AXIS (F6) off: none
             best = None
             for name in "xyz":
                 u = self._md_axis(name)

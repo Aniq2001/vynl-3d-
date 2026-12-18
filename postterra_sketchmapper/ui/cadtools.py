@@ -28,7 +28,8 @@ UNITS = (("Auto (as the file says, else metres)", None), ("Metres", 1.0), ("Cent
          ("Millimetres", 0.001), ("Inches", 0.0254), ("Feet", 0.3048))
 TOGGLES = (("SNAP", "F9", "Snap to the grid step and to corners"), ("GRID", "F7", "Show the ground grid"),
            ("ORTHO", "F8", "Keep lines straight along X or Y"),
-           ("OSNAP", "F3", "Snap to ends, middles, centres and crossings of edges"))
+           ("OSNAP", "F3", "Snap to ends, middles, centres and crossings of edges"),
+           ("AXIS", "F6", "Snap lines onto the red, green and blue axes (the arrow keys still hold one)"))
 SNAP_COLOUR = "#22c55e"
 NEAR_GROUND = 1.0  # m: a dot on an edge this near the ground is where a shape drawn on the ground goes
 TYPE_KEYS = set("0123456789@-.,<+/*")  # / and * start SketchUp's /5 and *5 arrays
@@ -284,6 +285,7 @@ class CadTools:
         self.osnap_on = True
         self.osnap_kinds = cad.ALL_SNAPS - {cad.NEAREST}  # running snaps; Nearest catches every click near a wall
         self.ortho_on = False
+        self.axis_snap_on = True  # the owner, 18 December: axis snapping can be turned off (AXIS, F6)
         self._cmd = None  # the running command (a generator) and what it waits for
         self._ask = None
         self._cmd_name = None
@@ -344,7 +346,7 @@ class CadTools:
     # ---- toggles
     def _toggle_state(self, name) -> bool:
         return {"SNAP": self._snap_step() > 0, "GRID": self.show_ground.isChecked(), "ORTHO": self.ortho_on,
-                "OSNAP": self.osnap_on}[name]
+                "OSNAP": self.osnap_on, "AXIS": getattr(self, "axis_snap_on", True)}[name]
 
     def _set_toggle(self, name, on):
         if name == "SNAP":
@@ -360,6 +362,10 @@ class CadTools:
             self.show_ground.setChecked(bool(on))
         elif name == "ORTHO":
             self.ortho_on = bool(on)
+        elif name == "AXIS":
+            self.axis_snap_on = bool(on)
+            if not on and hasattr(self, "_pp_clear"):
+                self._pp_clear()
         elif name == "OSNAP":
             self.osnap_on = bool(on)
             if not on:

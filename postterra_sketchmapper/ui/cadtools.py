@@ -1357,7 +1357,7 @@ class CadTools:
                 lo, hi = kb.view_bounds(m, outfit)  # round the costume Khubaib wears in the view
                 boxes += _box_edges(np.asarray(lo) - 0.05, np.asarray(hi) + 0.05)
         if boxes:
-            self.plotter.add_mesh(_lines(boxes), color=self.view_style.highlight, line_width=4, pickable=False,
+            self.plotter.add_mesh(_lines(boxes), color=self.view_style.highlight, line_width=2.5, pickable=False,
                                   name="model_highlight", reset_camera=False, lighting=False)
         if hasattr(self, "render_group_marks"):
             self.render_group_marks()

@@ -3634,7 +3634,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
                 lines = self._outline_polylines(hb)
             if lines:
                 self.highlight_actor = self.plotter.add_mesh(lines_mesh(lines), color=vs.highlight,
-                                                             line_width=5, pickable=False, name="highlight",
+                                                             line_width=2.5, pickable=False, name="highlight",  # thin, as SketchUp
                                                              reset_camera=False, lighting=False)
                 self._keep_line_on_its_face(self.highlight_actor)
         if getattr(self, "_in_fast_drag", False):

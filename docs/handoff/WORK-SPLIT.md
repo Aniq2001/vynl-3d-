@@ -3,6 +3,10 @@
 Read this first, and write your line here before you edit. One writer per file at a time.
 Auto-sync commits every 5 minutes and live update ships each commit to installed copies, so every save must leave the app working.
 
+## Being done now, 2026-12-18, by Claude (icon styles session): the tool icons redrawn to look like SketchUp's
+- I own `postterra_sketchmapper/icons/*.svg` (the tool icons) and `tools/draw_tool_icons.py` until this line says Done.
+  The owner is choosing one of three styles; file names stay the same. Please do not change those files meanwhile.
+
 ## Done, 2026-12-17, by Claude (second session): IngeTrazo's tools first, and batch 5
 The owner finds the app hard to use because it shows too much. Keep the everyday tools short; new extras go under More.
 - Short menu and tool bar: `ui/simple_menu.py` (LAYOUT says what shows where; what isn't named goes under "More" by

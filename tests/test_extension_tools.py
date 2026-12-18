@@ -349,9 +349,9 @@ def test_subtract_by_two_clicks(win):
     win._after_model_change()
     win._set_selection(set(), set())
     win.run_solid_op("subtract")
-    assert win.click_mode == "solid_subtract" and "cutter" in win.statusBar().currentMessage()
+    assert win.click_mode == "solid_subtract" and win._last_hint == "Click the solid that cuts (1)."
     assert win.solid_pick(("b", c.id))
-    assert "cuts" in win.statusBar().currentMessage()
+    assert win._last_hint.startswith("Click the solid to cut (2)")
     assert win.solid_pick(("b", a.id))
     assert [x.id for x in prj.buildings] == [a.id] and abs(_solid_of(prj.building(a.id)).volume() - 45.0) < 1e-6
 
@@ -364,7 +364,7 @@ def test_solid_op_refusal_goes_to_the_status_bar(win):
     c = prj.add_building(box(10, 0, 12, 2), 2.0, base_z=0.0)
     win._after_model_change()
     assert not win.run_solid_op("intersect", ("b", a.id), ("b", c.id))
-    assert "don't overlap" in win.statusBar().currentMessage() and len(prj.buildings) == 2
+    assert win.statusBar().currentMessage() == "The two solids do not overlap" and len(prj.buildings) == 2
 
 
 def test_check_solid_shows_problem_edges_then_fix_clears_them(win):

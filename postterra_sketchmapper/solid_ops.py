@@ -478,6 +478,23 @@ def prepare(prj, op: str, first=None, second=None, items=None) -> dict:
         return {"op": op, "items": its, "result": mesh, "palette": palette}
     if op not in SOLID_OPS:
         raise ValueError(f"Unknown solid operation {op!r}.")
+    if op in ("union", "intersect") and items is not None:  # any number at once, in the order given
+        its = [_resolve(prj, x) for x in items]
+        if len(its) < 2:
+            raise ValueError(f"Pick two or more things for {WORDS[op]}.")
+        _check_free(prj, its)
+        try:
+            mesh, palette = its[0].mesh, its[0].palette
+            for it in its[1:]:
+                mesh, palette = _joined(mesh, palette, it.mesh, it.palette, op)
+                if op == "intersect" and _empty(mesh):
+                    raise ValueError("They don't overlap: nothing to do.")
+        except csg.TooBig as e:
+            raise ValueError(str(e)) from None
+        if op == "union" and _pieces(_welded(mesh[0], mesh[1])[1]) > 1:
+            raise ValueError("They don't touch: Union needs them to overlap or touch.")
+        _need_closed(mesh)
+        return {"op": op, "items": its, "result": mesh, "palette": palette, "many": True}
     a, b = _resolve(prj, first), _resolve(prj, second)
     _check_free(prj, [a, b])
     cutter, target = (a, b) if op in ("subtract", "trim") else (b, a)
@@ -534,7 +551,7 @@ def apply(prj, plan: dict) -> dict:
     def note(res):
         (out_b if res[0] == "b" else out_m).append(res[1])
 
-    if op == "shell":
+    if op == "shell" or plan.get("many"):
         first = its[0]
         with _OneStep(prj):
             _make_unique(prj, its)
@@ -543,7 +560,8 @@ def apply(prj, plan: dict) -> dict:
             note(res)
             _remove(prj, its, {res} if res[0] == first.kind else set(), res[1] if res[0] == "b" else None,
                     result=(res, plan["result"]))
-        return {"buildings": out_b, "models": out_m, "message": "Outer Shell done (Ctrl+Z to undo)"}
+        word = "Outer Shell" if op == "shell" else WORDS[op]
+        return {"buildings": out_b, "models": out_m, "message": f"{word} done (Ctrl+Z to undo)"}
     a, b = plan["a"], plan["b"]
     all_b = a.kind == "b" and b.kind == "b"
     if op == "split":

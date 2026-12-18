@@ -162,6 +162,10 @@ class ToolCursors:
 
     def _tool_cursor(self, mode: str | None = None) -> QtGui.QCursor:
         mode = mode if mode is not None else getattr(self, "click_mode", "select")
+        own = getattr(self, "_own_tool_cursor", None)  # a window part's pointer that changes as it goes
+        cur = own(mode) if own is not None else None
+        if cur is not None:
+            return cur
         act = getattr(self, "tool_actions", {}).get(mode)
         own = act.property("tablerIcon") if act is not None else None
         return cursor_for(mode, own or None)

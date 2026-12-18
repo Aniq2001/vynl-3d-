@@ -24,7 +24,7 @@ from .. import pathtools
 from .. import quick_ops as qo
 from .. import solid_ops as so
 
-SOLID_MODES = ("solid_union", "solid_subtract", "solid_intersect", "solid_trim", "solid_split")
+SOLID_MODES = ("solid_union", "solid_subtract", "solid_intersect", "solid_trim", "solid_split", "solid_shell")
 EXT_CLICK_TOOLS: tuple = ("tagtool", "dimension", "pipe", "copypath", "curtain", "lattice",
                           *SOLID_MODES)  # modes whose clicks come to _su_tools_click
 SOLID_BIG = 5000  # triangles: more than this and a Solid Tools job runs on a helper thread
@@ -949,23 +949,31 @@ class ExtensionTools:
 
         def done(plan):
             if isinstance(plan, Exception):
-                self._solid_say(str(plan))
+                self._solid_failed(op, str(plan))
                 return False
             try:
                 out = so.apply(prj, plan)
             except ValueError as e:
-                self._solid_say(str(e))
+                self._solid_failed(op, str(e))
                 return False
             self._after_model_change(select=list(out["buildings"]))
             self._set_selection(set(out["buildings"]), set(out["models"]))
             self.plotter.render()
             self._solid_say(out["message"])
+            self._solid_done(op, out)
             return True
 
         if so.triangles_in(prj, todo) > SOLID_BIG and not self.synchronous:
             self.run_task("Working…", work, done)
             return None
         return done(work())
+
+    def _solid_failed(self, op, text):
+        """A Solid Tools operation *op* was refused; *text* says why (a window part may say it its own way)."""
+        self._solid_say(text)
+
+    def _solid_done(self, op, out):
+        """A Solid Tools operation *op* went in; *out* is solid_ops.apply's answer (for window parts)."""
 
     def _drop_problems(self):
         if "solid_problems" in self.plotter.actors:

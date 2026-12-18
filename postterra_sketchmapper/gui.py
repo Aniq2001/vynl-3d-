@@ -2315,7 +2315,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
                 rail_actions.append(None)
         self.tool_actions["select"].setChecked(True)
         self.sun_act = QtGui.QAction("Sun", self, checkable=True, toolTip="Sun and shadows")
-        self.sun_act.setProperty("tablerIcon", "sun")
+        self.sun_act.setProperty("tablerIcon", "su-sun")
         self.sun_act.triggered.connect(self._toggle_sun)
         self.rail = ToolRail(rail_actions, bottom=[self.sun_act])
         # movable: drag its grip to any edge or float it; right-click or View › Tool bar for the four edges

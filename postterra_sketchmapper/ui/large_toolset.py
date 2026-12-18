@@ -54,7 +54,7 @@ LARGE_TOOL_SET = (
 # the icon of each button: the app's own where the action has one, else ours (icons/su-*.svg)
 ICONS = {
     "select": "pointer", "lasso": "su-lasso", "paint": "bucket", "eraser": "eraser", "tag": "tag",
-    "make_component": "components", "line": "line", "freehand": "su-freehand", "rect": "square",
+    "make_component": "su-make-component", "line": "line", "freehand": "su-freehand", "rect": "square",
     "rrect": "su-rect-rotated", "circle": "circle", "polygon": "polygon", "arc": "su-arc", "arc2": "su-arc-2pt",
     "arc3": "su-arc-3pt", "pie": "su-pie", "move": "arrows-move", "pushpull": "arrow-autofit-height",
     "rotate": "rotate-clockwise", "followme": "su-follow-me", "scale": "arrows-maximize", "offset": "offset",

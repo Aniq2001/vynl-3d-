@@ -231,6 +231,19 @@ TOOLS = {
                 S("M2 17c4.5 0 5.5 -8.5 10.5 -8.5s5 4.5 9.5 3.5", "pencil", 1.2, "2 1.8", "butt")],
     "terrain-platform": [FS("M2 20V11.5c2 -2.5 4 -3.8 6 -3.5L10.5 14h4.5L17.5 8.5c1.8 -.4 3.3 .6 4.5 2.3V20z", "y"),
                          S("M8 8c3 -.7 6 -.7 9.5 .5", "ink", 1.1, "2 1.6"), S("M10.5 14h4.5", "act", 2.6)],
+
+    # added 2026-12-18: own icons for the tool bar's Sun and the Large Tool Set's Make Component (the side panels keep
+    # their sun.svg and components.svg)
+    "su-sun": [F("M14 20.2l4 -2l5.2 1.6l-4 2.2z", "metal"),
+               FS("M10 13.5l4 -2l4 2l-4 2z", "face"), FS("M10 13.5v4.7l4 2v-4.7z", "face2"),
+               FS("M14 15.5v4.7l4 -2v-4.7z", "face3"),
+               S(" ".join(f"M{6.5 + 5.1 * math.cos(a):.2f} {6.5 + 5.1 * math.sin(a):.2f}"
+                          f"L{6.5 + 6.6 * math.cos(a):.2f} {6.5 + 6.6 * math.sin(a):.2f}"
+                          for a in (i * math.pi / 4 for i in range(8))), "cut", 1.6),
+               FS(circ(6.5, 6.5, 3.4), "pencil")],
+    "su-make-component": [S("M2.5 6.5h14.5v15h-14.5z", "z", 1.4, "2.4 1.8"),
+                          FS("M4.8 11l5 -2.5l5 2.5l-5 2.5z", "face"), FS("M4.8 11v6l5 2.5v-6z", "face2"),
+                          FS("M9.8 13.5v6l5 -2.5v-6z", "face3"), S("M19.5 1.5v6M16.5 4.5h6", "act", 2)],
 }
 
 

@@ -213,35 +213,34 @@ def test_the_face_under_the_mouse_is_marked_orange_and_the_mark_ends_with_the_to
     assert inge_paint.HOVER_NAME not in win.plotter.actors
 
 
-def test_paint_opens_with_copy_from_map_or_face_on_unless_a_material_was_just_chosen(qapp):
+def test_picking_paint_opens_with_copy_from_map_or_face_on_but_a_chosen_material_paints_at_once(qapp):
     win, b = _setup(qapp)
     prj = win.project
+    act = win.tool_actions["paint"]
     win.set_mode("select")
-    with mock.patch.object(win, "isVisible", return_value=True):
-        win.set_mode("paint")  # the tool picked: Copy from Map / Face is on, the button shows it
-        assert win._sample_pick_mode and win.copy_tex_btn.isChecked() and win._ig_cursor_on
-        win.set_mode("select")
-        assert not win._sample_pick_mode and not win.copy_tex_btn.isChecked()
-        win.t_source.setCurrentText("Brick")  # a swatch chosen, then Paint (as the Materials panel does)
-        win.set_mode("paint")
-        assert not win._sample_pick_mode
-        assert _paint_face(win, b.id, S_PT, S_N) and _name(prj, b.id, S_PT, S_N) == "Brick"
-        win.set_mode("select")
-        win.set_mode("paint")  # picked again with nothing new chosen: copy first again
-        assert win._sample_pick_mode
-        win.t_source.setCurrentText("Concrete")  # a material chosen in Paint: that is painted now
-        assert not win._sample_pick_mode
-        win.set_mode("select")
-        win.set_mode("paint")
-        hit = {"bid": b.id, "mid": None, "pos": np.array(S_PT), "normal": np.array(S_N), "roof": False,
-               "face_key": prj.face_key_at(b.id, S_PT, S_N)}
-        iren = win.plotter.iren.interactor
-        with mock.patch.object(win, "_model_hit", return_value=hit), \
-                mock.patch.object(iren, "GetControlKey", return_value=0), \
-                mock.patch.object(iren, "GetShiftKey", return_value=0):
-            assert win._paint_click(100, 100)  # the first click copies the brick wall
-            assert not win._sample_pick_mode and win.t_source.currentText() == "Brick"
-            hit["pos"], hit["normal"] = np.array(E_PT), np.array(E_N)
-            hit["face_key"] = prj.face_key_at(b.id, E_PT, E_N)
-            assert win._paint_click(100, 100)  # the next one paints with it
-        assert _name(prj, b.id, E_PT, E_N) == "Brick"
+    act.trigger()  # the Paint tool picked (its button or B): Copy from Map / Face is on, the button shows it
+    assert win.click_mode == "paint" and win._sample_pick_mode and win.copy_tex_btn.isChecked() and win._ig_cursor_on
+    win.set_mode("select")
+    assert not win._sample_pick_mode and not win.copy_tex_btn.isChecked()
+    win.choose_material("Concrete")  # a swatch in the Materials panel: Paint with it at once
+    assert win.click_mode == "paint" and not win._sample_pick_mode
+    assert _paint_face(win, b.id, S_PT, S_N) and _name(prj, b.id, S_PT, S_N) == "Concrete"
+    win.set_mode("select")
+    act.trigger()
+    assert win._sample_pick_mode
+    win.t_source.setCurrentText("Brick")  # a material chosen while Paint is on: that is painted now
+    assert not win._sample_pick_mode
+    win.set_mode("select")
+    act.trigger()
+    hit = {"bid": b.id, "mid": None, "pos": np.array(S_PT), "normal": np.array(S_N), "roof": False,
+           "face_key": prj.face_key_at(b.id, S_PT, S_N)}
+    iren = win.plotter.iren.interactor
+    with mock.patch.object(win, "_model_hit", return_value=hit), \
+            mock.patch.object(iren, "GetControlKey", return_value=0), \
+            mock.patch.object(iren, "GetShiftKey", return_value=0):
+        assert win._paint_click(100, 100)  # the first click copies the concrete wall
+        assert not win._sample_pick_mode and win.t_source.currentText() == "Concrete"
+        hit["pos"], hit["normal"] = np.array(E_PT), np.array(E_N)
+        hit["face_key"] = prj.face_key_at(b.id, E_PT, E_N)
+        assert win._paint_click(100, 100)  # the next one paints with it
+    assert _name(prj, b.id, E_PT, E_N) == "Concrete"

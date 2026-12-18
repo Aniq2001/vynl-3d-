@@ -420,6 +420,9 @@ class EraseEdges:
         """gui._cancel_active_drag (Esc, or another tool): a sweep under way is put back as it was."""
         if not isinstance(d, dict) or d.get("kind") != "eraser" or "mark" not in d:
             return False
+        if hasattr(self, "_ig_er_clear"):
+            self._ig_er_clear()  # the red marks of a sweep (ui/inge_eraser.py): nothing of them is erased
+            d.pop("ig_path", None)
         d["things"], d["stickers"] = set(), []
         before = self.project._undo[-1] if self.project._undo else None
         self._set_selection(set(), set())

@@ -11,8 +11,8 @@ def front_areas(prj, bid):
     return sorted(s.polygon2d(f)[0].area for f in range(len(s.faces)) if s.normal(f)[1] < -0.9)
 
 
-def has(areas, a):
-    return any(abs(v - a) < 0.05 for v in areas)
+def has(areas, a, tol=0.05):
+    return any(abs(v - a) < tol for v in areas)
 
 
 def test_the_distance_is_from_the_clicked_edge_and_shows_its_marks(win):
@@ -32,7 +32,7 @@ def test_the_distance_is_from_the_clicked_edge_and_shows_its_marks(win):
     assert win._offset_distance(fd, win._on_face_plane(*px(win, (9.5, 0, 1.5)), fd)) == pytest.approx(1.5, abs=0.03)
     click(win, px(win, (9.5, 0, 1.5)))
     assert len(prj._undo) == n + 1
-    assert has(front_areas(prj, b.id), 7 * 1)  # 10 x 4 less 1.5 all round
+    assert has(front_areas(prj, b.id), 7 * 1, 0.25)  # 10 x 4 less 1.5 all round (to a pixel)
     assert not {"ig_off_dash", "ig_off_dot"} & set(win.plotter.actors)
 
 
@@ -66,4 +66,4 @@ def test_typed_goes_the_way_of_the_mouse_and_a_retype_makes_it_again_in_one_step
     win._cmd_submit("1")  # straight after: made again at 1 m, still one step
     assert len(prj._undo) == n + 1 and has(front_areas(prj, b.id), 8 * 2)
     win.undo()
-    assert len(front_areas(prj, b.id)) == 1
+    assert prj.building(b.id).solid is None  # the plain block again

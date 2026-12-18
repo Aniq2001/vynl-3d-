@@ -291,6 +291,27 @@ def test_delete_takes_one_face_only(exploded):
     assert len(b.solid.faces) == n - 1 and not b.solid.is_closed() and b.exploded
 
 
+def test_the_delete_key_is_on_for_a_chosen_face_and_takes_it(exploded):
+    """Pressing Delete runs delete_act; it was off while only faces were chosen, so the key did nothing."""
+    win, bid = exploded
+    later(win)
+    assert win.click_at(*px(win, (5, -0.22, 1.0)))
+    assert len(win._fs_faces) == 1 and win.delete_act.isEnabled()
+    faces = len(win.project.building(bid).solid.faces)
+    win.delete_act.trigger()
+    assert len(win.project.building(bid).solid.faces) == faces - 1 and "deleted" in said(win)
+    assert not win._fs_chosen() and not win.delete_act.isEnabled()
+
+
+def test_the_delete_key_is_on_for_a_face_of_a_whole_building_too(win):
+    b = house(win.project)
+    win._after_model_change()
+    win._fs_set({(("b", b.id, "walls"), 0)})
+    assert win.delete_act.isEnabled()
+    win._fs_clear()
+    assert not win.delete_act.isEnabled()
+
+
 def test_the_eraser_takes_the_pulled_out_rectangle_not_the_house(exploded):
     win, bid = exploded
     prj = win.project

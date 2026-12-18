@@ -1047,7 +1047,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         idle = self._drag is None
         self.undo_act.setEnabled(idle and self.project.can_undo)
         self.redo_act.setEnabled(idle and self.project.can_redo)
-        self.delete_act.setEnabled(not self.is_presenting and (self._has_selection()
+        self.delete_act.setEnabled(not self.is_presenting and (self._has_selection() or self._fs_chosen()
                                                                or self.current_sticker() is not None
                                                                or self.selected_label_now() is not None
                                                                or bool(self.selected_measurements_now())

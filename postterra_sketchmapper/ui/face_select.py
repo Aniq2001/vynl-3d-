@@ -150,6 +150,7 @@ class FaceSelect:
             if getattr(self, "selected_roof", None) is not None:
                 self.clear_roof_selection()
         self._fs_draw()
+        self._update_edit_actions()  # the Delete key takes chosen faces and edges too
         if say and self._fs_chosen():
             self.statusBar().showMessage(self._fs_words())
 

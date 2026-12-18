@@ -165,6 +165,12 @@ def copy_piece(source, bounds, *, project=None, max_px: int = MAX_PX, name: str 
         sample = _sample_at(project, (x0 + x1) / 2, (y0 + y1) / 2, source) if project is not None else None
     if sample is None or sample.image is None:
         return None
+    if sample.bounds is not None:  # only what is on the map: past its edge there is no picture to copy
+        mx0, my0, mx1, my1 = sample.bounds
+        cx0, cy0, cx1, cy1 = max(x0, mx0), max(y0, my0), min(x1, mx1), min(y1, my1)
+        if cx1 - cx0 < MIN_SIDE / 4 or cy1 - cy0 < MIN_SIDE / 4:
+            return None
+        x0, y0, x1, y1 = cx0, cy0, cx1, cy1
     img = mtc.project_crop_for_bounds(sample, (x0, y0, x1, y1), max_px=max_px)
     if img is None:
         return None
@@ -192,6 +198,10 @@ def region_at(sample, x, y, *, tol: float = COLOUR_TOL, side: float = SEARCH_SID
     seed = f[max(r - 2, 0):r + 3, max(c - 2, 0):c + 3].reshape(-1, 3).mean(axis=0)
     same = np.linalg.norm(f - seed, axis=2) <= tol
     same = ndimage.binary_closing(same, iterations=2) | same  # thin ridge lines and gutters do not split a roof
+    on_map = _on_map(sample, wb, H, W)
+    if not on_map[r, c]:
+        return fallback
+    same &= on_map  # past the map's edge is nothing, not more of the same colour
     labels, _n = ndimage.label(same)
     k = labels[r, c]
     if k == 0:
@@ -204,6 +214,22 @@ def region_at(sample, x, y, *, tol: float = COLOUR_TOL, side: float = SEARCH_SID
     if touches >= 2 or bw < MIN_SIDE or bh < MIN_SIDE or len(rows) < 12:
         return fallback  # the ground goes on and on (a field, a road), or a speck: take a square round the click
     return (wb[0] + c0 * mx, wb[3] - r1 * my, wb[0] + c1 * mx, wb[3] - r0 * my)
+
+
+def _on_map(sample, wb, H: int, W: int) -> np.ndarray:
+    """(H, W) True where a pixel of the search window *wb* lies on the map's picture."""
+    M = sample.world_to_uv
+    if M is None and sample.bounds is not None:
+        M = mtc._bounds_to_world_to_uv(sample.bounds)
+    if M is None:
+        return np.ones((H, W), bool)
+    M = np.asarray(M, float)
+    x0, y0, x1, y1 = wb
+    wx = x0 + (np.arange(W) + 0.5) * ((x1 - x0) / W)
+    wy = y1 - (np.arange(H) + 0.5) * ((y1 - y0) / H)
+    u = M[0, 0] * wx[None, :] + M[0, 1] * wy[:, None] + M[0, 2]
+    v = M[1, 0] * wx[None, :] + M[1, 1] * wy[:, None] + M[1, 2]
+    return (u >= 0.0) & (u <= 1.0) & (v >= 0.0) & (v <= 1.0)
 
 
 def copy_piece_at(project, x, y, model=None, *, max_px: int = MAX_PX) -> MapPiece | None:

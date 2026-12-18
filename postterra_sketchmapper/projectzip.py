@@ -91,7 +91,10 @@ class ZipWriter:
         if id(t) not in self._textures:
             stem = f"{self.prefix}images/texture_{len(self._textures)}"
             self._textures[id(t)] = self._picture(t.image, lambda ext: stem + ext)
-        return {"file": self._textures[id(t)], "tile_w": t.tile_w, "tile_h": t.tile_h, "name": t.name}
+        row = {"file": self._textures[id(t)], "tile_w": t.tile_w, "tile_h": t.tile_h, "name": t.name}
+        if getattr(t, "pinned", None) is not None:  # glued to its building (map_piece.py)
+            row["pinned"] = [float(v) for v in t.pinned]
+        return row
 
     def sticker(self, st: Sticker) -> dict:
         if id(st.image) not in self._stickers:
@@ -177,7 +180,12 @@ class ZipReader:
         return self._pictures[fn]
 
     def texture(self, t: dict) -> SurfaceTexture:
-        return SurfaceTexture(self._picture(t["file"]), t["tile_w"], t["tile_h"], t.get("name", ""))
+        pinned = t.get("pinned")
+        try:
+            pinned = tuple(float(v) for v in pinned) if pinned is not None and len(pinned) == 6 else None
+        except (TypeError, ValueError):
+            pinned = None
+        return SurfaceTexture(self._picture(t["file"]), t["tile_w"], t["tile_h"], t.get("name", ""), pinned)
 
     def kept_materials(self, rows) -> list:
         """The design's own material list (materials.py). Nothing is painted from it, so a damaged row is left out."""

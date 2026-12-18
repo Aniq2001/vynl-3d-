@@ -69,7 +69,7 @@ def test_lasso_selects_what_is_inside(win):
     win._renderer_at = lambda x, y: ren
     corners = np.array([[x, y, z] for x in (0, 4) for y in (0, 4) for z in (0, 3)], float)
     pts, _front = project_to_display(ren, corners)
-    loop = orient(MultiPoint(pts).convex_hull.buffer(6, join_style="mitre"), 1.0)  # anticlockwise: a window
+    loop = orient(MultiPoint(pts).convex_hull.buffer(6, join_style="mitre"), 1.0)  # anticlockwise: what it touches
     ring = np.asarray(loop.exterior.coords)[:-1]
     win.set_mode("lasso")
     x0, y0 = ring[0]
@@ -78,10 +78,10 @@ def test_lasso_selects_what_is_inside(win):
         win._box_drag_to(int(x), int(y))
     win._end_box(win._drag)
     assert set(win._selected_building_ids()) == {a.id}
-    # a loop over half of it: clockwise takes what it touches, anticlockwise only what is wholly inside
+    # a loop over half of it (IngeTrazo's): anticlockwise takes what it touches, clockwise only what is wholly inside
     (x0, y0), (x1, y1) = pts.min(axis=0) - 6, pts.max(axis=0) + 6
     half = [(x0, y0), (x0, y1), ((x0 + x1) / 2, y1), ((x0 + x1) / 2, y0)]
-    for ring, want in ((half, {a.id}), (half[::-1], set())):
+    for ring, want in ((half, set()), (half[::-1], {a.id})):
         win._after_model_change(select=[])
         assert win._begin_box_select(*(int(v) for v in ring[0]), lasso=True)
         for x, y in ring[1:]:

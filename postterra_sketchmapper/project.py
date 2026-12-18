@@ -450,6 +450,8 @@ def _building_row(b: Building) -> dict:
         row["storey_id"] = int(b.storey_id)
     if b.exploded:
         row["exploded"] = True
+    if getattr(b, "tex_frame", None) is not None:  # only then: where its glued pictures go (map_piece.py)
+        row["tex_frame"] = [float(v) for v in b.tex_frame]
     return row
 
 
@@ -457,11 +459,17 @@ def _building_from_row(b: dict) -> Building:
     from .roofs import RoofPiece
 
     sid = b.get("storey_id")
+    frame = b.get("tex_frame")
+    try:
+        frame = tuple(float(v) for v in frame) if frame is not None and len(frame) == 16 else None
+    except (TypeError, ValueError):
+        frame = None
     return Building(polygon=wkt.loads(b["wkt"]), base_z=b["base_z"], roof_z=b["roof_z"], id=b["id"],
                     top_z=b.get("top_z"), name=b.get("name", ""), layer=str(b.get("layer", DEFAULT_LAYER)),
                     solid=Solid.from_dict(b["solid"]) if b.get("solid") else None,
                     roof=RoofPiece.from_dict(b["roof"]) if b.get("roof") else None,  # as saved, never rebuilt
-                    storey_id=int(sid) if sid is not None else None, exploded=bool(b.get("exploded")))
+                    storey_id=int(sid) if sid is not None else None, tex_frame=frame,
+                    exploded=bool(b.get("exploded")))
 
 
 def _similarity(m) -> bool:
@@ -690,8 +698,10 @@ def _transform_building(b: Building, a: np.ndarray) -> Building:
         top_z = None
     else:
         top_z = max(roof_z, zs * b.top_z + zo)
+    from .map_piece import composed  # pictures glued to the building go with it
+
     return replace(b, polygon=orient(poly, 1.0), base_z=base_z, roof_z=roof_z, top_z=top_z,
-                   solid=new_solid, roof=new_roof)
+                   solid=new_solid, roof=new_roof, tex_frame=composed(a, getattr(b, "tex_frame", None)))
 
 
 def _with_solid(b: Building, solid: Solid) -> Building:
@@ -2384,6 +2394,10 @@ class Project(GroupOps):
                     nb = _with_solid(b0, solid_fn(b0))
                 else:
                     nb = replace(b0, polygon=poly_fn(b0))
+                if matrix is not None:  # pictures glued to the building go with it (map_piece.py)
+                    from .map_piece import composed
+
+                    nb = replace(nb, tex_frame=composed(matrix, getattr(b0, "tex_frame", None)))
                 if b0.roof is not None:
                     if matrix is not None:
                         nb = replace(nb, roof=b0.roof.transformed(matrix))
@@ -5653,7 +5667,13 @@ class Project(GroupOps):
         return "roof" if s.roof_faces()[f] else "walls"
 
     # ------------------------------------------------------------------ scene
-    def _surface_object(self, name, V, F, tex, color, base_uv=None, base_image=None, z_ref=None, wall_limit=0.5):
+    def _surface_object(self, name, V, F, tex, color, base_uv=None, base_image=None, z_ref=None, wall_limit=0.5,
+                        bids=None):
+        if tex is not None and getattr(tex, "pinned", None) is not None and bids is not None:
+            from .map_piece import pinned_uv  # a picture glued to its building: laid in the building's own frame
+
+            v, f, uv = pinned_uv(self, V, F, tex, bids)
+            return exp.SceneObject(name, v, f, uv=uv, image=tex.image, color=(255, 255, 255))
         if tex is not None:
             if z_ref is None:
                 z_ref = float(V[:, 2].min()) if len(V) else 0.0
@@ -5764,7 +5784,8 @@ class Project(GroupOps):
                     name = kname if key is None else f"{kname}_{tex.name or 'custom'}"
                     from_above = kname == "roof" and tex is not None and mapphoto.material_source(tex.name) is not None
                     obj = self._surface_object(name, v, f, tex, self.colors[kind], z_ref=face_base[sub_mask],
-                                               wall_limit=0.0 if from_above else 0.5)  # a map photo: seen from above
+                                               wall_limit=0.0 if from_above else 0.5,  # a map photo: seen from above
+                                               bids=bm.building_ids[sub_mask])
                     obj.building_ids = bm.building_ids[sub_mask].copy()
                     parts = getattr(bm, "parts", None)  # which triangles are a roof piece's (picking a roof)
                     obj.roof_part = (parts[sub_mask] == 1) if parts is not None else np.zeros(int(sub_mask.sum()), bool)

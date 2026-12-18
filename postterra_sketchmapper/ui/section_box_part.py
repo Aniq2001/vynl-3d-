@@ -462,10 +462,10 @@ class SectionBoxPart:
         if self._sb_move is not None:
             self._sb_to(x, y)
         else:
-            over = self._sb_grip_at(x, y)
-            if over != self._sb_over:
-                self._sb_over = over
-                self._sb_draw()
+            self._sb_over = self._sb_grip_at(x, y)
+            key = self._sb_key
+            self._sb_draw()  # (made again only when the face under the mouse or the view changed: arrows keep size)
+            if self._sb_key != key:
                 self.plotter.render()
         return True
 

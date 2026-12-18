@@ -461,3 +461,146 @@ def corner_moved(rec: dict, i: int, xy) -> dict | None:
     C[int(i) % len(C)] = np.asarray(xy, float)[:2]
     new = changed(rec, outline=C)
     return new if new is not None and len(new["outline"]) == len(C) else None
+
+
+# ---------------------------------------------------------------------------------------------- the terrain's outline
+# A terrain's outline can be reshaped too: its corners dragged, new ones added on a side, one taken away. The outline is
+# not kept anywhere: it is read off the rim of the terrain's triangles each time (straight runs as one side), so it
+# follows the terrain wherever it is moved. A rim too ragged to drag (a terrain from contours) gives none.
+MAX_CORNERS = 64
+
+
+def rim(V, F, max_corners: int = MAX_CORNERS):
+    """The terrain's outline: plan points of the longest loop of its rim, counter-clockwise, straight runs merged;
+    None when it has none, or too many corners to drag."""
+    from .terrain_edit import weld
+
+    V = np.asarray(V, float)
+    F = np.asarray(F, np.int64).reshape(-1, 3)
+    if len(F) < 1:
+        return None
+    W = weld(V)
+    T = W[F]
+    E = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    E = E[E[:, 0] != E[:, 1]]
+    key = np.sort(E, axis=1)
+    _u, inv, n = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+    edges = E[n[np.asarray(inv).reshape(-1)] == 1]  # on the rim: one triangle only (as the triangles turn)
+    if len(edges) < 3:
+        return None
+    where = np.zeros(int(W.max()) + 1, np.int64)
+    where[W] = np.arange(len(W))  # a point for each place
+    nxt = {int(a): int(b) for a, b in edges}
+    seen, best = set(), None
+    for start in nxt:
+        if start in seen:
+            continue
+        loop, a = [], start
+        while a in nxt and a not in seen:
+            seen.add(a)
+            loop.append(a)
+            a = nxt[a]
+        if a != start or len(loop) < 3:
+            continue
+        P = V[where[loop], :2]
+        poly = polygon(P)
+        if poly is not None and (best is None or poly.area > best.area):
+            best = poly
+    if best is None:
+        return None
+    out = outline_of(best)
+    return np.asarray(out, float) if 3 <= len(out) <= max_corners else None
+
+
+def cell_of(V, F) -> float:
+    """The grid spacing a terrain was laid with: its usual side along X or Y (else its usual edge)."""
+    V = np.asarray(V, float)
+    F = np.asarray(F, np.int64).reshape(-1, 3)
+    if not len(F):
+        return 1.0
+    T = V[F[: 50000]][:, :, :2]
+    D = (np.roll(T, -1, axis=1) - T).reshape(-1, 2)
+    L = np.linalg.norm(D, axis=1)
+    ok = L > 1e-9
+    axis = ok & ((np.abs(D[:, 0]) < 1e-6 * np.maximum(L, 1)) | (np.abs(D[:, 1]) < 1e-6 * np.maximum(L, 1)))
+    pick = L[axis] if axis.sum() >= 0.2 * ok.sum() else L[ok]
+    return float(np.clip(np.median(pick) if len(pick) else 1.0, 0.05, 100.0))
+
+
+def outline_ok(outline):
+    """(the outline tidied as a list, None) or (None, why not)."""
+    poly = polygon(outline)
+    if poly is None:
+        return None, "the outline would cross itself (or have no area)"
+    out = outline_of(poly)
+    if len(out) != len(np.asarray(outline, float).reshape(-1, 2)):
+        return None, "two corners would meet, or a corner would sit on a straight side"
+    return out, None
+
+
+def platforms_outside(plats: list, outline) -> list:
+    """The platforms whose pad would not lie wholly inside the outline."""
+    poly = polygon(outline)
+    if poly is None:
+        return list(plats)
+    inside = poly.buffer(1e-6)
+    return [p for p in plats if not inside.contains(polygon(p["outline"]))]
+
+
+def reshaped(V, F, outline, cell: float | None = None):
+    """(V, F): a new ground filling *outline* (plan points), keeping the relief of ground (V, F): the grid laid
+    again at the terrain's spacing, each point at the old ground's height there, or off it at the nearest old point's;
+    the outline itself along its rim."""
+    import shapely
+    from scipy.spatial import cKDTree
+
+    from .sandbox import densify, grid_spacing
+
+    V = np.asarray(V, float)
+    F = np.asarray(F, np.int64).reshape(-1, 3)
+    poly = polygon(outline)
+    if poly is None or not len(F):
+        return V, F
+    cell = cell_of(V, F) if cell is None else float(cell)
+    x0, y0, x1, y1 = poly.bounds
+    s = grid_spacing(x1 - x0, y1 - y0, cell)
+    xs = np.linspace(x0, x1, max(1, int(round((x1 - x0) / s))) + 1)
+    ys = np.linspace(y0, y1, max(1, int(round((y1 - y0) / s))) + 1)
+    gx, gy = np.meshgrid(xs, ys, indexing="ij")
+    G = np.column_stack([gx.ravel(), gy.ravel()])
+    keep = shapely.contains_xy(poly, G[:, 0], G[:, 1])
+    G = G[keep]
+    G = G[shapely.distance(poly.boundary, shapely.points(G)) > 0.3 * s]  # the rim's own points stand there
+    ring = np.asarray(poly.exterior.coords, float)[:, :2]
+    P = np.vstack([densify(ring, s)[:-1], G])
+    z = _height_fn(V, F)(P)
+    off = ~np.isfinite(z)
+    if off.any():
+        used = np.unique(F)
+        _d, near = cKDTree(V[used, :2]).query(P[off])
+        z[off] = V[used[near], 2]
+    inside = poly.buffer(1e-9)
+    return _triangulate(np.column_stack([P, z]), lambda c: shapely.contains_xy(inside, c[:, 0], c[:, 1]))
+
+
+def reshape_terrain(V, F, outline, old: list, base, cell: float | None = None):
+    """(V, F, base): terrain (V, F) with platforms *old* (and their *base*) given a new outline: the ground without
+    its platforms reshaped (keeping its relief), then the platforms pressed in again."""
+    V = np.asarray(V, float)
+    F = np.asarray(F, np.int64).reshape(-1, 3)
+    if old:
+        V, F, _b = rebuild(V, F, old, base, [])
+    cell = cell_of(V, F) if cell is None else cell
+    V, F = reshaped(V, F, outline, cell)
+    if not old:
+        return V, F, np.zeros((0, 3))
+    return rebuild(V, F, [], None, old)
+
+
+def parse_point(text):
+    """(x, y, relative) from a typed ``12,8`` (or ``12;8``, ``@2,0``: that far from where it was); None otherwise."""
+    m = re.match(r"^\s*(@)?\s*([-+]?(?:\d+(?:[.]\d*)?|[.]\d+))\s*[,;]\s*([-+]?(?:\d+(?:[.]\d*)?|[.]\d+))\s*$",
+                 str(text))
+    if m is None:
+        return None
+    return float(m.group(2)), float(m.group(3)), bool(m.group(1))

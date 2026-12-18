@@ -9,8 +9,15 @@ terrain, with a sloping skirt back to the ground round it. Stamp flattens the gr
   a stem: drag it up or down for the level. Type a level (``3``) or a skirt (``2o``). Delete takes the platform away
   and gives the ground back. Each change is one undo step; the ground is laid again when the mouse lets go.
 
-The geometry and the record are in terrain_platform.py. The terrain's own outline has no handles (IngeTrazo's
-terrain_outline): reshaping the edge of a terrain would lay its grid again, which is not done here."""
+* **Select** a terrain (click it off its pads): its outline shows, white corners and a green square in the middle of
+  each side (IngeTrazo's terrain outline). Drag a corner to reshape the terrain's edge; press a green square to add a
+  corner there and drag it. A click on a corner (or a green square) picks it up: it follows the mouse until the next
+  click, or type where it goes (``12,8``, or ``@2,0`` from where it was); Delete then takes the corner away; Esc puts
+  it back. When the mouse lets go the grid is laid again inside the new outline at the terrain's spacing, keeping the
+  heights of the ground (off the old ground: the nearest old point's), and its platforms are pressed in again. An
+  outline that would cross itself, or leave a platform outside the terrain, is refused (the status line says why).
+
+The geometry and the record are in terrain_platform.py."""
 from __future__ import annotations
 
 import time
@@ -35,10 +42,14 @@ STEPS = ("A level pad in hilly ground that you can change later (like Stamp, but
           "Type 3 for the level, 2o for the skirt", "Delete: the ground comes back"])
 SELECTED_HINT = ("Platform: drag a white corner, or the blue handle up and down · type a level (3) or a skirt (2o) · "
                  "Delete takes it away")
-WHITE, BLUE, ORANGE, HOT = "#FFFFFF", "#2F7BE8", "#F37021", "#FFD166"
+WHITE, BLUE, ORANGE, HOT, GREEN = "#FFFFFF", "#2F7BE8", "#F37021", "#FFD166", "#3DBE6B"
 PICK_PX = 12
 LIFT = 0.05  # m the handles float over the pad
 ACTORS = ("tp_pad", "tp_skirt", "tp_corners", "tp_stem", "tp_tip", "tp_hot")
+RIM_ACTORS = ("tp_rim", "tp_rim_corners", "tp_rim_sides", "tp_rim_hot")
+RIM_HINT = ("Terrain: drag a white corner to reshape its edge, or a green square to add a corner · click a corner to "
+            "pick it up, then click, type x,y, or Delete it")
+HELD_HINT = "Terrain corner: click where it goes, or type x,y (@dx,dy from where it was) · Delete takes it away · Esc: back"
 
 
 class TerrainPlatformPart:
@@ -50,6 +61,8 @@ class TerrainPlatformPart:
     _tp_key = None
     _tp_press = None  # (x, y, time) of the last press in Select: a click there may pick a platform
     _tp_prj = None  # the design the record was read for
+    _tp_rkey = None  # what the terrain's outline handles show now
+    _tp_rimkept = None  # (model id, its parts, its outline): read off the rim once while it stays the same
 
     def _install_terrain_platform(self) -> tuple:
         act = add_tool(self, MODE, LABEL, HINT, STEPS, "terrain-platform")
@@ -153,9 +166,6 @@ class TerrainPlatformPart:
     # ------------------------------------------------------------------ the ground laid again
     def _tp_set(self, mid, plats, checkpoint=True, message=None) -> bool:
         """Terrain *mid* with platforms *plats* (one undo step unless *checkpoint* is False)."""
-        from ..loaders import MeshPart
-        from .sandbox_tools import TERRAIN_COLOUR
-
         prj = self.project
         m = prj.model(mid)
         if m is None:
@@ -173,12 +183,22 @@ class TerrainPlatformPart:
         if not len(F2):
             self._hint("Platform: that would leave no ground")
             return False
+        return self._tp_write(m, V2, F2, plats, base, st, checkpoint, message)
+
+    def _tp_write(self, m, V2, F2, plats, base, st, checkpoint=True, message=None) -> bool:
+        """The terrain's new ground (its own coordinates) and its platforms' record: one undo step unless
+        *checkpoint* is False."""
+        from ..loaders import MeshPart
+        from .sandbox_tools import TERRAIN_COLOUR
+
+        prj = self.project
         if checkpoint:
             prj.checkpoint()
         colour = next((p.color for p in m.parts if p.color is not None), TERRAIN_COLOUR)
-        m.parts = [MeshPart(vertices=V2, faces=np.asarray(F2, np.int64), color=colour, name="terrain")]
+        m.parts = [MeshPart(vertices=np.asarray(V2, float), faces=np.asarray(F2, np.int64), color=colour,
+                            name="terrain")]
         m._bounds_cache = None
-        tp.put(prj, tp.with_terrain(st, mid, plats, base), checkpoint=False)
+        tp.put(prj, tp.with_terrain(st, m.id, plats, base), checkpoint=False)
         self._after_model_change()
         if message:
             self.statusBar().showMessage(message + " (Ctrl+Z to undo)")
@@ -333,7 +353,8 @@ class TerrainPlatformPart:
         plotter = getattr(self, "plotter", None)
         if plotter is None:
             return
-        d = self._tp_drag
+        self._tp_draw_rim(force)
+        d = self._tp_drag if self._tp_drag is not None and self._tp_drag["kind"] in ("corner", "level") else None
         rec = d["now"] if d is not None else (self._tp_record() if self._tp_shown() else None)
         key = None if rec is None else (repr(rec), None if d is None else (d["kind"], d["i"]))
         if key == self._tp_key and not force:
@@ -398,6 +419,8 @@ class TerrainPlatformPart:
 
     def _tp_to(self, x, y):
         d = self._tp_drag
+        if d["kind"] == "tcorner":
+            return self._tp_rim_to(x, y)
         rec = d["rec"]
         m = self.project.model(rec["terrain"])
         if m is None:
@@ -439,6 +462,8 @@ class TerrainPlatformPart:
         d, self._tp_drag = self._tp_drag, None
         if d is None:
             return False
+        if d["kind"] == "tcorner":
+            return self._tp_rim_drop(d)
         if not d["moved"] or d["now"] == d["rec"]:
             self._tp_draw(force=True)
             self.plotter.render()

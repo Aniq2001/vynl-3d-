@@ -72,21 +72,21 @@ def test_the_tool_has_a_menu_item_and_a_command(win):
     assert win.click_mode == "arc3"
 
 
-def test_on_the_ground_the_outline_carries_on_and_closes_into_a_building(ground):
+def test_on_the_ground_it_leaves_an_arc(ground):
+    """IngeTrazo: the 3 Point Arc leaves the arc (an open curve) in 16 pieces; Line closes it into a face
+    (ui/inge_round.py, ui/inge_line.py)."""
+    from postterra_sketchmapper import lines3d
+
     win = ground
     assert win._arc3_click(0, 0) and win._arc3_click(50, 50)
     assert win.click_mode == "arc3"
     assert win._arc3_click(100, 0)
-    assert win.click_mode == "poly"  # the Polygon tool carries on from the arc's end
-    pts = np.array(win._draw_pts)
-    assert len(pts) == 13 and np.allclose(pts[0], (0, 0)) and np.allclose(pts[-1], (10, 0))
+    assert win.click_mode == "arc3" and win._su_state is None  # ready for the next arc
+    runs = [r for m in lines3d.line_models(win.project) for r in lines3d.runs_of(m)]
+    assert len(runs) == 1
+    pts = np.asarray(runs[0][0])[:, :2]
+    assert len(pts) == 17 and np.allclose(pts[0], (0, 0)) and np.allclose(pts[-1], (10, 0))
     assert np.allclose(np.linalg.norm(pts - (5, 0), axis=1), 5.0)
-    assert np.allclose(win._poly_tangent, (0, -1))
-    n = len(win.project.buildings)
-    assert win.finish_polygon()  # Enter: a straight side back to the start
-    assert len(win.project.buildings) == n + 1
-    area = win.project.buildings[-1].polygon.area
-    assert 38.0 < area < math.pi * 25 / 2
 
 
 def test_typed_pieces_and_a_typed_first_length(ground):
@@ -97,7 +97,10 @@ def test_typed_pieces_and_a_typed_first_length(ground):
     assert win._su_keys_typed("3")
     assert np.allclose(win._su_state["pts"][1], (3, 0, 0))
     assert win._arc3_click(60, 30)
-    assert win.click_mode == "poly" and len(win._draw_pts) == 9  # the start and 8 pieces
+    from postterra_sketchmapper import lines3d
+
+    runs = [r for m in lines3d.line_models(win.project) for r in lines3d.runs_of(m)]
+    assert win.click_mode == "arc3" and len(runs[0][0]) == 9  # the start and 8 pieces
 
 
 def test_three_points_on_a_line_are_refused(ground):
@@ -107,7 +110,7 @@ def test_three_points_on_a_line_are_refused(ground):
     assert not win._arc3_click(100, 0)
     assert win.click_mode == "arc3" and len(win._su_state["pts"]) == 2  # click another end
     assert win._arc3_click(100, 30)
-    assert win.click_mode == "poly"
+    assert win.click_mode == "arc3" and win._su_state is None  # the arc is drawn
 
 
 def test_esc_starts_again(ground):

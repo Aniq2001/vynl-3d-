@@ -508,8 +508,10 @@ def rim(V, F, max_corners: int = MAX_CORNERS):
             best = poly
     if best is None:
         return None
-    out = outline_of(best)
-    return np.asarray(out, float) if 3 <= len(out) <= max_corners else None
+    out = np.asarray(outline_of(best), float)
+    if not 3 <= len(out) <= max_corners:
+        return None
+    return np.roll(out, -int(np.lexsort((out[:, 0], out[:, 1]))[0]), axis=0)  # from the lowest corner, always
 
 
 def cell_of(V, F) -> float:

@@ -482,6 +482,240 @@ class TerrainPlatformPart:
             self._tp_draw(force=True)
             self.plotter.render()
 
+    # ------------------------------------------------------------------ the terrain's outline
+    def _tp_selected_terrain(self):
+        """The terrain selected alone in Select, with no platform of it picked (its outline handles show), or None."""
+        if getattr(self, "click_mode", None) != "select" or self._tp_sel is not None:
+            return None
+        mids = getattr(self, "selected_models", None) or set()
+        if len(mids) != 1 or self._selected_building_ids():
+            return None
+        (mid,) = mids
+        return self.project.model(mid) if self._tp_is_terrain(mid) else None
+
+    def _tp_say(self, text):
+        """Why an outline was refused: on the status chip and the status line."""
+        self._hint(text)
+        self.statusBar().showMessage(text)
+
+    def _tp_rim(self, m):
+        """The terrain's outline (its own plan points, counter-clockwise), or None; read off its rim once while its
+        parts stay the same."""
+        kept = self._tp_rimkept
+        if (kept is None or kept[0] != m.id or len(kept[1]) != len(m.parts)
+                or not all(a is b for a, b in zip(kept[1], m.parts))):
+            kept = self._tp_rimkept = (m.id, list(m.parts), tp.rim(*self._tp_mesh(m)))
+        return None if kept[2] is None else kept[2].copy()
+
+    def terrain_outline(self, mid):
+        """A terrain's outline as the design's plan points (n, 2), or None when its rim is too ragged to drag."""
+        m = self.project.model(mid)
+        C = None if m is None or not self._tp_is_terrain(mid) else self._tp_rim(m)
+        return None if C is None else self._tp_rim_world(m, C)[:, :2]
+
+    def _tp_rim_world(self, m, C, d=None) -> np.ndarray:
+        """World points (n, 3) of outline *C* (the terrain's plan points) on its ground; the corner being moved at the
+        height it was taken at."""
+        C = np.asarray(C, float).reshape(-1, 2)
+        z = self._tp_heights(m)(C)
+        off = ~np.isfinite(z)
+        if off.any():  # on the rim the ground may just miss: its nearest point's height
+            V, _F = self._tp_mesh(m)
+            near = np.argmin(((V[None, :, :2] - C[off][:, None, :]) ** 2).sum(axis=2), axis=1) if len(V) else []
+            z[off] = V[near, 2] if len(V) else 0.0
+        if d is not None:
+            z[d["i"]] = d["zl"]
+        return self._tp_world(m, np.column_stack([C, z]))
+
+    def reshape_terrain(self, mid, outline) -> bool:
+        """Give terrain *mid* the outline *outline* (the design's plan points): its grid laid again inside it, keeping
+        the ground's heights, its platforms pressed in again. One undo step."""
+        m = self.project.model(mid)
+        if m is None or not self._tp_is_terrain(mid):
+            self._tp_say("Terrain outline: that is not a terrain")
+            return False
+        P = np.asarray(outline, float).reshape(-1, 2)
+        z = float(np.asarray(m.matrix, float)[2, 3])
+        return self._tp_reshape(m, self._tp_local(m, np.column_stack([P, np.full(len(P), z)]))[:, :2])
+
+    def _tp_reshape(self, m, C) -> bool:
+        out, why = tp.outline_ok(C)
+        if out is None:
+            self._tp_say(f"Terrain outline: {why}; nothing changed")
+            return False
+        old = self._tp_rim(m)
+        if old is not None and len(old) == len(out) and tp.polygon(old).equals(tp.polygon(out)):
+            return False
+        st = tp.get(self.project)
+        plats = tp.platforms_on(st, m.id)
+        left_out = tp.platforms_outside(plats, out)
+        if left_out:
+            self._tp_say(f"Terrain outline: {len(left_out)} platform(s) would be left outside the terrain; nothing "
+                       "changed (move or remove the platform first)")
+            return False
+        V, F = self._tp_mesh(m)
+        try:
+            V2, F2, base = tp.reshape_terrain(V, F, out, plats, tp.base_of(st, m.id))
+        except Exception as e:  # noqa: BLE001 - an outline the ground can't take must not stop the window
+            self._tp_say(f"Terrain outline: the ground could not be laid again ({e})")
+            return False
+        if not len(F2):
+            self._tp_say("Terrain outline: that would leave no ground")
+            return False
+        area = tp.polygon(out).area
+        return self._tp_write(m, V2, F2, plats, base, st,
+                              message=f"Terrain reshaped: {len(out)} corners, {area:,.0f} m²")
+
+    def _tp_draw_rim(self, force=False):
+        """The selected terrain's outline: white corners, a green square on each side; while a corner moves, the
+        outline follows it."""
+        plotter = self.plotter
+        d = self._tp_drag if self._tp_drag is not None and self._tp_drag["kind"] == "tcorner" else None
+        m = self.project.model(d["mid"]) if d is not None else self._tp_selected_terrain()
+        C = None if m is None else (d["now"] if d is not None else self._tp_rim(m))
+        key = None if C is None else (m.id, tuple(id(p) for p in m.parts), np.asarray(C).tobytes(),
+                                      None if d is None else d["i"])
+        if key == self._tp_rkey and not force:
+            return
+        was, self._tp_rkey = self._tp_rkey, key
+        for name in RIM_ACTORS:
+            plotter.remove_actor(name, render=False)
+        if key is None:
+            return
+        if was is None and d is None:
+            self._hint(RIM_HINT)
+        W = self._tp_rim_world(m, C, d) + [0, 0, LIFT]
+        n = len(W)
+        look = {"pickable": False, "render": False, "reset_camera": False, "lighting": False}
+        a = plotter.add_mesh(pv.PolyData(np.vstack([W, W[:1]]), lines=np.array([n + 1, *range(n + 1)])), color=WHITE,
+                             line_width=2.5, name="tp_rim", **look)
+        getattr(self, "_pull_line_in_front", lambda _a: None)(a)
+        rest = [w for i, w in enumerate(W) if d is None or i != d["i"]]
+        if rest:
+            plotter.add_mesh(pv.PolyData(np.array(rest)), color=WHITE, point_size=13, name="tp_rim_corners",
+                             style="points", render_points_as_spheres=True, **look)
+        if d is None:
+            plotter.add_mesh(pv.PolyData((W + np.roll(W, -1, axis=0)) / 2), color=GREEN, point_size=10,
+                             name="tp_rim_sides", style="points", render_points_as_spheres=False, **look)
+        else:
+            plotter.add_mesh(pv.PolyData(W[d["i"]][None]), color=HOT, point_size=19, name="tp_rim_hot",
+                             style="points", render_points_as_spheres=True, **look)
+
+    def _tp_rim_handle_at(self, m, x, y):
+        """("corner", i) or ("side", k) of terrain *m*'s outline under display point (x, y), or None; a corner wins
+        a near tie."""
+        C = self._tp_rim(m)
+        if C is None:
+            return None
+        W = self._tp_rim_world(m, C) + [0, 0, LIFT]
+        near = PICK_PX * self.plotter.interactor.devicePixelRatioF()
+        best = None
+        for kind, pts, bias in (("corner", W, 0.0), ("side", (W + np.roll(W, -1, axis=0)) / 2, 2.0)):
+            for i, p in enumerate(pts):
+                px, py = self._label_display(p)
+                dist = max(abs(px - x), abs(py - y))
+                if dist <= near and (best is None or dist + bias < best[0]):
+                    best = (dist + bias, kind, i)
+        return None if best is None else (best[1], best[2])
+
+    def _tp_rim_take(self, m, h, x, y):
+        """Take a corner of the outline (a side's square: a new corner there)."""
+        kind, i = h
+        old = self._tp_rim(m)
+        C = old.copy()
+        if kind == "side":
+            i += 1
+            C = np.insert(C, i, (old[i - 1] + old[i % len(old)]) / 2, axis=0)
+        w = self._tp_rim_world(m, C)[i]
+        zw, zl = float(w[2]), float(self._tp_local(m, w)[0, 2])
+        self._tp_drag = {"kind": "tcorner", "i": i, "mid": m.id, "parts": list(m.parts), "old": old, "base": C,
+                         "now": C.copy(), "zl": zl, "zw": zw, "press": (x, y), "moved": False, "held": False,
+                         "drop": False, "added": kind == "side"}
+        self._tp_draw()
+        self.plotter.render()
+
+    def _tp_rim_set(self, C, say=True) -> bool:
+        """The moving outline becomes *C* when it is a simple polygon with every corner kept."""
+        out, why = tp.outline_ok(C)
+        if out is None:
+            if say:
+                self.statusBar().showMessage(f"Terrain outline: {why}")
+            return False
+        self._tp_drag["now"] = np.asarray(C, float)
+        return True
+
+    def _tp_rim_to(self, x, y):
+        d = self._tp_drag
+        m = self.project.model(d["mid"])
+        if m is None:
+            return
+        if d["press"] is not None and abs(x - d["press"][0]) + abs(y - d["press"][1]) > 4:
+            d["moved"] = True
+        o, ray = self._display_ray(x, y)
+        hit = ray_plane_z(o, ray, d["zw"])
+        if hit is None:
+            return
+        xy = np.asarray(hit, float)[:2]
+        step = self._snap_step()
+        if step:
+            xy = np.round(xy / step) * step
+        C = d["base"].copy()
+        C[d["i"]] = self._tp_local(m, [xy[0], xy[1], d["zw"]])[0, :2]
+        if self._tp_rim_set(C):
+            self.statusBar().showMessage(f"Terrain corner at {xy[0]:.2f}, {xy[1]:.2f} · "
+                                         + ("click where it goes, or type x,y" if d["held"] else
+                                            "let go to lay the ground again"))
+        self._tp_draw()
+        self.plotter.render()
+
+    def _tp_rim_drop(self, d) -> bool:
+        m = self.project.model(d["mid"])
+        same = len(d["now"]) == len(d["old"]) and np.allclose(d["now"], d["old"], atol=1e-9)
+        done = False if m is None or same else self._tp_reshape(m, d["now"])
+        self._tp_draw(force=True)
+        self.plotter.render()
+        return done
+
+    def _tp_rim_typed(self, text) -> bool:
+        """``x,y`` (or ``@dx,dy``) while a corner of the outline is held: it goes exactly there."""
+        d = self._tp_drag
+        got = tp.parse_point(text)
+        if got is None:
+            return False
+        m = self.project.model(d["mid"])
+        if m is None:
+            return False
+        x, y, rel = got
+        if rel:
+            from_ = self._tp_world(m, [*d["base"][d["i"]], d["zl"]])[0]
+            x, y = from_[0] + x, from_[1] + y
+        C = d["base"].copy()
+        C[d["i"]] = self._tp_local(m, [x, y, d["zw"]])[0, :2]
+        self._tp_drag = None
+        out, why = tp.outline_ok(C)
+        if out is None:
+            self._tp_say(f"Terrain outline: {why}; nothing changed")
+            self._tp_draw(force=True)
+            return True
+        self._tp_reshape(m, C)
+        self._tp_draw(force=True)
+        return True
+
+    def _tp_rim_delete(self) -> bool:
+        """Delete while a corner of the outline is held: that corner goes."""
+        d, self._tp_drag = self._tp_drag, None
+        m = self.project.model(d["mid"])
+        C = np.delete(d["base"], d["i"], axis=0)
+        if m is None or d["added"]:  # a corner just added on a side: nothing to take away
+            self._tp_draw(force=True)
+            return True
+        if len(C) < 3:
+            self._tp_say("Terrain outline: a terrain needs three corners at least")
+        else:
+            self._tp_reshape(m, C)
+        self._tp_draw(force=True)
+        return True
+
     # ------------------------------------------------------------------ the window's hooks
     # Only hooks the window's own class leaves to its parts: what gui.MainWindow defines itself (click_at, undo,
     # delete_selection, _project_opened, _after_model_change) a part in more_tools.PARTS never sees.
@@ -489,10 +723,20 @@ class TerrainPlatformPart:
         """The window asks this first on each press: a press on a platform's handle takes it (the view stays). In
         Select a press on the selected terrain picks the platform there; a click elsewhere on it waits for the
         selection (_model_selection_changed)."""
-        if self._tp_drag is None and self._tp_shown():
+        d = self._tp_drag
+        if d is not None and d.get("held"):  # the click that puts a picked-up corner down (on its release)
+            d["drop"] = True
+            return True
+        if d is None and self._tp_shown():
             h = self._tp_handle_at(x, y)
             if h is not None:
                 self._tp_take(h[0], h[1], x, y)
+                return True
+        if d is None and getattr(self, "project", None) is not None:
+            m = self._tp_selected_terrain()
+            h = None if m is None else self._tp_rim_handle_at(m, x, y)
+            if h is not None:
+                self._tp_rim_take(m, h, x, y)
                 return True
         if getattr(self, "click_mode", None) == "select" and getattr(self, "project", None) is not None:
             self._tp_press = (x, y, time.monotonic())
@@ -511,9 +755,14 @@ class TerrainPlatformPart:
         return super()._photo_place_move(x, y)
 
     def _photo_place_release(self, x, y) -> bool:
-        if self._tp_drag is None:
+        d = self._tp_drag
+        if d is None:
             return super()._photo_place_release(x, y)
         self._press_pos = None
+        if d["kind"] == "tcorner" and not d["held"] and abs(x - d["press"][0]) + abs(y - d["press"][1]) <= 4:
+            d["held"], d["press"] = True, None  # a click on the corner: it follows the mouse until the next click
+            self._hint(HELD_HINT)
+            return True
         self._tp_to(x, y)
         self._tp_drop()
         return True
@@ -550,6 +799,9 @@ class TerrainPlatformPart:
         mode = self.click_mode
         if mode not in ("select", MODE):
             return super()._su_draw_typed(text)
+        d = self._tp_drag
+        if d is not None and d["kind"] == "tcorner" and self._tp_rim_typed(text):
+            return True
         typed = tp.parse_typed(text)
         if mode == MODE:
             if not typed:
@@ -618,8 +870,13 @@ class TerrainPlatformPart:
             return
         tp.sync_saved(prj)
         d = self._tp_drag
-        if d is not None and tp.find(tp.get(prj), d["rec"]["id"]) != d["rec"]:
+        if d is not None and d["kind"] != "tcorner" and tp.find(tp.get(prj), d["rec"]["id"]) != d["rec"]:
             self._tp_drag = None  # undone under the mouse
+        elif d is not None and d["kind"] == "tcorner":
+            m = prj.model(d["mid"])
+            if (m is None or m.id not in (getattr(self, "selected_models", None) or set())
+                    or len(m.parts) != len(d["parts"]) or not all(a is b for a, b in zip(m.parts, d["parts"]))):
+                self._tp_drag = None  # the terrain changed (undone) or is no longer selected
         pr = self._tp_press
         if pr is not None and time.monotonic() - pr[2] > 2.0:
             pr = self._tp_press = None
@@ -648,8 +905,12 @@ class TerrainPlatformPart:
             self._tp_draw(force=True)
 
     def delete_selected_label(self, *args, **kwargs):
-        """The Delete key comes by here first (gui.delete_selection): a selected label goes; else, with a platform
-        selected (its terrain alone), the platform goes and the ground comes back."""
+        """The Delete key comes by here first (gui.delete_selection): a picked-up corner of a terrain's outline goes;
+        else a selected label; else, with a platform selected (its terrain alone), the platform goes and the ground
+        comes back."""
+        d = self._tp_drag
+        if d is not None and d["kind"] == "tcorner" and not args and not kwargs:
+            return self._tp_rim_delete()
         if super().delete_selected_label(*args, **kwargs):
             return True
         rec = self._tp_record() if self._tp_sel is not None else None

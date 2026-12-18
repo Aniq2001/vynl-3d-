@@ -289,3 +289,122 @@ def test_the_tool_and_the_command_make_platforms_from_shapes(win):
     assert tp.get(w.project) == {}
     w.undo()
     assert len(w.terrain_platforms(t.id)) == 1
+
+
+# ------------------------------------------------------------------ the terrain's outline
+def test_the_outline_is_read_off_the_rim_and_the_ground_laid_again_inside_a_new_one():
+    V, F = _hill()
+    assert tp.rim(V, F).tolist() == [[0, 0], [40, 0], [40, 40], [0, 40]] and tp.cell_of(V, F) == 1.0
+    L = [[0, 0], [40, 0], [46, 44], [15.3, 40], [14.6, 20.5], [0, 40]]  # a corner out, a bay in
+    V2, F2 = tp.reshaped(V, F, L)
+    a, b, c = (V2[F2[:, i], :2] for i in range(3))
+    cross = (b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0]
+    assert (cross > 0).all() and cross.sum() / 2 == pytest.approx(tp.polygon(L).area)  # exactly the new outline
+    assert tp.rim(V2, F2).tolist() == L  # read back, from the lowest corner
+    xy = np.random.default_rng(3).uniform(1, 13, (300, 2))  # where the ground was: its heights kept
+    assert np.nanmax(np.abs(sb.heights(V2, F2, xy) - sb.heights(V, F, xy))) < 0.05
+    assert _h(V2, F2, (44, 41))[0] == pytest.approx(0.0, abs=1e-9)  # off the old ground: the nearest old point's
+    # a rim too ragged to drag gives no outline
+    from shapely.geometry import Point
+    ring = np.asarray(Point(20, 20).buffer(15, quad_segs=40).exterior.coords)[:-1]
+    assert tp.rim(*tp.reshaped(V, F, ring, 1.0)) is None
+    assert tp.outline_ok([[0, 0], [4, 4], [4, 0], [0, 4]])[0] is None
+    assert tp.outline_ok([[0, 0], [2, 0], [4, 0], [4, 3]])[0] is None  # a corner on a straight side
+    assert tp.parse_point("12,8") == (12.0, 8.0, False) and tp.parse_point(" @-2.5 ; 0") == (-2.5, 0.0, True)
+    assert tp.parse_point("3") is None and tp.parse_point("3o") is None
+
+
+def test_a_reshaped_terrain_keeps_its_platforms():
+    V, F = _hill()
+    rec = tp.make(1, 7, PAD, 2.5, 2.0)
+    V2, F2, base = tp.rebuild(V, F, [], None, [rec])
+    out = [[0, 0], [40, 0], [50, 45], [0, 40]]
+    assert tp.platforms_outside([rec], out) == [] and tp.platforms_outside([rec], [[0, 0], [14, 0], [14, 40]]) == [rec]
+    V3, F3, base3 = tp.reshape_terrain(V2, F2, out, [rec], base)
+    assert np.allclose(_h(V3, F3, (13, 13), (23, 19)), 2.5)
+    assert np.isfinite(_h(V3, F3, (45, 40))).all()
+    V4, F4, _b = tp.rebuild(V3, F3, [rec], base3, [])  # and taken away later: the hill is still there
+    xy = np.random.default_rng(4).uniform(1, 39, (500, 2))
+    assert np.nanmax(np.abs(sb.heights(V4, F4, xy) - sb.heights(V, F, xy))) < 0.06
+
+
+def test_drag_add_type_and_delete_corners_of_a_terrain_in_the_window(win):
+    w = win
+    t = w.terrain_from_scratch((0, 0), (40, 40), z=0.0, spacing=1.0)
+    w.smoove_at(t.id, (20, 20), 4.0, radius=15.0)
+    w._after_model_change()
+    V0, F0 = w.project.model(t.id).world_mesh()
+    _top_view(w)
+    w.set_mode("select")
+    w._set_selection(set(), {t.id})
+    assert {"tp_rim", "tp_rim_corners", "tp_rim_sides"} <= set(w.plotter.actors)
+    assert np.allclose(w.terrain_outline(t.id), [[0, 0], [40, 0], [40, 40], [0, 40]])
+
+    def outline():
+        return w.terrain_outline(t.id)
+
+    def has(p):
+        return np.linalg.norm(outline() - p, axis=1).min() < 1e-6
+
+    # drag the corner (40, 40) out to (46, 44): the grid is laid again, the hill kept, one undo step
+    steps = len(w.project._undo)
+    assert w._photo_place_press(400, 400) and w._tool_busy()
+    assert w._photo_place_move(430, 420)
+    assert "tp_rim_hot" in w.plotter.actors and "tp_rim_sides" not in w.plotter.actors
+    assert w._photo_place_release(460, 440) and not w._tool_busy()
+    assert len(outline()) == 4 and has((46, 44)) and not has((40, 40)) and len(w.project._undo) == steps + 1
+    V, F = w.project.model(t.id).world_mesh()
+    xy = np.random.default_rng(5).uniform(1, 39, (300, 2))
+    assert np.nanmax(np.abs(sb.heights(V, F, xy) - sb.heights(V0, F0, xy))) < 0.05
+    w.undo()
+    assert has((40, 40)) and not has((46, 44))
+
+    # a green square: a new corner on the side (20, 0), dragged out to (20, -5)
+    w._set_selection(set(), {t.id})
+    assert w._photo_place_press(200, 0) and w._photo_place_release(200, -50)
+    assert len(outline()) == 5 and has((20, -5))
+
+    # a click picks a corner up; typed x,y puts it down exactly
+    assert w._photo_place_press(0, 400) and w._photo_place_release(0, 400) and w._tool_busy()
+    assert w._photo_place_move(-30, 420)  # it follows the mouse
+    w._cmd_submit("-3,42")
+    assert not w._tool_busy() and has((-3, 42)) and not has((0, 40))
+    # @dx,dy: that far from where it was
+    w._photo_place_press(-30, 420), w._photo_place_release(-30, 420)
+    w._cmd_submit("@1,-2")
+    assert has((-2, 40))
+
+    # picked up, then Delete: the corner goes (the terrain stays); Esc puts a corner back
+    w._photo_place_press(200, -50), w._photo_place_release(200, -50)
+    w.delete_selection()
+    assert len(outline()) == 4 and not has((20, -5)) and w.project.model(t.id) is not None
+    before = outline().copy()
+    w._photo_place_press(0, 0), w._photo_place_release(0, 0)
+    w._photo_place_move(-50, -50)
+    w.escape_pressed()
+    assert not w._tool_busy() and np.allclose(outline(), before)
+
+    # refused: an outline that crosses itself, or one that leaves a platform outside
+    steps = len(w.project._undo)
+    w._photo_place_press(0, 0), w._photo_place_release(0, 0)
+    w._cmd_submit("20,50")  # (0, 0) beyond the far side: two sides cross
+    assert "cross" in w.statusBar().currentMessage()
+    assert len(w.project._undo) == steps and np.allclose(outline(), before)
+    b = w.project.add_building(box(12, 12, 24, 20), 3.0, base_z=2.0)
+    w._after_model_change()
+    pid = w.make_platform(bid=b.id)
+    w.set_mode("select")
+    w._set_selection(set(), {t.id})
+    assert w._tp_sel is None or w.select_platform(pid) is True
+    w._tp_sel = None
+    w._tp_draw(force=True)
+    steps = len(w.project._undo)
+    w._photo_place_press(0, 0), w._photo_place_release(0, 0)
+    w._cmd_submit("30,30")  # the terrain would no longer reach the pad's corner (12, 12)
+    assert len(w.project._undo) == steps and "platform" in w.statusBar().currentMessage().lower()
+    # a reshape the pad fits in: the platform is pressed in again, still level
+    w._photo_place_press(0, 0), w._photo_place_release(0, 0)
+    w._cmd_submit("-4,-4")
+    V, F = w.project.model(t.id).world_mesh()
+    assert has((-4, -4)) and np.allclose(_h(V, F, (13, 13), (23, 19)), 2.0)
+    assert [p["id"] for p in w.terrain_platforms(t.id)] == [pid]

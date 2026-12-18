@@ -183,8 +183,8 @@ class IngeTools:
             self._own_reset()
             self._hint("Follow Me: could not sweep along that path")
             return False
-        if self.fm_profile != "own":
-            self._own_reset()  # back to the tool's profile for the next click (a size typed now still works)
+        self._own_reset()  # as IngeTrazo's: the path is used up, the next click picks a profile again
+        self._set_selection(set(), set())
         return True
 
     # ------------------------------------------------------------------ Select: double-clicks

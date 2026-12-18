@@ -9,7 +9,10 @@ Auto-sync commits every 5 minutes and live update ships each commit to installed
 - A pasted piece is `SurfaceTexture.pinned`; `Building.tex_frame` follows the building's moves, turns, scales, mirrors
   and copies (`_transform_building`, `_apply_pose`). Only buildings given a piece get a frame. Both are saved.
 - A function that moves a building some new way must compose its frame (`map_piece.composed`), or a pasted piece slides.
-- Known: Position Texture (4 pins) on a pasted piece makes it an ordinary texture again. Tests: `tests/test_map_piece.py`.
+- As IngeTrazo's Paint (the owner, 12-18): copying a face with a piece takes the piece; Ctrl / Ctrl+Shift / Shift
+  and a closed group paste it on the matching faces (`MapPiecePart.paste_map_piece_on`). `inge_paint._ig_tex_key`: pieces
+  match by name. Known: Position Texture (4 pins) on a pasted piece makes it an ordinary texture again.
+  Tests: `tests/test_map_piece.py`.
 
 ## Done, 2026-12-18, by Claude (icon styles session): the tool icons redrawn to look like SketchUp's
 - The owner chose full SketchUp colour (option C of three): blue-grey faces, red for what moves, yellow pencil, pink

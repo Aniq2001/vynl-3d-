@@ -313,3 +313,84 @@ def test_window_paint_click_on_the_map_only_hints(window):
     steps = len(win.project._undo)
     assert win._paint_map_piece(5, 5) is True
     assert len(win.project._undo) == steps
+
+
+# --------------------------------------------------------------------------- as IngeTrazo's Paint (the owner, 12-18)
+def _wall_hit(b):
+    x0, y0, x1, y1 = b.polygon.bounds
+    return {"bid": b.id, "mid": None, "pos": np.array([(x0 + x1) / 2, y0, 2.0]), "normal": np.array([0.0, -1.0, 0.0]),
+            "roof": False}
+
+
+def _click(win, hit, keys=(False, False)):
+    win._model_hit = lambda x, y: hit
+    win._ground_map_hit_at = lambda x, y: None
+    win._sticker_at = lambda x, y: None
+    win._mpc_keys = lambda: keys
+    return win._paint_click(10, 10)
+
+
+def _glued(prj, bid, kind=None):
+    return sorted(fk for fk, t in prj.building_face_textures.get(bid, {}).items()
+                  if mp.is_pinned(t) and (kind is None or prj._face_key_kind(bid, fk) == kind))
+
+
+def test_ingetrazo_paint_first_click_copies_the_map_next_click_pastes(window):
+    win, gm, b = window
+    win.set_mode("paint")
+    win.tool_actions["paint"].trigger()  # the Paint tool opens with Copy from Map / Face on
+    assert win._sample_pick_mode
+    assert _click(win, _map_hit(gm, 10.0, 10.0))  # first click: the map
+    assert win.map_piece_active() and not win._sample_pick_mode
+    assert _click(win, _roof_hit(b))  # next click: a face
+    assert _glued(win.project, b.id) == [_roof_key(win.project, b.id)]
+    before = _sorted_uv(win.project, b.id)
+    win.project.move_items([b.id], [], 30.0, -12.0)
+    assert np.allclose(_sorted_uv(win.project, b.id), before, atol=1e-6)
+
+
+def test_copying_a_face_with_a_piece_takes_that_piece(window):
+    win, gm, b = window
+    win.set_mode("paint")
+    win.copy_map_piece((-18.0, -2.0, 0.0), (-2.0, -18.0, 0.0), gm)  # blue
+    assert win.paste_map_piece(_roof_hit(b))
+    win._set_material("Brick")
+    assert not win.map_piece_active()
+    assert win.sample_material(_roof_hit(b))  # Alt+click the roof: the piece on it
+    assert win.map_piece_active()
+    assert win._map_piece.size == pytest.approx((16.0, 10.0))  # the roof it was fitted to
+    assert _click(win, _wall_hit(b))
+    assert len(_glued(win.project, b.id, "walls")) == 1
+    wall_tex = win.project.building_face_textures[b.id][_glued(win.project, b.id, "walls")[0]]
+    _assert_close_rgb(np.asarray(wall_tex.image).reshape(-1, 3).mean(axis=0), BLUE, label="wall")
+
+
+def test_ctrl_shift_pastes_on_every_matching_face_of_the_object(window):
+    win, gm, b = window
+    win.set_mode("paint")
+    win.copy_map_piece((0.0, 0.0, 0.0), (20.0, 20.0, 0.0), gm)
+    steps = len(win.project._undo)
+    assert _click(win, _wall_hit(b), keys=(True, True))  # Ctrl+Shift: every wall like this one
+    walls = [fk for fk, k in win.project.building_face_keys(b.id) if k == "walls"]
+    assert _glued(win.project, b.id, "walls") == sorted(walls)
+    assert not _glued(win.project, b.id, "roof")
+    assert len(win.project._undo) == steps + 1
+    win.undo()
+    assert not _glued(win.project, b.id)
+
+
+def test_a_closed_group_takes_the_piece_on_its_plain_faces(window):
+    win, gm, b = window
+    prj = win.project
+    other = prj.add_building(box(20.0, -5.0, 30.0, 5.0), height=4.0)
+    prj.build_3d()
+    brick = np.full((4, 4, 3), 150, np.uint8)
+    prj.set_face_texture(b.id, _roof_key(prj, b.id), brick, 1.0, 1.0, "Brick")  # keeps its own material
+    prj.make_group([b.id, other.id], [], name="Block")
+    win._after_model_change()
+    win.set_mode("paint")
+    win.copy_map_piece((0.0, 0.0, 0.0), (20.0, 20.0, 0.0), gm)
+    assert _click(win, _wall_hit(b))
+    assert not mp.is_pinned(prj.building_face_textures[b.id][_roof_key(prj, b.id)])
+    assert len(_glued(prj, b.id)) == len(prj.building_face_keys(b.id)) - 1
+    assert len(_glued(prj, other.id)) == len(prj.building_face_keys(other.id))

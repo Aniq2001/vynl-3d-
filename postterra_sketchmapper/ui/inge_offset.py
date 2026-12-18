@@ -76,6 +76,7 @@ class IngeOffset:
             fd = self._face_draw
             if fd is not None and fd.get("mode") == "offset":
                 fd["ig_ref"] = self._ig_off_ref(fd, fd["pos"])
+                fd["ig_at"] = (float(x), float(y))
                 fd.pop("click", None)  # (no double-click repeat)
                 self._hint(HINT_MOVE)
                 self._face_preview(x, y)
@@ -114,9 +115,9 @@ class IngeOffset:
             return None
         if not size:
             return True  # 0 is ignored
-        side = 1.0
+        side = 1.0  # inwards until the mouse has moved
         mouse = getattr(self, "_last_mouse", None)
-        if mouse is not None:
+        if mouse is not None and fd.get("ig_moved"):
             p = self._on_face_plane(*mouse, fd)
             d = self._offset_distance(fd, p) if p is not None else 0.0
             side = -1.0 if (d or 0.0) < 0 else 1.0
@@ -168,6 +169,8 @@ class IngeOffset:
         if p is None:
             return
         ref = fd["ig_ref"]
+        if fd.get("ig_at") is not None and (float(x), float(y)) != fd["ig_at"]:
+            fd["ig_moved"] = True
         _poly, _o, _u, _v, q = self._face_2d(fd, p)
         qq = np.array([q.x, q.y])
         self._ig_off_draw(fd, ref, qq)

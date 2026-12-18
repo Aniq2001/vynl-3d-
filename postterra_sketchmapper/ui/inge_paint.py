@@ -1,6 +1,8 @@
 """The Paint Bucket as IngeTrazo's works (a part of the main window, in ui/more_tools.PARTS). Our own code: IngeTrazo
 is GPL, only what its tool does on screen was looked at.
 
+* **Copy from Map / Face first** (the owner's choice, 12-18): Paint opens with it on, so the first click copies a map
+  or a face and the next clicks paint with it; a material chosen just before Paint is painted at once instead.
 * **Hover**: the face a click would paint is marked orange under the mouse; over a closed group nothing is marked
   (the click paints the group as a whole).
 * **Click** on a face paints that face. On a **closed group** the whole group takes the paint, but a face that already
@@ -93,8 +95,37 @@ class IngePaint:
         if app is not None:
             app.installEventFilter(self._ig_alt_tap)
         if hasattr(self, "t_source"):
-            self.t_source.currentTextChanged.connect(lambda _t: setattr(self, "_ig_default", False))
+            self.t_source.currentTextChanged.connect(lambda _t: self._ig_material_chosen())
+        self._ig_sig_left = self._ig_mat_sig()
         return [], {}
+
+    # ------------------------------------------------------------------ Copy from Map / Face first
+    def _ig_mat_sig(self) -> tuple:
+        """What the Paint Bucket would paint with now: to tell whether a material was chosen since."""
+        w, h = getattr(self, "t_w", None), getattr(self, "t_h", None)
+        return (self.t_source.currentText() if hasattr(self, "t_source") else "",
+                id(getattr(self, "_custom_texture", None)), id(getattr(self, "_copied_texture", None)),
+                round(w.value(), 4) if w is not None else 0, round(h.value(), 4) if h is not None else 0,
+                bool(self._ig_default))
+
+    def _ig_material_chosen(self):
+        """A material was chosen: it is what the next click paints (Default and Copy from Map / Face end)."""
+        self._ig_default = False
+        if getattr(self, "_sample_pick_mode", False) and getattr(self, "click_mode", None) == "paint":
+            self.set_sample_pick_mode(False, quiet=True)
+
+    def _ig_copy_first(self):
+        """Paint opens with Copy from Map / Face on: the first click copies a map or a face, the next ones paint
+        with it (unless a material was chosen just before Paint was picked: then that is painted)."""
+        if not self.isVisible() or getattr(self, "_sample_pick_mode", False):
+            return
+        if self._ig_mat_sig() != getattr(self, "_ig_sig_left", None):
+            return
+        self._sample_pick_mode = True
+        if hasattr(self, "_sync_copied_texture_ui"):
+            self._sync_copied_texture_ui()
+        self.statusBar().showMessage("Copy from Map / Face: click a map or a face to copy its texture, then click "
+                                     "faces to paint with it · tap Alt to paint with the current material")
 
     # ------------------------------------------------------------------ the eyedropper
     def toggle_eyedropper(self) -> bool:
@@ -146,11 +177,11 @@ class IngePaint:
         return ok
 
     def _set_material(self, *a, **k):
-        self._ig_default = False
+        self._ig_material_chosen()
         return super()._set_material(*a, **k)
 
     def _set_colour_material(self, rgb):
-        self._ig_default = False
+        self._ig_material_chosen()
         return super()._set_colour_material(rgb)
 
     # ------------------------------------------------------------------ hover
@@ -212,6 +243,9 @@ class IngePaint:
             self._ig_hover_clear()
             if getattr(self, "_sample_pick_mode", False):
                 self._sample_pick_mode = False
+            self._ig_sig_left = self._ig_mat_sig()
+        else:
+            self._ig_copy_first()
         self._ig_paint_cursor()
 
     # ------------------------------------------------------------------ what is painted

@@ -7,7 +7,8 @@ is GPL, only what its tool does on screen was looked at.
   (the click paints the group as a whole).
 * **Click** on a face paints that face. On a **closed group** the whole group takes the paint, but a face that already
   has its own material keeps it.
-* **Pictures** (ground photos, map pictures) are not painted: Alt+click takes the picture as the paint instead.
+* **Pictures** (ground photos, map pictures) are not painted: a click (or Alt+click) takes the picture as the paint
+  instead; right after a roof took a photo, a click on the photo gives that roof the part clicked (ui/mappaint.py).
 * **Alt**: a tap switches the eyedropper on or off (the cursor shows it); held with a click it samples once. A sample
   of a face with no paint gives **Default**: painting with Default takes the paint off again.
 * **Ctrl**+click: the faces **joined** to the clicked one (across their edges) wearing the same material.
@@ -242,6 +243,8 @@ class IngePaint:
     def _paint_part_click(self, hit) -> bool:
         m = self.project.model(hit["mid"]) if hit.get("mid") is not None else None
         if m is not None and self._ig_is_picture(m):
+            if self.sample_material(hit):  # a click on it takes it, as Alt+click does: a click is never nothing
+                return True
             self.statusBar().showMessage("A picture is not painted · Alt+click it to take the picture as the paint")
             return True
         return super()._paint_part_click(hit)

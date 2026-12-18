@@ -88,13 +88,18 @@ def test_the_same_material_needs_the_same_tile_size(qapp):
     assert _name(prj, b.id, E_PT, E_N) == "Brick"
 
 
-def test_a_picture_is_not_painted(qapp):
+def test_a_picture_is_not_painted_a_click_takes_it(qapp, tmp_path):
+    from test_map_texture_copy import _add_geotiff_ground_model
+
     win, _b = _setup(qapp)
-    m = mock.Mock()
-    with mock.patch.object(win.project, "model", return_value=m), \
-            mock.patch.object(inge_paint.IngePaint, "_ig_is_picture", return_value=True):
-        assert win._paint_part_click({"mid": 7}) is True
-    assert "picture is not painted" in win.statusBar().currentMessage()
+    gm = _add_geotiff_ground_model(win.project, tmp_path)
+    win.t_source.setCurrentText("Brick")
+    before = np.asarray(gm.parts[0].image).copy()
+    hit = {"bid": None, "mid": gm.id, "pos": np.array([0.0, 0.0, 0.005]), "normal": np.array([0.0, 0.0, 1.0]),
+           "part": 0, "roof": False}
+    assert win._paint_part_click(hit) is True
+    assert np.array_equal(np.asarray(gm.parts[0].image), before)  # not painted with Brick
+    assert win.is_projected_map_paint_active()  # taken as the paint: the click is not nothing
 
 
 def test_sampling_an_unpainted_face_gives_default_and_default_takes_paint_off(qapp):

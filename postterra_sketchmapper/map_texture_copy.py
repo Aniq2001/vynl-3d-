@@ -31,7 +31,7 @@ from .photo_ground import NO_DATA
 
 IMAGE_EXTS = frozenset({".tif", ".tiff", ".jpg", ".jpeg", ".png", ".bmp", ".webp", ".jp2"})
 MAP_SOURCE_PREFIXES = (mapphoto.SOURCE_PREFIX, "mapphoto:")
-DEFAULT_MAX_PX = 1024
+DEFAULT_MAX_PX = 4096  # a roof copy keeps the photo's own sharpness (1024 halved a 76 m roof on a 25 px/m photo)
 
 
 @dataclass
@@ -335,6 +335,12 @@ def find_ground_map_models(project, *, include_hidden: bool = False) -> list:
 find_map_models = find_ground_map_models
 
 
+def ground_model_key(model) -> str:
+    """The ``source_key`` that :func:`sample_from_ground_model` gives the copy of ground photo *model*."""
+    src = str(getattr(model, "source", "") or "")
+    return _is_map_source(src) or src or f"model:{getattr(model, 'id', '')}"
+
+
 def sample_from_ground_model(model) -> MapTextureSample | None:
     """Extract a full-resolution ``MapTextureSample(kind='projected_map')`` from a ground map/GeoTIFF model.
 
@@ -369,13 +375,11 @@ def sample_from_ground_model(model) -> MapTextureSample | None:
     hi = V[:, :2].max(axis=0)
     bounds = (float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1]))
 
-    src = str(getattr(model, "source", "") or "")
-    map_key = _is_map_source(src)
+    source_key = ground_model_key(model)
+    map_key = _is_map_source(str(getattr(model, "source", "") or ""))
     if map_key is not None:
-        source_key = map_key
         label = mapphoto.NAMES.get(map_key, str(getattr(model, "name", "") or "Map photo").strip())
     else:
-        source_key = src or f"model:{getattr(model, 'id', '')}"
         label = str(getattr(model, "name", "") or "").strip() or "Map photo"
 
     return MapTextureSample(
@@ -484,6 +488,7 @@ def project_crop_for_bounds(
     sample: MapTextureSample,
     bounds_xy: tuple[float, float, float, float],
     max_px: int = DEFAULT_MAX_PX,
+    outside: tuple[int, int, int] | None = None,
 ) -> np.ndarray | None:
     """Resample the exact orthographic RGB pixels for world *bounds_xy* ``(x0, y0, x1, y1)``.
 
@@ -493,6 +498,8 @@ def project_crop_for_bounds(
 
     Works identically for axis-aligned and rotated/sheared/mirrored GeoTIFFs via
     ``sample.world_to_uv``, using bilinear interpolation with clean edge clamping.
+    With *outside* (an RGB colour), the part of *bounds_xy* past the photo's edge takes that colour instead of the
+    photo's edge pixels drawn out into streaks.
     """
     if sample is None or sample.image is None:
         return None
@@ -562,7 +569,20 @@ def project_crop_for_bounds(
     top = p00 * (1.0 - fc) + p01 * fc
     bot = p10 * (1.0 - fc) + p11 * fc
     out = np.clip(np.rint(top * (1.0 - fr) + bot * fr), 0.0, 255.0).astype(np.uint8)
+    if outside is not None:  # half a source pixel of slack: a crop to the photo's own edge keeps its last pixels
+        eu, ev = 0.5 / src_w, 0.5 / src_h
+        off = (u < -eu) | (u > 1.0 + eu) | (v < -ev) | (v > 1.0 + ev)
+        out[off] = np.asarray(outside, dtype=np.uint8)[:3]
     return np.ascontiguousarray(out)
+
+
+def plain_colour(project, kind: str) -> tuple[int, int, int]:
+    """The colour a building's *kind* of surface ('roof', 'walls', 'floor') has with no material on it."""
+    from .project import NAME_KINDS
+
+    code = NAME_KINDS.get("walls" if kind == "wall" else kind)
+    rgb = getattr(project, "colors", {}).get(code, (200, 200, 200))
+    return tuple(int(c) for c in rgb[:3])
 
 
 # --------------------------------------------------------------------------- bounds helpers
@@ -616,8 +636,13 @@ def apply_sample_to_building(
     checkpoint: bool = True,
     max_px: int = DEFAULT_MAX_PX,
     follow: bool | None = None,
+    offset: tuple[float, float] | None = None,
 ) -> bool:
     """Apply *sample* to building *bid*'s *surface* ('roof', 'wall'/'walls', 'floor', or 'all').
+
+    With *offset* ``(dx, dy)`` in metres a projected map shows the photo that far away instead of the part right under
+    the building (the photo's own roof, when the drawn building stands beside it); the surface then keeps that part
+    and stops following the photo.
 
     - For ``sample.kind == "projected_map"``: crops the exact orthographic pixels for the
       building's roof XY bounds (including overhanging ``b.roof``), rolls with
@@ -647,10 +672,14 @@ def apply_sample_to_building(
         bounds = _building_roof_bounds(b)
         if bounds is None:
             return False
-        crop = project_crop_for_bounds(sample, bounds, max_px=max_px)
+        x0, y0, x1, y1 = bounds
+        dx, dy = (float(offset[0]), float(offset[1])) if offset is not None else (0.0, 0.0)
+        if offset is not None:
+            follow = False  # a part chosen by hand: following the photo would put the part under it back
+        crop = project_crop_for_bounds(sample, (x0 + dx, y0 + dy, x1 + dx, y1 + dy), max_px=max_px,
+                                       outside=plain_colour(project, "roof" if "roof" in surfs else surfs[0]))
         if crop is None:
             return False
-        x0, y0, x1, y1 = bounds
         w, h = x1 - x0, y1 - y0
         rolled = tiled_for_world_uv(crop, x0, y0, w, h)
         tex_name = (
@@ -1016,7 +1045,7 @@ def refresh_geotiff_textures(
         if not dirty_surfs:
             continue
 
-        crop = project_crop_for_bounds(chosen, bounds, max_px=max_px)
+        crop = project_crop_for_bounds(chosen, bounds, max_px=max_px, outside=plain_colour(project, sorted(surfs)[0]))
         if crop is None:
             continue
         x0, y0, x1, y1 = bounds

@@ -42,6 +42,7 @@ def _asks(monkeypatch, *paths):
 def test_the_second_save_goes_straight_to_the_file(win, home, monkeypatch):
     f, g = home / "house.ptsm", home / "other.ptsm"
     shown = _asks(monkeypatch, f, g)
+    win.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     win._create_building(box(0, 0, 10, 6))
     win.save_project()
     assert len(shown) == 1 and not win.project.has_unsaved_changes

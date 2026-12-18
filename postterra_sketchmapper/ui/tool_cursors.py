@@ -43,7 +43,7 @@ TOOL_CURSORS: dict = {
     "scalebld": Qt.SizeFDiagCursor, "rotatebld": badge("rotate-clockwise"), "offset": BADGE, "cut": BADGE,
     "roof": BADGE, "followme": BADGE, "flip": BADGE, "flipedge": BADGE, "onefillet": BADGE, "onechamfer": BADGE,
     "fillet": BADGE, "divideedge": BADGE, "splitplane": BADGE, "room": BADGE, "curtain": BADGE, "lattice": BADGE,
-    "eraser": ("tip", "eraser", (5.0, 17.5)), "paint": badge("bucket"),
+    "eraser": ("tip", "eraser", (5.0, 17.5)), "paint": badge("bucket"), "mappiece": BADGE,
     # sandbox
     "sbscratch": BADGE, "smoove": BADGE, "stamp": BADGE, "adddetail": BADGE, "platform": BADGE,
     # measuring and notes

@@ -6,11 +6,11 @@ from __future__ import annotations
 
 import numpy as np
 import pyvista as pv
-import vtk
 from PySide6 import QtGui
 
 from .. import batch5 as b5
 from .. import panel_data
+from .._vtk import vtkPlane  # not the whole of vtk: the window starts without it (tests/test_speed.py)
 from ..modeling import line_ray_param
 
 MODE = "sectionbox"
@@ -150,7 +150,7 @@ class SectionBoxPart:
         planes = b5.box_planes(box, *(bounds or (None, None)), room=b5.VTK_PLANES - len(own))
         cutters = []
         for sp in [*own, *planes]:
-            p = vtk.vtkPlane()
+            p = vtkPlane()
             p.SetOrigin(*sp["origin"])
             p.SetNormal(*sp["normal"])
             cutters.append(p)

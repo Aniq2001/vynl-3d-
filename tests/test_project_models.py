@@ -156,7 +156,7 @@ def test_scene_outline_lists_models_and_their_stickers(full):
 
     assert out["buildings"][0]["layer"] == DEFAULT_LAYER
     assert out["models"] == [{"id": m.id, "name": "Kiosk", "label": "Kiosk  (model)", "layer": DEFAULT_LAYER,
-                              "triangles": 12, "stickers": [{"index": 1, "name": "logo"}]}]
+                              "triangles": 12, "locked": False, "stickers": [{"index": 1, "name": "logo"}]}]
     assert out["other_stickers"] == []
 
 

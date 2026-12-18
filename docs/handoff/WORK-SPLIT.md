@@ -25,8 +25,12 @@ Auto-sync commits every 5 minutes and live update ships each commit to installed
 - 12-18 later: the whole map copied (a click on the map) now pastes on walls too: a wall takes the photo of its
   building's place (`map_piece.piece_for_face` / `_place_triangles`). The Textures box (`ui/paint_textures.py`) has
   No texture first: `use_no_texture` turns on IngePaint's Default, so faces clicked lose their paint.
-  On a 3D model Default takes the part's picture off (plain wall colour; Ctrl the whole model, Shift every copy;
+  On a 3D model Default brings back the part's own texture from its file (Ctrl the whole model, Shift every copy;
   a group: its models too) — `IngePaint._ig_default_on_model`, `_paint_group`. Maps and photos are left alone.
+  `MeshPart.orig` = the part before it was first painted: set by `design_materials.painted(..., remember=True)` /
+  `remembered` in the user's paint paths, read by `unpainted`; saved as part row `orig` + arrays `vr<i>`/`fr<i>`/
+  `uvr<i>` (projectzip, presets check them). A new way of painting a model should pass remember=True.
+  No texture is a button to the right of the Textures grid, "No texture (Default)" (the owner's drawing).
   Tests: `tests/test_map_piece.py`.
 
 ## Done, 2026-12-18, by Claude (icon styles session): the tool icons redrawn to look like SketchUp's

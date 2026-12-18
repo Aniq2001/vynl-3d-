@@ -35,6 +35,16 @@ NEAR_GROUND = 1.0  # m: a dot on an edge this near the ground is where a shape d
 TYPE_KEYS = set("0123456789@-.,<+/*")  # / and * start SketchUp's /5 and *5 arrays
 
 
+def _saved_axis_snap() -> bool:
+    """AXIS (axis snapping) as it was left last time: on unless it was turned off."""
+    try:
+        from .store import settings
+
+        return bool(settings().value("axis_snap", True, type=bool))
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def model_exts() -> list:
     from .. import loaders
     return sorted(loaders.MODEL_EXTS | loaders.OWN_EXTS)
@@ -285,7 +295,7 @@ class CadTools:
         self.osnap_on = True
         self.osnap_kinds = cad.ALL_SNAPS - {cad.NEAREST}  # running snaps; Nearest catches every click near a wall
         self.ortho_on = False
-        self.axis_snap_on = True  # the owner, 18 December: axis snapping can be turned off (AXIS, F6)
+        self.axis_snap_on = _saved_axis_snap()  # the owner, 18 December: axis snapping on/off (AXIS, F6), remembered
         self._cmd = None  # the running command (a generator) and what it waits for
         self._ask = None
         self._cmd_name = None
@@ -364,6 +374,12 @@ class CadTools:
             self.ortho_on = bool(on)
         elif name == "AXIS":
             self.axis_snap_on = bool(on)
+            try:
+                from .store import settings
+
+                settings().setValue("axis_snap", bool(on))  # kept for the next start (POSTTERRA_HOME in tests)
+            except Exception:  # noqa: BLE001 (not kept: it still works now)
+                pass
             if not on and hasattr(self, "_pp_clear"):
                 self._pp_clear()
         elif name == "OSNAP":

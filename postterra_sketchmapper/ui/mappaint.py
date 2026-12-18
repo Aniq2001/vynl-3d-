@@ -582,6 +582,45 @@ class MapPaintTools:
             nm = res["models"]
             bits.append(f"{nm} 3D model{'s' if nm != 1 else ''}")
         msg = f"Projected '{sample.label}' onto {' and '.join(bits)}{note} (Ctrl+Z to undo)"
+        roofs = {b: prj.building_textures.get(b, {}).get("roof") for b in bids}
+        roofs = {b: t for b, t in roofs.items() if t is not None}
+        self._pm_last_roofs = (sample, roofs) if roofs else None
+        if roofs:
+            msg += " · not the right part of the photo? click that roof in the photo"
+        self.statusBar().showMessage(msg)
+        if hasattr(self, "cmd_bar"):
+            self.cmd_bar.log(msg)
+        return True
+
+    def _paint_click_on_photo(self, m, hit) -> bool:
+        """A click on a photo with Paint is never nothing. Right after roofs took this photo, they take the part of it
+        around the spot clicked (the photo's own roof, when the drawn building stands beside it: a user's video of
+        18 December); otherwise the photo is taken as the paint, as Alt+click takes it."""
+        prj = self.project
+        sample = self._active_projected_sample()
+        last = getattr(self, "_pm_last_roofs", None)
+        if (last is None or sample is None or last[0] is not sample or hit.get("pos") is None
+                or sample.source_key != mtc.ground_model_key(m)):
+            return self.sample_material(hit)
+        locked = prj.locked_items()[0] if hasattr(prj, "locked_items") else set()
+        roofs = [b for b, t in last[1].items()
+                 if prj.building_textures.get(b, {}).get("roof") is t and b not in locked]  # still as painted
+        boxes = [bb for bb in (mtc._building_roof_bounds(prj.building(b)) for b in roofs) if bb is not None]
+        if not boxes:
+            return self.sample_material(hit)
+        cx = (min(bb[0] for bb in boxes) + max(bb[2] for bb in boxes)) / 2.0
+        cy = (min(bb[1] for bb in boxes) + max(bb[3] for bb in boxes)) / 2.0
+        off = (float(hit["pos"][0]) - cx, float(hit["pos"][1]) - cy)  # the spot clicked comes to the roofs' middle
+        prj.checkpoint()
+        put = {}
+        for b in roofs:
+            if mtc.apply_sample_to_building(prj, b, sample, "roof", checkpoint=False, offset=off):
+                put[b] = prj.building_textures[b]["roof"]
+        self._pm_last_roofs = (sample, put)
+        self._after_model_change()
+        what = f"The roof of building #{roofs[0]}" if len(put) == 1 else f"{len(put)} roofs"
+        msg = (f"{what} now shows the photo around the spot you clicked · click the photo again to move it "
+               "(Ctrl+Z to undo)")
         self.statusBar().showMessage(msg)
         if hasattr(self, "cmd_bar"):
             self.cmd_bar.log(msg)
@@ -602,8 +641,7 @@ class MapPaintTools:
             if m is None:
                 return False
             if mtc.is_ground_map_model(m):
-                self._hint("This is the map itself · click any building roof or 3D model to paste the map onto it")
-                return False
+                return self._paint_click_on_photo(m, hit)
 
             shift = self._shift_held()
             hb, hm = ([], [m.id])

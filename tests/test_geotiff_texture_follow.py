@@ -175,11 +175,14 @@ def test_rotate_scale_stretch_and_moving_geotiff_updates_roof_texture(tmp_path):
     assert tex.tile_w == pytest.approx(24.0, abs=0.05)
     assert tex.tile_h == pytest.approx(6.0, abs=0.05)
 
-    # Move the GeoTIFF itself by (+20, +20) so the entire building falls into GeoTIFF's SW quadrant (BLUE)!
-    # Building is at x in [-12, 12], y in [6, 12]; shifting GeoTIFF by (+20, +20) puts GeoTIFF center at (20, 20),
-    # so building at [-12..12, 6..12] is strictly x < 20 and y < 20 (SW quadrant = BLUE)!
+    # Move the GeoTIFF itself by (+20, +20): it spans [0, 40] x [0, 40], so the building's east half (x 0..12) is on
+    # its SW quadrant (BLUE) and its west half (x -12..0) is past the photo's edge: that half keeps the roof's own
+    # colour (it was the photo's edge column drawn out into streaks).
     prj.move_items([], [gm.id], 20.0, 20.0)
-    _assert_close_rgb(np.asarray(prj.building_textures[b.id]["roof"].image).mean(axis=(0, 1)), BLUE, label="moved GeoTIFF -> BLUE")
+    rgb = np.asarray(prj.building_textures[b.id]["roof"].image)[..., :3].reshape(-1, 3).astype(int)
+    plain = mtc.plain_colour(prj, "roof")
+    assert np.all(np.abs(rgb - BLUE) < 30, axis=1).mean() == pytest.approx(0.5, abs=0.05), "moved GeoTIFF -> BLUE"
+    assert np.all(np.abs(rgb - plain) < 30, axis=1).mean() == pytest.approx(0.5, abs=0.05), "past the edge: plain"
 
 
 def test_push_pull_wall_keeps_roof_world_aligned_without_stretch(tmp_path):

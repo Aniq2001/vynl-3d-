@@ -141,7 +141,7 @@ class IngePaint:
                 self.statusBar().showMessage("Default material sampled — click a face to take its paint off")
                 return True
         ok = super().sample_material(hit)
-        if ok:
+        if ok and self.statusBar().currentMessage().startswith("Took "):
             self.statusBar().showMessage(SAMPLED)
         return ok
 
@@ -240,11 +240,16 @@ class IngePaint:
         return ("named", tex.name, size) if tex.name else ("picture", id(tex.image), size)
 
     def _surface_key(self, bid, kind):
+        """The material's name (or picture) and its tile size: bricks twice as big are another material."""
         prj = self.project
-        return self._ig_tex_key(prj.building_textures.get(bid, {}).get(kind) or prj.textures.get(kind), kind)
+        base = super()._surface_key(bid, kind)
+        tex = prj.building_textures.get(bid, {}).get(kind) or prj.textures.get(kind)
+        return base if tex is None else self._ig_tex_key(tex, kind)
 
     def _face_mat_key(self, bid, face_key, kind):
-        return self._ig_tex_key(self.project.face_texture_at(bid, face_key=face_key), kind)
+        base = super()._face_mat_key(bid, face_key, kind)
+        tex = self.project.face_texture_at(bid, face_key=face_key)
+        return base if tex is None else self._ig_tex_key(tex, kind)
 
     def _ig_closed_target(self, hit) -> bool:
         """True when a click on *hit* paints a closed group as a whole (as the Paint Bucket's click does)."""
@@ -272,8 +277,8 @@ class IngePaint:
         iren = self.plotter.iren.interactor
         ctrl, shift = bool(iren.GetControlKey()), bool(iren.GetShiftKey())
         if not (ctrl or shift):
-            if not self._ig_default or self._ig_closed_target(hit):
-                return False  # the usual one-face paint, or the group as a whole (_paint_group)
+            if not self._ig_default or self._ig_closed_target(hit):  # the usual one-face paint, or the whole group
+                return super()._paint_with_keys(hit, clicked_sticker)
             mode = "face"
         else:
             mode = "connected" if ctrl and not shift else ("object" if ctrl else "model")
@@ -443,6 +448,8 @@ class IngePaint:
 
     def _paint_group(self, bids, mids, hit) -> bool:
         """A closed group as a whole: its faces with no material of their own take the paint; the others keep it."""
+        if not bids and not mids:
+            return super()._paint_group(bids, mids, hit)
         paint = self._ig_paint()
         if paint is None:
             self.error("Choose a material first (Materials panel).")

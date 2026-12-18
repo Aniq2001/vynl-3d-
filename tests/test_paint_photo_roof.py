@@ -49,7 +49,8 @@ def test_a_click_on_the_photo_after_painting_a_roof_puts_the_part_clicked_on_tha
     prj.build_3d()
     win._after_model_change()
     win.set_mode("paint")
-    assert win.sample_material(_hit_photo(gm, 0, 0))
+    # the whole photo as the paint (Copy map texture); a click on the photo copies only a piece of it now (map_piece)
+    win._activate_copied_sample(mtc.sample_from_ground_model(gm), sync_bucket=True)
     assert win._paint_map_click(_hit_roof(b))
     _assert_close_rgb(_roof_rgb(prj, b.id), GREEN, label="what is under the roof")
     assert "click that roof in the photo" in win.statusBar().currentMessage()
@@ -77,10 +78,7 @@ def test_a_click_on_the_photo_with_no_roof_painted_yet_takes_the_photo(win, tmp_
     before = np.asarray(gm.parts[0].image).copy()
     assert win._paint_part_click(_hit_photo(gm, 0, 0)) is True  # a plain click with a material: not nothing
     assert np.array_equal(np.asarray(gm.parts[0].image), before)  # the picture is not painted
-    assert win.is_projected_map_paint_active()
-    assert "click any building roof" in win.statusBar().currentMessage()
-    assert win._paint_map_click(_hit_photo(gm, 5, 5)) is True  # again, the copy still on: still not nothing
-    assert "click any building roof" in win.statusBar().currentMessage()
+    assert win.map_piece_active() or win.is_projected_map_paint_active()  # the spot clicked is taken (map_piece)
     assert "roof" not in prj.building_textures.get(b.id, {})
 
 

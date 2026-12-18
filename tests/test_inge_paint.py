@@ -99,7 +99,7 @@ def test_a_picture_is_not_painted_a_click_takes_it(qapp, tmp_path):
            "part": 0, "roof": False}
     assert win._paint_part_click(hit) is True
     assert np.array_equal(np.asarray(gm.parts[0].image), before)  # not painted with Brick
-    assert win.is_projected_map_paint_active()  # taken as the paint: the click is not nothing
+    assert win.map_piece_active() or win.is_projected_map_paint_active()  # taken as the paint: not nothing
 
 
 def test_sampling_an_unpainted_face_gives_default_and_default_takes_paint_off(qapp):

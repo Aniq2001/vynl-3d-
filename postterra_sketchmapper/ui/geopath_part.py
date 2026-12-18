@@ -74,25 +74,33 @@ class GeoPathPart:
 
     # ------------------------------------------------------------------ heights and points
     def _gp_heights(self):
-        """heights(xy) of the terrains and the map's hills shown now (geopath.heights_of); None when there are none."""
+        """heights(xy) of the terrains and the map's hills shown now (geopath.heights_of); None when there are none.
+        Made again only when they change."""
         from . import maplayer
         from .sandbox_tools import is_terrain
 
-        surfaces = []
         hidden = self._hidden_now()[1] if hasattr(self, "_hidden_now") else set()
-        for m in self.project.models:
-            if m.id not in hidden and is_terrain(m):
-                V, F = m.world_mesh()
-                if len(F):
-                    surfaces.append(geopath.Surface(V, F))
+        terrains = [m for m in self.project.models if m.id not in hidden and is_terrain(m)]
         drawn = getattr(self, "_map_drawn", None)
-        if (drawn is not None and getattr(self, "_map_hills", False)
-                and self.plotter.actors.get(maplayer.MAP_NAME) is not None):
-            mesh = drawn[0].triangulate()
+        hills = (drawn[0] if drawn is not None and getattr(self, "_map_hills", False)
+                 and self.plotter.actors.get(maplayer.MAP_NAME) is not None else None)
+        key = (tuple((m.id, tuple(id(p) for p in m.parts), m.matrix.tobytes()) for m in terrains), id(hills))
+        kept = getattr(self, "_gp_kept", None)
+        if kept is not None and kept[0] == key:
+            return kept[1]
+        surfaces = []
+        for m in terrains:
+            V, F = m.world_mesh()
+            if len(F):
+                surfaces.append(geopath.Surface(V, F))
+        if hills is not None:
+            mesh = hills.triangulate()
             F = np.asarray(mesh.faces).reshape(-1, 4)[:, 1:]
             if len(F):
                 surfaces.append(geopath.Surface(np.asarray(mesh.points, float), F))
-        return geopath.heights_of(surfaces)
+        heights = geopath.heights_of(surfaces)
+        self._gp_kept = (key, heights, hills)  # (the map's mesh is held, so its id stays its own)
+        return heights
 
     def _gp_z(self, xy) -> float:
         """Where the path is when there is no terrain under it: the ground (over a ground photo lying on it)."""
@@ -103,12 +111,22 @@ class GeoPathPart:
         return np.column_stack([P, geopath.surface_z(st["heights"], st["z"], geopath.LIFT)(P)])
 
     def _gp_point(self, x, y, st=None):
-        """The plan point under the mouse, with the usual snaps; None off the ground."""
+        """The plan point under the mouse, with the usual snaps; on a terrain or the map's hills, where the mouse
+        points at them. None off the ground."""
         base = None if st is None or not st["pts"] else self._gp_3d(st, st["pts"][-1])[0]
-        if hasattr(self, "_md_point"):
+        heights = self._gp_heights() if st is None else st["heights"]
+        p = None
+        if heights is not None:
+            hit = (self.pinpoint_pick_3d(x, y, base=base, allow_face=False)
+                   if hasattr(self, "pinpoint_pick_3d") else None)
+            if hit is not None and hit.kind not in ("on_face", "on_edge", "guide"):
+                p = np.asarray(hit.point, float)  # an end, a middle ... of what is there
+            else:
+                p = heights.ray_hit(*self._display_ray(x, y))
+        if p is None and hasattr(self, "_md_point"):
             got = self._md_point(x, y, base, ())
             p = None if got is None else got[0]
-        else:
+        elif p is None:
             p = self._ground_point(x, y)
         if p is None:
             return None
@@ -218,7 +236,7 @@ class GeoPathPart:
             prj.models = [m for m in prj.models if m.id not in set(again)]
             self.selected_models = set(getattr(self, "selected_models", set())) - set(again)
         try:
-            face, line, s = geopath.add_geopath(prj, P, width, heights, z)
+            face, line = geopath.add_strip(prj, s)
         except ValueError as e:
             prj._undo[:], prj._redo[:], prj._rev, prj.models = before
             self._gp_say(str(e))

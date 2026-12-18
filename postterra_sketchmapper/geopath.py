@@ -7,8 +7,9 @@ with square ends and mitred corners (a very sharp turn is cut off). It is one fa
 
 Heights: with no terrain the strip lies level at the height it is given. Over a terrain or a map with hills
 (*heights*(xy) says how high the surface is, NaN where there is none) each corner sits just over the surface; when they
-all still lie in one plane (a level or evenly sloping terrain) the strip is a flat face, else it follows the surface in
-small steps (a face that bends, which Paint and the Eraser take as any face)."""
+all still lie in one plane (a level or evenly sloping terrain) the strip is a flat face, else it is cut where the
+terrain's triangles meet and lies on each of them (a face that bends, which Paint and the Eraser take as any face).
+Where there is no terrain under a part of the strip, that part lies level at the height given."""
 from __future__ import annotations
 
 import math
@@ -17,6 +18,7 @@ import re
 import numpy as np
 import shapely
 from shapely.geometry import LineString, Polygon
+from shapely.geometry.polygon import orient
 
 from . import cad, face_make
 from . import lines3d as ln
@@ -106,7 +108,7 @@ def strip_polygon(points, width: float) -> Polygon:
     if not parts:
         raise ValueError("This path has no area.")
     poly = max(parts, key=lambda g: g.area)
-    poly = shapely.geometry.polygon.orient(poly, 1.0)
+    poly = orient(poly, 1.0)
     if poly.area < 1e-6:
         raise ValueError("This path has no area.")
     return poly
@@ -153,21 +155,85 @@ class Surface:
             out[got] = best[got]
         return out
 
+    def ray_hit(self, origin, way):
+        """(distance, point) where the ray from *origin* along *way* first meets the surface; None if it misses."""
+        if self.tree is None:
+            return None
+        o, d = np.asarray(origin, float), np.asarray(way, float)
+        zlo, zhi = float(self.T[:, :, 2].min()), float(self.T[:, :, 2].max())
+        if abs(d[2]) > 1e-12:  # only where the ray is as high as the surface
+            t0, t1 = sorted(((zlo - 1e-6 - o[2]) / d[2], (zhi + 1e-6 - o[2]) / d[2]))
+        elif zlo - 1e-6 <= o[2] <= zhi + 1e-6:
+            t0, t1 = 0.0, 1e7
+        else:
+            return None
+        t0, t1 = max(t0, 0.0), min(t1, 1e7)
+        if t1 < t0:
+            return None
+        a, b = (o + d * t0)[:2], (o + d * t1)[:2]
+        span = shapely.LineString([a, b]) if np.linalg.norm(b - a) > 1e-9 else shapely.Point(a)
+        idx = self.tree.query(span)
+        if not len(idx):
+            return None
+        T = self.T[idx]  # Moller and Trumbore, for all of them at once
+        e1, e2 = T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
+        p = np.cross(d, e2)
+        det = (e1 * p).sum(axis=1)
+        ok = np.abs(det) > 1e-12
+        inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+        s = o - T[:, 0]
+        u = (s * p).sum(axis=1) * inv
+        q = np.cross(s, e1)
+        v = (q * d).sum(axis=1) * inv
+        t = (e2 * q).sum(axis=1) * inv
+        good = ok & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9) & (t > 0)
+        if not good.any():
+            return None
+        t = float(t[good].min())
+        return t, o + d * t
 
-def heights_of(surfaces):
-    """One *heights*(xy) for several surfaces (the topmost); None when there are none."""
+    def cover(self, poly) -> tuple:
+        """([(piece of *poly*, the (3, 3) triangle it lies on)], the triangles' plan area together, or None)."""
+        if self.tree is None:
+            return [], None
+        idx = self.tree.query(poly, predicate="intersects")
+        if not len(idx):
+            return [], None
+        T = self.T[idx]
+        tris = shapely.polygons(np.concatenate([T[:, :, :2], T[:, :1, :2]], axis=1))
+        cut = shapely.intersection(tris, poly)
+        pieces = [(g, t) for c, t in zip(cut, T) for g in shapely.get_parts(c)
+                  if isinstance(g, Polygon) and g.area > 1e-8]
+        return pieces, shapely.union_all(tris)
+
+
+class Heights:
+    """heights(xy) of several surfaces: where they overlap, the first one that is there (a terrain before the map)."""
+
+    def __init__(self, surfaces):
+        self.surfaces = list(surfaces)
+
+    def __call__(self, xy) -> np.ndarray:
+        out = None
+        for s in self.surfaces:
+            z = s.z_at(xy)
+            out = z if out is None else np.where(np.isnan(out), z, out)
+        return out
+
+    def ray_hit(self, origin, way):
+        """The nearest point where the ray meets one of the surfaces; None if it misses them all."""
+        hits = [h for h in (s.ray_hit(origin, way) for s in self.surfaces) if h is not None]
+        return min(hits, key=lambda h: h[0])[1] if hits else None
+
+
+def heights_of(surfaces) -> Heights | None:
+    """Heights of the surfaces (in that order); None when there are none."""
     surfaces = [s for s in surfaces if s]
-    if not surfaces:
-        return None
-
-    def heights(xy):
-        return np.fmax.reduce(np.vstack([s.z_at(xy) for s in surfaces]), axis=0)  # (NaN only where none is)
-
-    return heights
+    return Heights(surfaces) if surfaces else None
 
 
 def surface_z(heights, z: float, lift: float = LIFT):
-    """xy -> heights: over the surface where there is one, else level at *z*."""
+    """xy -> heights: *lift* over the surface where there is one, else level at *z*."""
     if heights is None:
         return lambda xy: np.full(len(np.atleast_2d(xy)), float(z))
 
@@ -183,6 +249,83 @@ def _with_z(xy, zs) -> np.ndarray:
     return np.column_stack([xy, zs(xy)])
 
 
+def _plane_z(t, xy) -> np.ndarray:
+    """Heights of the plane of the triangle *t* (3, 3) over the plan points *xy*."""
+    n = np.cross(t[1] - t[0], t[2] - t[0])
+    return t[0, 2] - ((xy[:, 0] - t[0, 0]) * n[0] + (xy[:, 1] - t[0, 1]) * n[1]) / n[2]
+
+
+def _mesh(pieces, z: float, lift: float) -> tuple:
+    """(V, F) of the pieces [(plan polygon, triangle or None)]: each on its triangle's plane (*lift* over it), or level
+    at *z*. Corners in the same place are one."""
+    V, F, k = [], [], 0
+    for g, t in pieces:
+        tri = triangulate_polygon(orient(g, 1.0))
+        if not len(tri):
+            continue
+        xy = tri.reshape(-1, 2)
+        zz = np.full(len(xy), float(z)) if t is None else _plane_z(t, xy) + lift
+        V.append(np.column_stack([xy, zz]))
+        F.append(np.arange(len(xy)).reshape(-1, 3) + k)
+        k += len(xy)
+    if not V:
+        raise ValueError("This path has no area.")
+    Q, inv = np.unique(np.round(np.vstack(V), 7), axis=0, return_inverse=True)
+    F = np.asarray(inv).reshape(-1)[np.vstack(F)].astype(np.int64)
+    F = F[(F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])]
+    return Q, F
+
+
+def _draped(poly, heights, z: float, lift: float, step: float) -> tuple:
+    """(V, F, edges): the strip on the surfaces, cut where their triangles meet so it lies on them exactly (only a
+    heights(xy) of another kind is asked every *step* along the sides); *edges*: where the centre line bends too."""
+    surfaces = getattr(heights, "surfaces", None)
+    if surfaces is None:
+        dense = shapely.segmentize(poly, max(step, 1e-3))
+        if len(shapely.get_coordinates(dense)) > MAX_POINTS:
+            raise ValueError("This path is too long to follow the terrain: draw it in parts.")
+        tris = triangulate_polygon(dense)
+        if not len(tris):
+            raise ValueError("This path has no area.")
+        Q, inv = np.unique(np.round(tris.reshape(-1, 2), 9), axis=0, return_inverse=True)
+        F = np.asarray(inv).reshape(-1, 3).astype(np.int64)
+        F = F[(F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])]
+        return _with_z(Q, surface_z(heights, z, lift)), F, None
+    left, pieces = poly, []
+    for s in surfaces:
+        got, covered = s.cover(left)
+        pieces += got
+        if covered is not None:
+            left = left.difference(covered)
+        if left.is_empty or len(pieces) > MAX_POINTS:
+            break
+    if len(pieces) > MAX_POINTS:
+        raise ValueError("This path is too long to follow the terrain: draw it in parts.")
+    pieces += [(g, None) for g in shapely.get_parts(left) if isinstance(g, Polygon) and g.area > 1e-6]
+    V, F = _mesh(pieces, z, lift)
+    return V, F, shapely.boundary(np.array([g for g, _t in pieces], dtype=object))
+
+
+def _centre(P, edges, zs) -> np.ndarray:
+    """The centre line, with a corner wherever it crosses *edges* (the drape's pieces' sides), on the surface."""
+    out = [P[:1]]
+    for a, b in zip(P, P[1:]):
+        ts = [1.0]
+        if edges is not None:
+            hits = shapely.get_coordinates(shapely.intersection(LineString([a, b]), edges))
+            d = b - a
+            if len(hits):
+                ts += list(((hits - a) @ d) / float(d @ d))
+        ts = np.unique(np.clip(ts, 0.0, 1.0))
+        ts = ts[ts > 1e-9]
+        out.append(a + ts[:, None] * (b - a))
+    xy = np.vstack(out)
+    xy = xy[np.concatenate([[True], np.linalg.norm(np.diff(xy, axis=0), axis=1) > 1e-6])]
+    C = _with_z(xy, zs)
+    C[:, 2] += LINE_LIFT
+    return C
+
+
 # ---------------------------------------------------------------------------------------------- the strip
 def make_strip(points, width: float = DEFAULT_WIDTH, heights=None, z: float = 0.0, lift: float = LIFT,
                step: float = STEP, color=face_make.COLOUR) -> dict:
@@ -191,39 +334,33 @@ def make_strip(points, width: float = DEFAULT_WIDTH, heights=None, z: float = 0.
     P = clean_path(points)
     poly = strip_polygon(P, width)
     zs = surface_z(heights, z, lift)
-    rings = [poly.exterior, *poly.interiors]
-    lifted = [_with_z(np.asarray(r.coords)[:-1], zs) for r in rings]
-    plane = None
+    lifted = [_with_z(np.asarray(r.coords)[:-1], zs) for r in (poly.exterior, *poly.interiors)]
+    out = {"polygon": poly, "length": path_length(P), "area": float(poly.area), "width": float(width)}
+    V = F = edges = None
     if heights is None:
         plane = face_make.plane_of(lifted[0])
     else:
-        check = shapely.segmentize(poly, max(step, 1e-3))  # in between the corners too
-        plane = face_make.plane_of(np.vstack([_with_z(np.asarray(r.coords)[:-1], zs)
-                                              for r in (check.exterior, *check.interiors)]))
-        if plane is not None and float(plane.off(np.vstack(lifted)).max()) > face_make.FLAT:
-            plane = None
-    out = {"polygon": poly, "length": path_length(P), "area": float(poly.area), "width": float(width)}
+        V, F, edges = _draped(poly, heights, z, lift, step)
+        plane = face_make.plane_of(np.vstack([V, *lifted]))
     if plane is not None:
         flat = Polygon(plane.flat(lifted[0]), [plane.flat(r) for r in lifted[1:]])
         n, o = plane.n, plane.origin
         cz = o[2] - ((P[:, 0] - o[0]) * n[0] + (P[:, 1] - o[1]) * n[1]) / n[2]
         out.update(plane=plane, flat=flat, centre=np.column_stack([P, cz]))
         return out
-    dense = shapely.segmentize(poly, max(step, 1e-3))
-    if len(shapely.get_coordinates(dense)) > MAX_POINTS:
-        raise ValueError("This path is too long to follow the terrain: draw it in parts.")
-    tris = triangulate_polygon(dense)
-    if not len(tris):
-        raise ValueError("This path has no area.")
-    Q, inv = np.unique(np.round(tris.reshape(-1, 2), 9), axis=0, return_inverse=True)
-    F = np.asarray(inv).reshape(-1, 3).astype(np.int64)
-    F = F[(F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])]
-    V = _with_z(Q, zs)
-    line = np.asarray(shapely.segmentize(LineString(P), max(step, 1e-3)).coords, float)
-    C = _with_z(line, zs)
-    C[:, 2] += LINE_LIFT
-    out.update(plane=None, parts=[MeshPart(vertices=V, faces=F, color=color, name="face")], centre=C)
+    out.update(plane=None, parts=[MeshPart(vertices=V, faces=F, color=color, name="face")],
+               centre=_centre(P, edges, zs))
     return out
+
+
+def add_strip(prj, s: dict) -> tuple:
+    """(face model, centre line model) of make_strip's answer *s*, added to *prj* (no undo step of their own)."""
+    if s["plane"] is not None:
+        face = face_make.add_face(prj, s["plane"], s["flat"], name=NAME)
+    else:
+        face = prj._add_geo_model(NAME, s["parts"], face_make.SOURCE)
+    line = ln.add_lines(prj, [(s["centre"], False)], name=LINE_NAME)
+    return face, line
 
 
 def add_geopath(prj, points, width: float = DEFAULT_WIDTH, heights=None, z: float = 0.0, lift: float = LIFT,
@@ -231,9 +368,4 @@ def add_geopath(prj, points, width: float = DEFAULT_WIDTH, heights=None, z: floa
     """(the strip's face model, its centre line model, make_strip's answer), added to *prj* (no undo step of their
     own)."""
     s = make_strip(points, width, heights, z, lift, step)
-    if s["plane"] is not None:
-        face = face_make.add_face(prj, s["plane"], s["flat"], name=NAME)
-    else:
-        face = prj._add_geo_model(NAME, s["parts"], face_make.SOURCE)
-    line = ln.add_lines(prj, [(s["centre"], False)], name=LINE_NAME)
-    return face, line, s
+    return (*add_strip(prj, s), s)

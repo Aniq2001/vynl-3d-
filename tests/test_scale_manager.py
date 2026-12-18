@@ -100,9 +100,7 @@ def _type(dlg, axis, text):
 def test_menu_entry_after_scale_and_the_typed_command(win):
     tools = win._menu_named("Tools")
     texts = [a.text().replace("&", "") for a in tools.actions() if not a.isSeparator()]
-    assert smp.LABEL in texts
-    if "Scale" in texts:
-        assert texts.index(smp.LABEL) == texts.index("Scale") + 1
+    assert texts.index(smp.LABEL) == texts.index("Scale") + 1
     specs, runners = win._sm_specs
     assert specs[0][0] == "scalemanager" and "scalemanager" in runners
     assert runners["scalemanager"]("") is None  # nothing selected: no window, a line in the status bar

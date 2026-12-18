@@ -93,11 +93,11 @@ class IngeLine:
             return False
         if len(st["pts"]) > 1:  # the last piece back: the line goes on from the point before
             self.project.undo()
+            del self.project._redo[-1:]
             st["pts"].pop()
+            st["mid"] = st["mids"].pop()
             st["way"], st["lock"] = None, None
             self._after_model_change(select=[])
-            if len(st["pts"]) == 1:
-                st["mid"] = None
             self._il_show()
             QtCore.QTimer.singleShot(0, self, lambda: self.statusBar().showMessage(
                 "The last piece was taken back · the line goes on from the point before"))
@@ -146,14 +146,36 @@ class IngeLine:
             u = np.eye(3)[{"x": 0, "y": 1, "z": 2}[lock]]
             eye, way = self._display_ray(x, y)
             return base + u * self._md_stepped(line_ray_param(base, u, eye, way)), lock, False
-        got = self._md_point(x, y, base, pts)
-        if got is None:
-            return None
-        p, axis, closes = got
-        if base is None:  # the start goes on the ground (or a ground photo) under the mouse
-            p = np.array([p[0], p[1], self._flat_z((p[0], p[1])) if abs(p[2] - self.project.ground_z()) < 0.02
-                          else p[2]], float)
-        return np.asarray(p, float), axis, bool(closes)
+        on_ground = base is None or abs(float(base[2]) - float(pts[0][2])) < 1e-6 and self._il_flat_start()
+        g = self._ground_point(x, y) if on_ground else None
+        if g is None:  # off the ground (after Up): the 3D Line's picking (ui/more_drawing.py)
+            got = self._md_point(x, y, base, pts)
+            if got is None:
+                return None
+            p, axis, closes = got
+            return np.asarray(p, float), axis, bool(closes)
+        anchor = None if base is None else np.array([base[0], base[1], g[2]], float)
+        xy = np.asarray(self._cad_xy(g[:2], anchor, (x, y))[0], float)[:2]  # the same snaps as the Polygon had
+        z = float(pts[0][2]) if pts else self._flat_z((float(xy[0]), float(xy[1])))
+        p = np.array([xy[0], xy[1], z], float)
+        if len(pts) >= 3 and self._il_near(pts[0], p, x, y):
+            return np.asarray(pts[0], float), None, True
+        return p, None, False
+
+    def _il_flat_start(self) -> bool:
+        return all(abs(float(q[2]) - float(self._il["pts"][0][2])) < 1e-6 for q in self._il["pts"])
+
+    def _il_near(self, a, p, x, y) -> bool:
+        """Is the mouse on point *a* (9 px on the screen, or 1 mm)?"""
+        if float(np.linalg.norm(np.asarray(a, float) - p)) < 1e-3:
+            return True
+        try:
+            project = self._pp_make_projector(self._renderer_at(x, y))
+            at, front = project(np.asarray([a], float))
+            return bool(front[0]) and float(np.linalg.norm(at[0] - np.array([x, y], float))) <= 9.0 * self._md_scale(
+                self._renderer_at(x, y))
+        except Exception:  # noqa: BLE001 (no 3D view: the 1 mm above only)
+            return False
 
     def _il_click(self, x, y):
         got = self._il_point(x, y)
@@ -162,7 +184,7 @@ class IngeLine:
             return
         p, _axis, closes = got
         if self._il is None:
-            self._il = {"project": self.project, "pts": [p], "mid": None, "lock": None, "way": None}
+            self._il = {"project": self.project, "pts": [p], "mid": None, "mids": [], "lock": None, "way": None}
             self._hint(NEXT)
             self._il_show()
             return
@@ -185,6 +207,7 @@ class IngeLine:
             prj.remove_models([old])
         m = lines3d.add_lines(prj, [(np.array(pts), False)])
         del prj._undo[before + 1:]  # one step: the piece
+        st["mids"].append(old)
         st["pts"], st["mid"], st["lock"] = pts, m.id, None
         self._after_model_change(select=[])
         self._il_show()
@@ -217,9 +240,10 @@ class IngeLine:
             ok = True
         if ok:
             del prj._undo[before + 1:]  # one step: the face
-        else:
+        else:  # no face: the pieces stay as they were
             prj.undo()
             del prj._redo[-1:]
+            self._after_model_change(select=[])
         self._hint(START)
 
     def _il_end(self, text):

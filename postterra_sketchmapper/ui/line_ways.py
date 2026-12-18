@@ -23,7 +23,7 @@ class LineWays:
 
     def arrow_lock(self, key) -> bool:
         if (self.click_mode in ("line", "poly") and not self.is_presenting and not self.command_running
-                and self._drag is None):
+                and self._drag is None and getattr(self, "_il", None) is None):  # (a Line on the ground: inge_line.py)
             axis = ARROW_AXES.get(key, key)
             if axis == "z":
                 return self._line_up()

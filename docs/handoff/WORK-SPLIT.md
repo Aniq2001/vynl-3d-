@@ -6,7 +6,7 @@ Auto-sync commits every 5 minutes and live update ships each commit to installed
 ## Done, 2026-12-18, by Claude (icon styles session): the tool icons redrawn to look like SketchUp's
 - The owner chose full SketchUp colour (option C of three): blue-grey faces, red for what moves, yellow pencil, pink
   eraser, red/green/blue axes; outlines stay the theme colour (currentColor) so light and dark both read.
-- `tools/draw_tool_icons.py` draws all 52 tool icons from parts with a role (face, act, pencil...) and one colour table
+- `tools/draw_tool_icons.py` draws all 56 tool icons (with fillet, guide-point, geopath, terrain-platform) from parts with a role (face, act, pencil...) and one colour table
   (ROLES). New icon: add it to TOOLS there and run `python tools/draw_tool_icons.py`. File names did not change.
 - Left as they were: the panel icons (Tabler: list-tree, palette, sun, components...), shared with the side panels.
 

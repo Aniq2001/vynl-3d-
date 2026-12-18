@@ -7,6 +7,7 @@ window, in ui/more_tools.PARTS). Our own code: IngeTrazo is GPL, only what its t
   first click or after it (Alt held at the first click still starts from the centre).
 * **Follow Me**: select the path first (3D lines that join end to end), then click the face that is the shape: it runs
   along the path at once, whichever profile the tool had.
+* **Tool tips** are short: the tool's name and its key, e.g. "Roof (Shift+R)" (the owner's wish, 12-18).
 * **Select**: a **double-click** on a dimension edits its text (``<>`` stands for the measured length), on a text label
   its words; a double-click on a section plane switches its cut on or off.
 """
@@ -16,7 +17,7 @@ import math
 import time
 
 import numpy as np
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from .. import followme as fm
@@ -27,6 +28,34 @@ GUIDE_RGB = (91, 100, 114)  # the Tape Measure guides' grey (sketchup_extras.GUI
 DOUBLE_PX = 6.0  # two clicks this near each other, quickly, are a double-click
 
 
+def short_tip(act) -> str:
+    """A tool button's tooltip: its name and its key only, e.g. "Roof (Shift+R)"."""
+    name = (act.iconText() or act.text() or "").replace("&&", "\0").replace("&", "").replace("\0", "&").strip()
+    name = name.rstrip("…").rstrip(".").strip()
+    key = act.shortcut().toString(QtGui.QKeySequence.NativeText)
+    return f"{name} ({key})" if key else name
+
+
+class _ShortTips(QtCore.QObject):
+    """Shows short tooltips on this window's tool buttons (whatever long text their actions carry)."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+
+    def eventFilter(self, obj, e):
+        if e.type() != QtCore.QEvent.ToolTip or not isinstance(obj, QtWidgets.QToolButton):
+            return False
+        act = obj.defaultAction()
+        if act is None or obj.window() is not self.win:
+            return False
+        tip = short_tip(act)
+        if not tip:
+            return False
+        QtWidgets.QToolTip.showText(e.globalPos(), tip, obj)
+        return True
+
+
 class IngeTools:
     _ig_guide = False  # Circle: the next circle is a guide
     _ig_centre = False  # Rectangle: drawn from the centre
@@ -34,6 +63,10 @@ class IngeTools:
     _ig_click = None  # (time, x, y, what) of the last Select click, for double-clicks
 
     def _install_inge_tools(self) -> tuple:
+        self._ig_tips = _ShortTips(self)
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self._ig_tips)
         return [], {}
 
     # ------------------------------------------------------------------ keys

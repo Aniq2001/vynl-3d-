@@ -203,3 +203,18 @@ def test_push_pull_says_when_several_faces_go_together(ground):
     win._fs_faces = {(1, 0), (1, 2)}
     win.set_mode("pushpull")
     assert any("2 faces selected" in t for t in said)
+
+
+def test_tool_buttons_show_short_tips_name_and_key_only(win):
+    from PySide6 import QtCore, QtGui, QtWidgets
+
+    act = win.tool_actions["roof"]
+    assert " · " in act.toolTip()  # the long text stays with the action (the status line and menus use it)
+    assert inge_tools.short_tip(act) == "Roof (Shift+R)"
+    assert inge_tools.short_tip(win.tool_actions["paint"]) == "Paint (B)"
+    btn = QtWidgets.QToolButton(win)
+    btn.setDefaultAction(act)
+    ev = QtGui.QHelpEvent(QtCore.QEvent.ToolTip, QtCore.QPoint(2, 2), btn.mapToGlobal(QtCore.QPoint(2, 2)))
+    assert win._ig_tips.eventFilter(btn, ev) is True
+    plain = QtWidgets.QToolButton(win)  # a button without a tool: left alone
+    assert win._ig_tips.eventFilter(plain, ev) is False

@@ -285,6 +285,23 @@ def north_direction(north: float) -> np.ndarray:
     return np.array([math.sin(a), math.cos(a)])
 
 
+# ---------------------------------------------------------------------------------------------- slanted views
+# name -> (standard view, degrees the plan is turned, slant of the depth lines, their length against the true one)
+OBLIQUE = {
+    "Cavalier 45°": ("Front", 0.0, 45.0, 1.0), "Cabinet 30°": ("Front", 0.0, 30.0, 0.5),
+    "Cabinet 45°": ("Front", 0.0, 45.0, 0.5), "Cabinet 60°": ("Front", 0.0, 60.0, 0.5),
+    "Military 45°": ("Top", 45.0, 90.0, 1.0), "Military 30°/60°": ("Top", 30.0, 90.0, 1.0),
+}
+
+
+def oblique_shear(name: str) -> tuple:
+    """(sideways, up): the camera's view shear (VTK takes it off for each metre towards the eye). In the front views what
+    lies behind goes right and up; in the military ones (a true plan) what is higher goes up."""
+    view, _turn, slant, length = OBLIQUE[name]
+    a, way = math.radians(slant), 1.0 if view == "Front" else -1.0
+    return way * length * math.cos(a), way * length * math.sin(a)
+
+
 # ---------------------------------------------------------------------------------------------- templates
 def template_file(folder, name: str) -> Path:
     """The file of a template called *name*; ValueError: a name that can't be one."""

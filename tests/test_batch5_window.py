@@ -179,3 +179,36 @@ def test_new_window_starts_the_app_again(win, monkeypatch):
     monkeypatch.setattr(updatechip, "start_detached", lambda exe, *a, cwd=None: got.append((exe, a, cwd)) or True)
     assert win.new_window()
     assert got and got[0][1] == ("-m", "postterra_sketchmapper")
+
+
+def test_slanted_views_end_when_the_view_turns(win, house):
+    def at(p):
+        return np.array(win._label_display(p))
+
+    def drawn():  # the hidden window doesn't draw: tell the app that it is about to
+        win.main_view.renderer.InvokeEvent("StartEvent")
+
+    assert win.set_oblique("Cabinet 45°")
+    cam = win._main_camera()
+    o, x, y, z = (at(p) for p in ((0, 0, 0), (2, 0, 0), (0, 2, 0), (0, 0, 2)))
+    one = np.linalg.norm(x - o)
+    assert (x - o)[1] == pytest.approx(0, abs=1) and (z - o)[1] == pytest.approx(one, rel=0.02)  # the front is true
+    assert (y - o) == pytest.approx(one * 0.5 * np.sqrt(0.5) * np.ones(2), rel=0.05)  # depth: half, right and up
+    cut = tuple(cam.GetViewShear())
+    win.plotter.renderer.ResetCamera()  # a fit, then a pan: still slanted, and still square to the front
+    drawn()
+    f, q = np.array(cam.GetFocalPoint()), np.array(cam.GetPosition())
+    cam.SetFocalPoint(*(f + (3, 0, 1)))
+    cam.SetPosition(*(q + (3, 0, 1)))
+    drawn()
+    assert tuple(cam.GetViewShear()) == cut and cam.GetDirectionOfProjection() == pytest.approx((0, 1, 0), abs=2e-3)
+    cam.Azimuth(10)
+    drawn()
+    assert tuple(cam.GetViewShear()) == (0.0, 0.0, 1.0)
+    assert win.run_command("OBLIQUE MILITARY") and cam.GetViewShear()[1] == pytest.approx(-1)
+    o, x, y, z = (at(p) for p in ((0, 0, 0), (2, 0, 0), (0, 2, 0), (0, 0, 2)))
+    assert (x - o) @ (y - o) == pytest.approx(0, abs=0.02 * one ** 2)  # the plan stays a true plan
+    assert (z - o)[1] > 0 and (z - o)[0] == pytest.approx(0, abs=1)
+    win.set_parallel_projection(False)
+    drawn()
+    assert tuple(cam.GetViewShear()) == (0.0, 0.0, 1.0)

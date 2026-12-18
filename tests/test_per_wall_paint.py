@@ -206,10 +206,10 @@ def test_sample_paint_alt_click_per_wall(qapp):
         assert win.sample_at(100, 100)
     assert win.t_source.currentText() == "Concrete"
 
-    # Sample Wall 3 (North = unpainted plain colour) -> NOT Brick or Concrete
+    # Sample Wall 3 (North = unpainted) -> Default, as IngeTrazo: painting with it takes paint off (ui/inge_paint.py)
     with mock.patch.object(win, "_model_hit", return_value=hits["north"]):
         assert win.sample_at(100, 100)
-    assert win.t_source.currentText() not in ("Brick", "Concrete")
+    assert win._ig_default
 
 
 # ===========================================================================

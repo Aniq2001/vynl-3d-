@@ -218,6 +218,33 @@ and a **Next: … →** button; ☰ **Workflow** (or **Alt+1 … Alt+4**) goes s
 | **Stickers** | The **sticker library** (below): click a sticker, then a wall or roof. On a building wall it **wraps round corners and over the roof edge** like vinyl (untick *Wrap round corners* in the sticker's panel to stop it at the edge). **Facade from photos…** puts a real building's facade from a photo onto a wall (below). *Surface material ▸* tiles brick, windows, glass, roof tiles, concrete or your own picture over all buildings or the selected ones. |
 | **Export** | The whole scene as **OBJ, GLB, glTF, STL, PLY, OFF, 3MF**, **Collada (DAE)** or **SketchUp (SKP)**; building **footprints** or **3D outlines** (roof and base rings plus every corner edge from roof to bottom) as **DXF** or **GeoJSON**, in real-world coordinates; **maps and GIS**: Google Earth (**KMZ**), File Geodatabase (**GDB**), Scene Layer Package (**SLPK**), Skyline TerraExplorer (**3DML**, needs TerraExplorer Pro); a screenshot; the project (`.ptsm`; older `.vynl` projects still open). |
 
+## Short menu and tool bar
+
+The tool bar and the ☰ menu show the everyday tools first: File, Edit, Camera, Draw, Tools, View, Map and scan,
+Ready-made, Window, Help. Every other command is under **More tools**, **More files** and **More views**, and the search
+box at the top finds them all. ☰ Window → **Short menu and tool bar** (or `SHORTMENU OFF`) brings back the long menus and
+the long tool bar described below. A tool bar you arranged yourself stays as you arranged it.
+
+* **Section Box** (`SECTIONBOX`): a box round the selection, or round the whole model, cuts away what is outside. Drag an
+  orange grip, or click it, move and click again; type a distance to be exact. Enter: done, the cut stays. ☰ View →
+  Sections switches it on and off or takes it away. It is saved with the design.
+* **Split with Plane** (`SPLITPLANE`): point at a wall and click to cut the building or model in two, straight through
+  there. Shift: a level cut. Type how far from the end. **Split at the Section Plane** cuts at any slope.
+* **Split into Pieces** (`PIECES`): every loose part of the selection becomes a thing of its own.
+* **Edit 3D Text…** (`EDITTEXT`): change the words, font or size of 3D Text you placed, where it stands now.
+* **North** (`NORTH`, `NORTH 30`): click a point, then where north is. The sun follows; the model doesn't move.
+* **Paint Bucket as IngeTrazo's** (ui/inge_paint.py): the face under the mouse is marked orange; a click paints that face, a **closed group** as a whole (a face with its own material keeps it); **pictures** (ground photos, maps) are not painted; a **tap of Alt** switches the eyedropper on or off (Alt+click samples once); sampling a face with no paint gives **Default**, which takes paint off; **Ctrl** = the joined faces of the same material, **Ctrl+Shift** = this object, **Shift** = the whole model ("Material replaced on N faces"); the same material means the same name and tile size.
+* **As IngeTrazo does**: in Circle a tap of **Ctrl** makes a **guide circle** (a grey ring to snap to; Edit › Delete
+  Guides takes it away); in Rectangle a tap of **Ctrl** switches between drawing from a corner and **from the
+  centre**, before or after the first click; **double-click** a dimension to change its text (`<>` is the length), a
+  text label to change its words, or a section plane to switch its cut on or off; **Alt** held while moving a door or
+  window glued to a wall moves it off the wall; in **Follow Me** select the path's 3D lines first, then click the face
+  that is the shape; Push/Pull says when several selected faces move together.
+* **Oblique Projection** (☰ Camera, or `OBLIQUE CABINET 45`): Cavalier, Cabinet (30°, 45°, 60°) and Military (45°,
+  30°/60°) drawing views. Pan and zoom keep the slant; turning the view ends it.
+* **New from template…**, **Save as template…**, **New window** and **Save the selection as a design…** (☰ File).
+* **Show only this tag** (right-click a tag, or `ONLYTAG name`), and **Show the tags as before** (`ALLTAGS`).
+
 ## Tool rail
 
 On a short screen (1366 x 768, or a laptop scaled to 125 % or more) the rail's buttons go two by two, like SketchUp's large tool set, so the whole window fits; on a taller window they stand in one column again.

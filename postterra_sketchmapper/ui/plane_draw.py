@@ -70,8 +70,8 @@ class PlaneDraw(TwoPointArc):
                 st["axis"], st["face"] = axis, None
         name = NAMES[self.click_mode]
         self.statusBar().showMessage(
-            f"{name}: on the face or the ground under the mouse again" if axis is None else
-            f"{name}: {PLANE_WORDS[axis]} · the same arrow again (or Down) goes back")
+            f"{name}: drawing plane free (on the face or the ground under the mouse)" if axis is None else
+            f"{name}: drawing plane locked: {PLANE_WORDS[axis]} · the same arrow again (or Down) frees it")
         if axis is None and self._pd is None:
             self._cancel_drawing()
         elif getattr(self, "_last_mouse", None) is not None:

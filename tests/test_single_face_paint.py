@@ -257,12 +257,11 @@ def test_eyedropper_samples_painted_face_and_plain_face_separately(qapp):
         assert win.sample_at(100, 100) is True
     assert win.t_source.currentText() == "Brick"
 
-    # Sample the unpainted East wall -> samples plain wall colour (NOT Brick!)
+    # Sample the unpainted East wall -> Default (no material), as IngeTrazo (ui/inge_paint.py), NOT Brick
     east_hit = _hit_for_face(prj, b.id, east_pt, east_n)
     with mock.patch.object(win, "_model_hit", return_value=east_hit):
         assert win.sample_at(100, 100) is True
-    assert win.t_source.currentText() != "Brick"
-    assert "Colour" in win.t_source.currentText() or win._copied_texture.kind == "color"
+    assert win._ig_default
 
 
 # ===========================================================================

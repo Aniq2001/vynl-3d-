@@ -32,6 +32,24 @@ LINE_GONE = {"joined": "Line erased: the two blocks are one now", "hidden": "Lin
 SWEEPS = {"soft": "softened", "hidden": "hidden", "hard": "shown again"}
 
 
+def _edge_through(s, q, way, tol: float = 0.05):
+    """The edge of solid *s* that runs along *way* through point *q* (within *tol* metres), else None."""
+    q, way = np.asarray(q, float), np.asarray(way, float)
+    n = float(np.linalg.norm(way))
+    best = None
+    for e in s._edge_faces():
+        A, B = s.vertices[e[0]], s.vertices[e[1]]
+        d = B - A
+        size = float(np.linalg.norm(d))
+        if size < 1e-9 or (n > 1e-9 and abs(float(d @ way)) / (size * n) < 0.999):
+            continue
+        t = min(max(float((q - A) @ d) / size ** 2, 0.0), 1.0)
+        gap = float(np.linalg.norm(A + t * d - q))
+        if gap <= tol and (best is None or gap < best[0]):
+            best = (gap, e)
+    return None if best is None else best[1]
+
+
 def _segments(lines) -> tuple:
     """(starts, ends) of the pieces of some polylines."""
     a = [np.asarray(p, float)[:-1] for p in lines if len(p) > 1]
@@ -301,7 +319,9 @@ class EraseEdges:
             else:
                 off = set(self._hidden_now()[0]) | set(locked[0])
                 others = [i.id for i in prj.buildings if i.id not in off and self._loose(i.id)]
-                what = line_erase.erase_line(prj, key[1], a, b, q, others)
+                what = line_erase.erase_line(prj, key[1], a, b, q, others, hide=False)
+                if what == "crease":  # SketchUp: the edge goes with the two faces that meet on it (owner's video 18 Dec)
+                    return self._er_open_block(key[1], a, b, q)
         except ValueError as e:
             self.statusBar().showMessage(str(e))
             return False
@@ -313,6 +333,35 @@ class EraseEdges:
         self.statusBar().showMessage(LINE_GONE[what] + " (Ctrl+Z to undo)" + (
             " · to take its faces away too, Explode the block first (Ctrl+Shift+G)"
             if what == "hidden" and key[0] == "building" else ""))
+        return True
+
+    def _er_open_block(self, bid, a, b, q) -> bool:
+        """SketchUp's Eraser on an edge of a block: the edge goes and the two faces that meet on it go with it, so
+        the block stands open (the owner's video of 18 December). The block is taken apart into loose faces first
+        (Explode); both are one undo step."""
+        from .. import face_pick as fp
+        from ..project import _solid_of
+        from ..solid_ops import _OneStep
+
+        prj = self.project
+        steps = len(prj._undo)
+        try:
+            with _OneStep(prj):
+                if not prj.building(bid).exploded:
+                    prj.explode_buildings([bid])
+                s = _solid_of(prj.building(bid))
+                e = fp.find_edge(s, a, b, tol=1e-3) or _edge_through(s, q, np.asarray(b, float) - np.asarray(a, float))
+                if e is None:
+                    raise ValueError(HOW_TO_DELETE)
+                self._er_choose([(bid, tuple(s.vertices[e[0]].tolist()), tuple(s.vertices[e[1]].tolist()))])
+                self._fs_delete()
+        except ValueError as err:
+            while len(prj._undo) > steps:  # nothing changed
+                prj.undo()
+            self._fs_clear()
+            self._after_model_change()
+            self.statusBar().showMessage(str(err))
+            return False
         return True
 
     # ------------------------------------------------------------------ a click

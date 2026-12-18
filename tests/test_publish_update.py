@@ -887,6 +887,10 @@ def test_prepare_builds_the_commit_and_takes_the_matching_engine(env, monkeypatc
     out = app / "postterra_sketchmapper"
     assert (out / "_core.pyd").read_bytes() == b"engine built from this source" and built == []
     assert "return 42" in (out / "core.py").read_text()  # the commit, not the working folder
+    with zipfile.ZipFile(out / bp.SOURCE_ZIP) as z:  # GPL: the source of the commit goes with the update
+        names = set(z.namelist())
+        assert "return 42" in z.read("postterra-sketchmapper/postterra_sketchmapper/core.py").decode()
+    assert "postterra-sketchmapper/rust/src/lib.rs" in names and not any(n.endswith(".pyd") for n in names)
     assert liveupdate.current_build(app.parent) == {"build": bp.build_stamp(head, T0), "commit": head,
                                                     "built_at": "2026-12-10T15:05:12Z"}
     (crate / "src" / "lib.rs").write_text("// engine 2\n")
@@ -1031,7 +1035,7 @@ def test_create_is_idempotent():
     made = json.loads(sent["POST", f"{API}/user/repos"])
     assert made["name"] == "postterra-sketchmapper-updates" and made["private"] is False
     readme = base64.b64decode(json.loads(sent["PUT", f"{UPDATES}/contents/README.md"])["content"]).decode()
-    assert "PostTerra SketchMapper" in readme and "no source code" in readme.lower()
+    assert "PostTerra SketchMapper" in readme and "SOURCE-CODE.zip" in readme  # GPL: the source goes with each update
     assert json.loads(sent["POST", f"{UPDATES}/releases"])["tag_name"] == "live"
     there = FakeGitHub({
         ("GET", UPDATES): (200, {"private": False}),

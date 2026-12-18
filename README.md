@@ -21,6 +21,11 @@ Copyright (C) 2026 PostTerra. Parts taken from other projects keep their own cop
 About lists them (postterra_sketchmapper/open_source.py). GPL-3.0 code, such as IngeTrazo's, may be used from
 2026-12-18: keep its `SPDX-License-Identifier` and `Copyright` lines and say what was changed.
 
+The installed app is compiled, so its source code goes with it: every setup build (tools/build_package.py) and every
+live update (tools/publish_update.py) puts `app\postterra_sketchmapper\SOURCE-CODE.zip` in the app folder — the app's
+Python code, the Rust engine, the build and setup scripts, LICENSE and this README, as they were for that version
+(pictures and icons ship as they are). Help › About links to it.
+
 ## Install and run
 
 ```

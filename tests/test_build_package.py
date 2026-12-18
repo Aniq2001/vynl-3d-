@@ -232,3 +232,29 @@ def test_build_app_gives_python_files_lf_line_ends(tmp_path):
     (lf / "pkg" / "crlf.py").write_bytes(b"A = 1\nB = 2\n")
     bp.make_sourceless(lf, Path(sys.executable))
     assert sourcehash.code_bytes(out / "crlf.pyc") == sourcehash.code_bytes(lf / "pkg" / "crlf.pyc")
+
+
+def test_the_source_zip_holds_the_source_and_nothing_else(tmp_path):
+    """GPL-3.0: SOURCE-CODE.zip goes with every build and update; the same source gives the same zip."""
+    import zipfile
+
+    root = tmp_path / "repo"
+    files = {"postterra_sketchmapper/a.py": b"A = 1\r\n", "postterra_sketchmapper/icons/x.svg": b"<svg/>",
+             "postterra_sketchmapper/__pycache__/a.cpython-313.pyc": b"pyc", "postterra_sketchmapper/_core.pyd": b"x",
+             "postterra_sketchmapper/LICENSE-GPL-3.0.txt": b"GPL", "rust/Cargo.toml": b"[package]",
+             "rust/src/lib.rs": b"// engine", "rust/target/release/core.dll": b"built",
+             "tools/build_package.py": b"# build", "tools/publish_update.py": b"# publish",
+             "tools/package/setup.iss": b"; setup", "LICENSE": b"GPL", "README.md": b"# read me",
+             ".env": b"KEY=secret", "tests/test_a.py": b"def test(): pass"}
+    for rel, data in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(data)
+    assert bp.write_source_zip(root, tmp_path / "one.zip") == 8
+    bp.write_source_zip(root, tmp_path / "two.zip")
+    assert (tmp_path / "one.zip").read_bytes() == (tmp_path / "two.zip").read_bytes()
+    with zipfile.ZipFile(tmp_path / "one.zip") as z:
+        assert z.namelist() == [f"postterra-sketchmapper/{n}" for n in (
+            "LICENSE", "README.md", "postterra_sketchmapper/LICENSE-GPL-3.0.txt", "postterra_sketchmapper/a.py",
+            "rust/Cargo.toml", "rust/src/lib.rs", "tools/build_package.py", "tools/package/setup.iss")]
+        assert z.read("postterra-sketchmapper/postterra_sketchmapper/a.py") == b"A = 1\n"
+    assert bp.not_shipped(["pkg/SOURCE-CODE.zip", "pkg/other.zip"]) == ["pkg/other.zip"]

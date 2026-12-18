@@ -809,7 +809,8 @@ README = """# PostTerra SketchMapper updates
 Signed updates for PostTerra SketchMapper. Installed copies of the app check the `live` release of this repository
 and update themselves from it.
 
-There is no source code here. Each update is a zip of the compiled app, listed in `manifest.json`; the manifest is
+Each update is a zip of the compiled app with the source code of that version inside (`postterra_sketchmapper/
+SOURCE-CODE.zip`; the app is GPL-3.0-or-later), listed in `manifest.json`; the manifest is
 signed with Ed25519 (`manifest.json.sig`), and the app installs an update only when that signature checks out with
 the public key built into it.
 """

@@ -18,6 +18,14 @@ def _link(where: str) -> str:
     return QtCore.QUrl.fromLocalFile(str(_PACKAGE / where[5:])).toString()
 
 
+def _source_note() -> str:
+    """Where this copy's source code is: SOURCE-CODE.zip beside the package (a build or an update), else here."""
+    if (_PACKAGE / "SOURCE-CODE.zip").is_file():
+        return (f'Its source code comes with it: <a href="{escape(_link("file:SOURCE-CODE.zip"), quote=True)}">'
+                "SOURCE-CODE.zip</a> in its app folder.")
+    return "This copy runs from its source code."
+
+
 def about_html() -> str:
     rows = "".join(
         f"<tr><td>{escape(name)}</td><td>{escape(licence)}</td>"
@@ -27,8 +35,7 @@ def about_html() -> str:
     return (f"<h2>PostTerra SketchMapper</h2><p>Version {escape(feedback.app_version())}</p><p>Made by PostTerra.</p>"
             f"<p>{escape(open_source.COPYRIGHT)}<br>PostTerra SketchMapper is free software: you can share it and "
             f"change it under the terms of the GNU General Public License, version 3 or (at your choice) any later "
-            f'version (<a href="{gpl}">GPL-3.0-or-later</a>). It comes WITHOUT ANY WARRANTY. Its full source code '
-            f"is available from PostTerra.</p>"
+            f'version (<a href="{gpl}">GPL-3.0-or-later</a>). It comes WITHOUT ANY WARRANTY. {_source_note()}</p>'
             f"<h3>Open-source parts</h3>"
             f'<table cellspacing="0" cellpadding="4"><tr><th align="left">Part</th><th align="left">Licence</th>'
             f"<th></th></tr>{rows}</table>")

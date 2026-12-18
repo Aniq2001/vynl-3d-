@@ -3,6 +3,13 @@
 Read this first, and write your line here before you edit. One writer per file at a time.
 Auto-sync commits every 5 minutes and live update ships each commit to installed copies, so every save must leave the app working.
 
+## Done, 2026-12-18, by Claude (icon styles session): the tool icons redrawn to look like SketchUp's
+- The owner chose full SketchUp colour (option C of three): blue-grey faces, red for what moves, yellow pencil, pink
+  eraser, red/green/blue axes; outlines stay the theme colour (currentColor) so light and dark both read.
+- `tools/draw_tool_icons.py` draws all 52 tool icons from parts with a role (face, act, pencil...) and one colour table
+  (ROLES). New icon: add it to TOOLS there and run `python tools/draw_tool_icons.py`. File names did not change.
+- Left as they were: the panel icons (Tabler: list-tree, palette, sun, components...), shared with the side panels.
+
 ## Done, 2026-12-17, by Claude (second session): IngeTrazo's tools first, and batch 5
 The owner finds the app hard to use because it shows too much. Keep the everyday tools short; new extras go under More.
 - Short menu and tool bar: `ui/simple_menu.py` (LAYOUT says what shows where; what isn't named goes under "More" by

@@ -1,120 +1,256 @@
-"""Draws the tool icons (postterra_sketchmapper/icons): thin lines in the theme's colour, and orange for what the tool
-sets or moves - the clicked points, the pulled face, the cutting plane. Our own drawings. Run it again after a change.
+"""Draws the tool icons (postterra_sketchmapper/icons) in the colours SketchUp users know: blue-grey faces, red for
+what the tool moves or sets (the Push/Pull arrow, the Move arrows), a yellow pencil, a pink eraser, red / green / blue
+axes. Outlines are the theme's colour (currentColor), so they read on the light and the dark theme. Our own drawings:
+SketchUp's pictures as ideas only, never its artwork. Chosen by the owner on 2026-12-18 (option C of three).
+Run it again after a change; the file names stay the same.
 
     python tools/draw_tool_icons.py"""
+import math
 from pathlib import Path
 
 ICONS = Path(__file__).resolve().parents[1] / "postterra_sketchmapper" / "icons"
-O = "#F37021"
+INK = "currentColor"
+W, WA = 1.3, 1.9  # outline width; width of a coloured (red) line
+
+# what each part is -> (fill colour, fill opacity)
+ROLES = dict(ink=(INK, 1), lead=(INK, 1), act=("#E8453C", 1), face=("#A8C8EE", 1), face2=("#5E8CC4", 1),
+             face3=("#7FA8DA", 1), pencil=("#F7C531", 1), wood=("#EDC897", 1), rubber=("#F28BA2", 1),
+             metal=("#B7C0CB", 1), glass=("#CDE9F8", 1), glove=("#FFFFFF", 1), paint=("#2F7DF6", 1),
+             x=("#E8453C", 1), y=("#2FAE55", 1), z=("#3A78E8", 1), cut=("#F39A2E", .9), grip=("#2FAE55", 1),
+             tag=("#F7C531", 1))
 
 
-def p(d, w=1.6, dash="", colour=""):
-    """A line; *colour* "" is the theme's."""
-    return (f'<path d="{d}" stroke-width="{w}"' + (f' stroke-dasharray="{dash}"' if dash else "")
-            + (f' stroke="{colour}"' if colour else "") + "/>")
+# --- the parts of a drawing ---------------------------------------------------------------------------------------
+def S(d, role="ink", w=None, dash=""):
+    """A line."""
+    return ("S", d, role, w, dash)
 
 
-def o(d, w=1.9, dash=""):
-    return p(d, w, dash, O)
+def F(d, role):
+    """A filled shape without an outline."""
+    return ("F", d, role)
 
 
-def dot(x, y, r=2.1):
-    return f'<circle cx="{x}" cy="{y}" r="{r}" fill="{O}" stroke="none"/>'
+def FS(d, role, w=None):
+    """A filled shape with the theme-coloured outline."""
+    return ("FS", d, role, w)
 
 
-def soft(d, a=0.42):
-    """A pale orange face."""
-    return f'<path d="{d}" fill="{O}" fill-opacity="{a}" stroke="none"/>'
+def G(transform, parts):
+    return ("G", transform, parts)
 
 
-def solid(d):
-    return f'<path d="{d}" fill="currentColor" stroke="none"/>'
+def circ(x, y, r):
+    return f"M{x - r} {y}a{r} {r} 0 1 0 {2 * r} 0a{r} {r} 0 1 0 {-2 * r} 0z"
 
 
-LENS = p("M10.5 4.5a6 6 0 1 0 0 12a6 6 0 1 0 0 -12z") + p("M15 15l5 5", 2.8)
-CORNERS = o("M3 7.5v-4.5h4.5M16.5 3h4.5v4.5M21 16.5v4.5h-4.5M7.5 21h-4.5v-4.5")
+def D(x, y, r=2.2, role="act"):
+    """A dot: a clicked point."""
+    return F(circ(x, y, r), role)
+
+
+def arrowhead(x, y, dx, dy, size=3.2, role="act"):
+    """A filled arrow head with its tip at (x, y), pointing along (dx, dy)."""
+    n = math.hypot(dx, dy)
+    ux, uy = dx / n, dy / n
+    bx, by = x - ux * size, y - uy * size
+    px, py = -uy * size * .62, ux * size * .62
+    return F(f"M{x:.2f} {y:.2f}L{bx + px:.2f} {by + py:.2f}L{bx - px:.2f} {by - py:.2f}z", role)
+
+
+def pencil(t="rotate(-45 12 12)"):
+    """A pencil, tip at the left before turning; turned: tip at the bottom left."""
+    return G(t, [
+        FS("M6 9.4H19V14.6H6z", "pencil"),
+        FS("M19 9.4h2.2a1.3 1.3 0 0 1 1.3 1.3v2.6a1.3 1.3 0 0 1 -1.3 1.3H19z", "rubber"),
+        FS("M1.5 12L6 9.4V14.6z", "wood"),
+        F("M1.5 12L3.4 10.9V13.1z", "lead"),
+        S("M6 12H19", "ink", .8),
+    ])
+
+
+POINTER = "M6 2.5l12.5 9.6l-5.8 1.1l3.4 6.5l-2.7 1.4l-3.4 -6.5l-3.9 4z"
+LENS = circ(10, 10, 6.3)
+HAND = ("M8.8 14.2v-8.4a1.6 1.6 0 0 1 3.2 0v5.7l5.3 .9a2.1 2.1 0 0 1 1.8 2.3l-.6 3.8a3.2 3.2 0 0 1 -3.2 2.7h-3.7"
+        "a4.2 4.2 0 0 1 -3.2 -1.5l-3.9 -4.5a1.5 1.5 0 0 1 2.1 -2.1z")
+EYE = "M2.5 12c2.5 -4.5 5.7 -6.5 9.5 -6.5s7 2 9.5 6.5c-2.5 4.5 -5.7 6.5 -9.5 6.5s-7 -2 -9.5 -6.5z"
 
 TOOLS = {
-    "pointer": solid("M5 2.5l14.5 9.2l-6.3 1.3l3.5 6.7l-3 1.6l-3.5 -6.8l-5.2 4.2z"),
-    "su-lasso": p("M8 14.5c-3.200 -1 -5 -3 -5 -5.200c0 -3.500 4 -6 9 -6s9 2.500 9 6s-3.600 5.700 -8 6", 1.6, "3 2.2")
-    + dot(8, 14.8) + solid("M10 12.500l7.500 6l-3.500 .5l-1.800 3z"),
-    "line": p("M5.5 18.500l13 -13") + dot(5, 19, 2.5) + dot(19, 5, 2.5),
-    "su-freehand": p("M4.500 17.500c4 0 8 -5 8 -9c0 -3 -3.500 -3 -3.500 0c0 4 3 7 5.500 5c2 -1.700 2.500 -6 6 -5.500") + dot(4.5, 17.5, 2.4),
-    "square": p("M4 6h16v12h-16z") + o("M6 16.500l12 -9", 1.6, "3 2.2") + dot(4, 18, 2.4) + dot(20, 6, 2.4),
-    "su-rect-rotated": p("M3.500 14.500l10 -5.500l3.500 6.500l-10 5.500z") + o("M12 4.500c4 -.8 7.500 2 8.500 6.500")
-    + o("M14.500 2.200l-3 2.400l2.800 2.600") + dot(7, 21, 2.2),
-    "circle": p("M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0 -16z") + o("M12 12h7.500", 1.6) + dot(12, 12, 2.2) + dot(20, 12, 2.4),
-    "polygon": p("M12 3.500l7.500 4.250v8.500l-7.500 4.250l-7.500 -4.250v-8.500z") + o("M12 12l7 -4", 1.6) + dot(12, 12, 2.2)
-    + dot(19.5, 7.75, 2.4),
-    "curve": p("M4 17c3 -13 6.500 -13 8.500 -5.500s5 7 7.500 -4.500") + dot(4, 17, 2.3) + dot(12.3, 11.4, 2) + dot(20, 7, 2.3),
-    "su-arc": p("M6.500 5a13.500 13.500 0 0 1 12.500 13.500") + o("M6.500 8v10.500h10", 1.6, "3 2.2") + dot(6.5, 18.5, 2.2)
-    + dot(6.5, 5, 2.3) + dot(19, 18.5, 2.3),
-    "su-arc-2pt": p("M4 17.500a8.500 10.500 0 0 1 16 0") + o("M6.500 17.500h11M12 14.500v-5", 1.6, "3 2.2") + dot(4, 17.5, 2.4)
-    + dot(20, 17.5, 2.4) + dot(12, 7.6, 2),
-    "su-arc-3pt": p("M4 17.500a8.500 10.500 0 0 1 16 0") + dot(4, 17.5, 2.4) + dot(12, 7.5, 2.4) + dot(20, 17.5, 2.4),
-    "su-pie": soft("M12 19l-8.500 -8.500a12 12 0 0 1 17 0z") + p("M12 19l-8.500 -8.500a12 12 0 0 1 17 0z") + dot(12, 19, 2.3),
-    "arrow-autofit-height": soft("M3 14.500l9 -4.500l9 4.500l-9 4.500z", 0.6) + p("M3 14.500l9 -4.500l9 4.500l-9 4.500zM3 14.500v3l9 4.500l9 -4.500v-3", 1.4)
-    + solid("M12 1.500l4.500 5h-2.700v8h-3.600v-8h-2.700z"),
-    "arrows-move": p("M12 3v18M3 12h18M9.500 5.500l2.500 -2.500l2.500 2.500M9.500 18.500l2.500 2.500l2.500 -2.500M5.500 9.500l-2.500 2.500l2.500 2.500M18.500 9.500l2.500 2.500l-2.500 2.500")
-    + dot(12, 12, 2.4),
-    "rotate-clockwise": p("M4.500 10a8 8 0 0 1 14.500 -1.500M19.500 4v5h-5M19.500 14a8 8 0 0 1 -14.500 1.500M4.500 20v-5h5") + dot(12, 12, 2.6),
-    "arrows-maximize": p("M9.500 14.500v-10h10.500v10.500h-10.500") + soft("M4 14.500h5.500v5.500h-5.500z", 0.6) + p("M4 14.500h5.500v5.500h-5.500z")
-    + o("M11.500 12.500l5.500 -5.500M13 6.800h4.200v4.200"),
-    "su-flip": solid("M9 5v14h-7z") + p("M15 5v14h7z") + o("M12 2.500v19", 1.9, "4 2.500"),
-    "su-mirror": solid("M8.500 7v10h-6z") + p("M15.500 7v10h6z") + soft("M10.500 4.500l3 -2v17l-3 2z", 0.6) + o("M10.500 4.500l3 -2v17l-3 2z", 1.4),
-    "su-follow-me": p("M6.500 16.500c1 -7 5 -10.500 12 -11") + soft("M3.500 15.500l6 1.500l-1.500 5l-5.500 -1.500z", 0.6)
-    + p("M3.500 15.500l6 1.500l-1.500 5l-5.500 -1.500z", 1.5) + dot(19, 5.5, 2.5),
-    "offset": p("M3 5h18v14h-18z") + o("M7.500 9h9v6h-9z"),
-    "eraser": soft("M4 14.500l5 -5l6.500 6.500l-5 5h-1.500z", 0.95) + p("M4 14.500l10.500 -10.500a1.500 1.500 0 0 1 2 0l4.500 4.500a1.500 1.500 0 0 1 0 2l-10.500 10.500h-2.500l-4 -4a1.700 1.700 0 0 1 0 -2.500zM9 9.500l6.500 6.500")
-    + p("M14.500 21h6", 1.6, "1 2.4"),
-    "bucket": p("M11.500 4.500l9 9l-7 7l-9 -9zM11.500 4.500l-2 -2") + soft("M6 11.500h13l1.500 2l-7 7z", 0.9)
-    + f'<path d="M4 15.500c1.500 2 2.300 3.300 2.300 4.300a2.300 2.300 0 0 1 -4.600 0c0 -1 .8 -2.300 2.300 -4.300z" fill="{O}" stroke="none"/>',
-    "ruler-measure": p("M14.500 4.500a6 6 0 1 0 0 12a6 6 0 1 0 0 -12z") + p("M14.500 16.500h-12v3.500M6.500 16.500v2.500M10.500 16.500v2.500") + dot(14.5, 10.5, 2.4),
-    "su-protractor": p("M3 17a9 9 0 0 1 18 0zM12 8v2.200M5.700 10.700l1.600 1.600M18.300 10.700l-1.600 1.600") + o("M12 17l8 -10.500", 1.6, "3 2.2") + dot(12, 17, 2.4),
-    "su-dimension": p("M4 8h16M6.500 5.800l-2.500 2.200l2.500 2.200M17.500 5.800l2.500 2.200l-2.500 2.200") + o("M4 11v6M20 11v6", 1.6, "2.5 2") + dot(4, 19, 2.3)
-    + dot(20, 19, 2.3),
-    "typography": p("M4 4h16v16h-13.500M4 4v13", 1.4, "3 2.2") + p("M8.500 8.500h7M12 8.500v7.500", 2.4) + dot(4, 20, 2.3),
-    "su-text-3d": soft("M12 4h3.500l6 16h-3.500z", 0.95) + solid("M9 4h3.500l6 16h-3.700l-1.400 -4h-5.300l-1.400 4h-3.700zM9.200 13h3.200l-1.600 -4.700z"),
-    "su-axes": p("M9 15v-11M6.800 6.200l2.200 -2.200l2.200 2.200M9 15h11.500M18.300 12.800l2.200 2.200l-2.200 2.200M9 15l-5.500 5.500M3.500 17.300v3.200h3.200") + dot(9, 15, 2.6),
-    "section": p("M3 7h18v12h-18z") + o("M12 3v18", 2.2, "4.500 2.500") + o("M12.500 3.800h5M15.600 1.800l2.400 2l-2.400 2"),
-    "section-box": p("M8 10h8v7h-8z") + soft("M8 10h8v7h-8z", 0.45)
-    + o("M3 8v-2.500l3 -2.500h3M15 3h6v4M21 12v6l-3 3h-3M9 21h-6v-5M3 6h3M18 6l3 -3M18 6v3M18 21v-3"),
-    "split-plane": p("M3 9.500l7 -3M3 9.500v8l6 2.700M3 9.500l6 2.500v8M21 9.500l-7 -3M21 9.500v8l-6 2.700M21 9.500l-6 2.500v8", 1.4)
-    + soft("M10 5l4 -3v17l-4 3z", 0.75) + o("M10 5l4 -3v17l-4 3z", 1.3),
-    "north": p("M12 7.500a7 7 0 1 0 0 14a7 7 0 1 0 0 -14z") + f'<path d="M12 9l3 9.500l-3 -2l-3 2z" fill="{O}" stroke="none"/>'
-    + p("M10 5.500v-4l4 4v-4", 1.5),
-    "roof": soft("M2 12l10 -7.500l10 7.500z", 0.6) + o("M2 12l10 -7.500l10 7.500z", 1.8) + p("M5 12.500v7.500h14v-7.500"),
-    "sticker": p("M4 4h16v10l-6 6h-10z") + soft("M14 20v-6h6z", 0.9) + p("M14 20v-6h6") + dot(9, 9, 2),
-    "drag-drop": p("M4 4h11v7M4 4v11h6", 1.6, "3 2.2") + soft("M4 4h11v11h-11z", 0.35) + solid("M11.500 11.500l10 4l-4.300 1.800l-1.700 4.200z"),
-    "scissors": p("M8 8l12 10M8 16l12 -10") + o("M5.500 4.500a2.600 2.600 0 1 0 0 5.200a2.600 2.600 0 1 0 0 -5.200zM5.500 14.300a2.600 2.600 0 1 0 0 5.200a2.600 2.600 0 1 0 0 -5.200z"),
-    "tag": p("M4 4h7.500l8.800 8.800a1.800 1.800 0 0 1 0 2.500l-5 5a1.800 1.800 0 0 1 -2.500 0l-8.800 -8.800z") + dot(8.2, 8.2, 2.2),
-    "rotate-360": f'<circle cx="12" cy="11" r="4.500" fill="{O}" stroke="none"/>' + p("M4.500 9.500c-3 2 -1 5.500 5 6.500M19.500 9.500c3.500 2.500 .5 6.500 -7 6.800M15 13.500l-3 2.800l3 2.700"),
-    "su-pan": p("M9.500 14v-7.500a1.500 1.500 0 0 1 3 0v5.500l5 .8a2 2 0 0 1 1.700 2.200l-.5 3.500a3 3 0 0 1 -3 2.500h-3.500a4 4 0 0 1 -3 -1.400l-3.700 -4.300a1.400 1.400 0 0 1 2 -2z")
-    + o("M6 6.500h-4M4 4.500l-2 2l2 2M16 6.500h4.500M18.500 4.500l2 2l-2 2", 1.7),
-    "su-zoom": LENS + dot(10.5, 10.5, 2),
-    "su-zoom-window": o("M3 3h18v18h-18z", 1.7, "3.500 2.500") + p("M10.500 7a4 4 0 1 0 0 8a4 4 0 1 0 0 -8z") + p("M13.600 13.600l4 4", 2.6),
-    "su-zoom-extents": CORNERS + p("M11 7a4 4 0 1 0 0 8a4 4 0 1 0 0 -8z") + p("M14 14l3.500 3.500", 2.6),
-    "su-previous": LENS + o("M13 10.500h-5M10 8.300l-2.200 2.200l2.200 2.200", 1.6),
-    "su-position-camera": p("M3 7h4l1.500 -3h7l1.500 3h4v11h-18z") + f'<circle cx="12" cy="12" r="3.200" fill="{O}" stroke="none"/>' + p("M12 8.300a3.700 3.700 0 1 0 0 7.400a3.700 3.700 0 1 0 0 -7.400z", 1.4)
-    + f'<path d="M9 20h6l-3 3z" fill="{O}" stroke="none"/>',
-    "su-walk": solid("M7.500 10c2.300 0 3.200 2 2.800 4.200c-.3 1.700 -1 2.500 -2.600 2.500s-3.200 -1 -3.200 -3.200s1 -3.500 3 -3.500zM5.800 18.300h3.600c.3 2 -.4 3.200 -1.800 3.200s-2 -1.200 -1.800 -3.200z")
-    + f'<path d="M16.500 2.500c2 0 3 1.300 3 3.500s-1.600 3.200 -3.200 3.200s-2.300 -.8 -2.600 -2.500c-.4 -2.200 .5 -4.200 2.800 -4.200zM14.600 10.800h3.600c.2 2 -.4 3.200 -1.800 3.200s-2.100 -1.200 -1.800 -3.200z" fill="{O}" stroke="none"/>',
-    "su-look-around": p("M2.500 12c2.500 -4.500 5.700 -6.500 9.500 -6.500s7 2 9.500 6.500c-2.500 4.500 -5.700 6.500 -9.500 6.500s-7 -2 -9.500 -6.500z") + dot(12, 12, 3.3),
-    "su-sandbox": soft("M2 18c4 0 5 -11 9.500 -11s4.500 7 10.500 7v5h-20z", 0.4) + p("M2 18c4 0 5 -11 9.500 -11s4.500 7 10.500 7") + o("M2 21h20", 1.6, "3 2.2") + dot(11.5, 7, 2.3),
-    "su-solid-tools": soft("M12 6.600a7 7 0 0 1 0 10.800a7 7 0 0 1 0 -10.800z", 0.95) + p("M8.500 5a7 7 0 1 0 0 14a7 7 0 1 0 0 -14zM15.500 5a7 7 0 1 0 0 14a7 7 0 1 0 0 -14z"),
-    "image-face": p("M4 5l12 -2v15l-12 3z") + soft("M4 17l4 -5l3 3l2 -2l3 4v1l-12 3z", 0.9) + dot(20, 6, 2) + o("M20 9.500v8", 1.6, "2.5 2"),
-    "pin-texture": p("M5 5h14v14h-14z") + dot(5, 5, 2.4) + dot(19, 5, 2.4) + dot(5, 19, 2.4) + dot(19, 19, 2.4),
-    "shapes": soft("M12 3l4.500 7.500h-9z", 0.9) + p("M12 3l4.500 7.500h-9zM4 14h6.500v6.500h-6.500zM17 13.800a3.400 3.400 0 1 0 0 6.800a3.400 3.400 0 1 0 0 -6.800z"),
+    # select, erase, paint
+    "pointer": [FS(POINTER, "ink")],
+    "su-lasso": [S("M8 14.5c-3.2 -1 -5 -3 -5 -5.2c0 -3.5 4 -6 9 -6s9 2.5 9 6c0 1.6 -.8 2.9 -2.2 3.9", "ink", 1.5,
+                   "3 2.2"), S("M8 14.5c-1 1.5 -1 3.5 1 5", "ink", 1.5), G("translate(8.6 9.6) scale(.58)",
+                                                                             [FS(POINTER, "ink", 2.2)])],
+    "eraser": [
+        FS("M3.6 15.2l9.3 -9.3a1.5 1.5 0 0 1 2.1 0l4.6 4.6a1.5 1.5 0 0 1 0 2.1l-9.3 9.3z", "metal"),
+        FS("M3.6 15.2l5.4 -5.4l6.7 6.7l-5.4 5.4h-2.6l-4.1 -4.1a1.8 1.8 0 0 1 0 -2.6z", "rubber"),
+        S("M14 21.6h7", "act", 1.6, "1 2.4")],
+    "bucket": [
+        FS("M11 5.5l8 8l-6.5 6.5a1.5 1.5 0 0 1 -2.1 0l-5.9 -5.9a1.5 1.5 0 0 1 0 -2.1z", "metal"),
+        F("M5.2 12.6h12.9l-5.6 5.6a1.5 1.5 0 0 1 -2.1 0z", "paint"),
+        S("M11 5.5l8 8l-6.5 6.5a1.5 1.5 0 0 1 -2.1 0l-5.9 -5.9a1.5 1.5 0 0 1 0 -2.1z"),
+        S("M11 5.5c-1.8 -2.8 -3.8 -3.6 -5 -2.4s-.4 3.4 2.4 5.2"),
+        F("M20 15c1.4 2 2.3 3.3 2.3 4.4a2.3 2.3 0 0 1 -4.6 0c0 -1.1 .9 -2.4 2.3 -4.4z", "paint")],
+    "tag": [FS("M3.5 3.5h7.8l9 9a1.8 1.8 0 0 1 0 2.5l-5.3 5.3a1.8 1.8 0 0 1 -2.5 0l-9 -9z", "tag"), D(8, 8, 2)],
+
+    # draw
+    "line": [pencil()],
+    "su-freehand": [
+        S("M2.5 21c2.5 -1 2.5 -4 1.5 -5s-1.5 1.5 .5 2s4 -1 5 -3s.5 -3.2 2.4 -4", "act", 1.7),
+        G("translate(8.3 -3.4) scale(.66)", [pencil()])],
+    "square": [FS("M3.5 6.5h17v11h-17z", "face"), S("M5.6 15.8l12.8 -7.6", "act", 1.5, "2.6 2.2"),
+               D(3.5, 17.5, 2.4), D(20.5, 6.5, 2.4)],
+    "su-rect-rotated": [FS("M3.5 14.5l10 -5.5l3.5 6.5l-10 5.5z", "face"), S("M11.5 4.2c4 -.9 7.6 1.7 8.8 5.8", "act", 1.8),
+                        arrowhead(20.7, 12.6, .15, 1, 3.6), D(7, 21, 2.3)],
+    "circle": [FS(circ(12, 12, 8.5), "face"), S("M12 12h8.5", "act", 1.6), D(12, 12, 2), D(20.5, 12, 2.4)],
+    "polygon": [FS("M12 3.3l7.6 4.35v8.7l-7.6 4.35l-7.6 -4.35v-8.7z", "face"), S("M12 12l7.6 -4.35", "act", 1.6),
+                D(12, 12, 2), D(19.6, 7.65, 2.4)],
+    "su-arc": [F("M6.5 18.5V5a13.5 13.5 0 0 1 12.5 13.5z", "face"), S("M6.5 5a13.5 13.5 0 0 1 12.5 13.5"),
+               S("M6.5 7.5v11h10", "act", 1.5, "2.6 2.2"), D(6.5, 18.5, 2.2), D(6.5, 5, 2.4), D(19, 18.5, 2.4)],
+    "su-arc-2pt": [F("M3.5 18a8.5 10.5 0 0 1 17 0z", "face"), S("M3.5 18a8.5 10.5 0 0 1 17 0"),
+                   S("M6 18h12M12 14.5v-5.6", "act", 1.5, "2.6 2.2"), D(3.5, 18, 2.4), D(20.5, 18, 2.4),
+                   D(12, 7.5, 2)],
+    "su-arc-3pt": [F("M3.5 18a8.5 10.5 0 0 1 17 0z", "face"), S("M3.5 18a8.5 10.5 0 0 1 17 0"),
+                   D(3.5, 18, 2.4), D(12, 7.5, 2.4), D(20.5, 18, 2.4)],
+    "su-pie": [FS("M12 19l-8.5 -8.5a12 12 0 0 1 17 0z", "face"), S("M12 19l-8.5 -8.5M12 19l8.5 -8.5", "act", 1.6),
+               D(12, 19, 2.3)],
+    "curve": [S("M3 18h18", "ink", 1.3, "2.2 1.8"), FS("M3 18c3 -10 15 -10 18 0z", "face"),
+              S("M12 16.5v-6.6", "act", 1.9), arrowhead(12, 5.6, 0, -1, 3.6), D(3, 18, 2.2), D(21, 18, 2.2)],
+
+    # modify
+    "arrow-autofit-height": [
+        FS("M2.5 14l9.5 -4.6l9.5 4.6l-9.5 4.6z", "face"),
+        FS("M2.5 14v3.6l9.5 4.6v-3.6z", "face2"), FS("M12 18.6v3.6l9.5 -4.6v-3.6z", "face3"),
+        F("M12 1.2l4.8 5.4h-2.9v7.2h-3.8v-7.2h-2.9z", "act")],
+    "arrows-move": [
+        S("M12 5v14M5 12h14", "act", 2.2),
+        arrowhead(12, 1.6, 0, -1, 4.2), arrowhead(12, 22.4, 0, 1, 4.2),
+        arrowhead(1.6, 12, -1, 0, 4.2), arrowhead(22.4, 12, 1, 0, 4.2), D(12, 12, 2.1, "ink")],
+    "rotate-clockwise": [
+        FS("M5 21a7 7 0 0 1 14 0z", "face"),
+        S("M12 14v2M7.05 16.05l1.4 1.4M16.95 16.05l-1.4 1.4", "ink", 1.3),
+        S("M2.94 16.77A10 10 0 0 1 20.19 15.26", "act", 2), arrowhead(21.9, 17.7, .57, .82, 4.2),
+        D(12, 21, 1.9)],
+    "arrows-maximize": [
+        S("M3 3h18v18h-18z", "ink", None, "2.6 2"), FS("M3 13.5h7.5v7.5h-7.5z", "face"),
+        S("M8.5 15.5l8.4 -8.4", "act", 2), arrowhead(19.3, 4.7, 1, -1, 4.6),
+        F("M1.7 1.7h2.6v2.6h-2.6zM19.7 19.7h2.6v2.6h-2.6zM1.7 19.7h2.6v2.6h-2.6z", "grip")],
+    "su-flip": [FS("M9.5 5v14h-7.5z", "face2"), FS("M14.5 5v14h7.5z", "face"),
+                S("M12 2v20", "act", 1.9, "3.6 2.2"), S("M8 3.3c2.5 -1.6 5.5 -1.6 8 0", "act", 1.4),
+                arrowhead(17.3, 4.4, .8, .6, 2.6)],
+    "su-mirror": [FS("M8.5 7v10h-6z", "face2"), FS("M15.5 7v10h6z", "face"), FS("M10.5 4.5l3 -2v17l-3 2z", "cut"),
+                  S("M10.5 4.5l3 -2v17l-3 2z", "act", 1.4)],
+    "su-follow-me": [
+        S("M6.5 15.5c.8 -6.5 5 -10 13 -10.5", "act", 2.1),
+        FS("M2.5 14.5l7 1.6l-1.6 5.6l-6.4 -1.6z", "face"), arrowhead(21.8, 5, 1, -.06, 3.8)],
+    "offset": [FS("M2.5 4.5h19v15h-19z", "face"), S("M7 9h10v6h-10z", "act", 1.9),
+               arrowhead(7.4, 9.4, 1, 1, 2.6), arrowhead(16.6, 14.6, -1, -1, 2.6)],
+    "scissors": [S("M8.2 8.3l12.3 10.2M8.2 15.7l12.3 -10.2", "ink", 1.8),
+                 FS(circ(5.6, 7, 2.7), "act"), FS(circ(5.6, 17, 2.7), "act")],
+    "roof": [FS("M5 12v8.5h14v-8.5z", "face"), FS("M2 12.5l10 -8l10 8z", "act"), FS("M10 20.5v-5h4v5z", "face2", 1.1)],
+    "split-plane": [FS("M3 9.5l7 -3v13.5l-7 -2.5z", "face3", 1.2), FS("M21 9.5l-7 -3v13.5l7 -2.5z", "face", 1.2),
+                    FS("M10 5l4 -3v17l-4 3z", "cut", 1.2)],
+    "image-face": [FS("M4 5l12 -2v15l-12 3z", "glass"), F("M4 17l4 -5l3 3l2 -2l3 4v1l-12 3z", "y"),
+                   D(12.2, 7.3, 1.6, "pencil"), S("M4 5l12 -2v15l-12 3z"), D(20, 6, 2),
+                   S("M20 9.5v8", "act", 1.6, "2.5 2")],
+    "pin-texture": [FS("M5 5h14v14h-14z", "face"), F("M5 5h7v7h-7zM12 12h7v7h-7z", "face3"),
+                    S("M5 5h14v14h-14z"), D(5, 5, 2.5, "act"), D(19, 5, 2.5, "y"), D(5, 19, 2.5, "z"),
+                    D(19, 19, 2.5, "pencil")],
+    "sticker": [FS("M4 4h16v10l-6 6h-10z", "tag"), FS("M14 20v-6h6z", "pencil"), D(9, 9, 2)],
+    "drag-drop": [F("M4 4h11v11h-11z", "face"), S("M4 4h11v11h-11z", "ink", 1.4, "3 2.2"),
+                  G("translate(9.4 8.6) scale(.62)", [FS(POINTER, "ink", 2)]), S("M3 21l3 -3", "act", 1.8)],
+    "shapes": [FS("M12 2.8l4.6 7.7h-9.2z", "act"), FS("M3.5 13.8h6.8v6.8h-6.8z", "face"),
+               FS(circ(17, 17.2, 3.5), "pencil")],
+
+    # measure and note
+    "ruler-measure": [
+        FS("M9 17.6h13v3.4h-13z", "pencil"), S("M13 17.6v1.6M16 17.6v1.6M19 17.6v1.6", "ink", 1.1),
+        S("M22 15.8v6.2", "act", 1.8),
+        FS(circ(9, 10.6, 7), "metal"), FS(circ(9, 10.6, 2.4), "face")],
+    "su-protractor": [FS("M3 18a9 9 0 0 1 18 0z", "face"),
+                      S("M12 9v2.2M5.6 11.6l1.6 1.6M18.4 11.6l-1.6 1.6", "ink", 1.3),
+                      S("M12 18l8.5 -11", "act", 1.6, "2.6 2.2"), D(12, 18, 2.3)],
+    "su-dimension": [S("M4 11v8M20 11v8", "ink", 1.4, "2.2 1.8"), S("M6 8h12", "act", 1.8),
+                     arrowhead(3.4, 8, -1, 0, 3.6), arrowhead(20.6, 8, 1, 0, 3.6),
+                     S("M9.6 4.2h4.8", "ink", 1.6), D(4, 20, 1.9, "ink"), D(20, 20, 1.9, "ink")],
+    "typography": [FS("M8 2.5h13.5v10.5h-13.5z", "face"), S("M10.8 6h8M10.8 9.5h5.2", "ink", 1.6),
+                   S("M8 13l-4.4 6"), D(3.4, 19.6, 2.4)],
+    "su-text-3d": [FS("M12.4 4h3.4l6 15.5h-3.4z", "face2"),
+                   FS("M8.6 4h3.8l6 15.5h-3.8l-1.4 -3.9h-5.4l-1.4 3.9h-3.8zM8.8 12.6h3.4l-1.7 -4.7z", "face")],
+    "su-axes": [S("M8.5 15.5v-12", "z", 2.1), arrowhead(8.5, 1.8, 0, -1, 3.6, "z"),
+                S("M8.5 15.5h11.5", "x", 2.1), arrowhead(22.2, 15.5, 1, 0, 3.6, "x"),
+                S("M8.5 15.5l-4.6 4.6", "y", 2.1), arrowhead(2.2, 21.8, -1, 1, 3.6, "y"), D(8.5, 15.5, 2.2, "ink")],
+    "north": [FS(circ(12, 14.5, 7.2), "face"), F("M12 8.8l3 9.5l-3 -2l-3 2z", "act"),
+              S("M10 5.5v-4l4 4v-4", "ink", 1.5)],
+
+    # section
+    "section": [FS("M4 3.5l9 3v14l-9 -3z", "cut"), S("M4 3.5l9 3v14l-9 -3z", "act", 1.6),
+                S("M15 8.5h4.5M15 15.5h4.5", "act", 1.8), arrowhead(22.3, 8.5, 1, 0, 3.4),
+                arrowhead(22.3, 15.5, 1, 0, 3.4)],
+    "section-box": [FS("M8 10h8v7h-8z", "face"),
+                    S("M3 8v-2.5l3 -2.5h3M15 3h6v4M21 12v6l-3 3h-3M9 21h-6v-5M3 6h3M18 6l3 -3M18 6v3M18 21v-3",
+                      "act", 1.8)],
+
+    # camera
+    "rotate-360": [
+        FS(circ(12, 12, 4.2), "face"),
+        S("M3.54 8.92A9 9 0 0 1 18.89 6.21", "act", 2), arrowhead(20.7, 8.4, .64, .77, 4),
+        S("M20.46 15.08A9 9 0 0 1 5.11 17.79", "act", 2), arrowhead(3.3, 15.6, -.64, -.77, 4)],
+    "su-pan": [FS(HAND, "glove"), S("M5.5 5h-3.5M16 5h5.5", "act", 1.8), arrowhead(1.2, 5, -1, 0, 3),
+               arrowhead(22.8, 5, 1, 0, 3)],
+    "su-zoom": [FS(LENS, "glass"), S("M14.6 14.6l6 6", "ink", 3.2), S("M10 7.3v5.4M7.3 10h5.4", "act", 1.8)],
+    "su-zoom-window": [S("M2.5 2.5h19v19h-19z", "act", 1.7, "3.4 2.4"), FS(circ(10.5, 10.5, 4.3), "glass"),
+                       S("M13.6 13.6l4 4", "ink", 2.8)],
+    "su-zoom-extents": [S("M2.5 7v-4.5h4.5M17 2.5h4.5v4.5M21.5 17v4.5h-4.5M7 21.5h-4.5v-4.5", "act", 1.9),
+                        FS(circ(11, 11, 4.4), "glass"), S("M14.2 14.2l3.6 3.6", "ink", 2.8)],
+    "su-previous": [FS(LENS, "glass"), S("M14.6 14.6l6 6", "ink", 3.2), S("M13.2 10h-4.6", "act", 1.8),
+                    arrowhead(6.2, 10, -1, 0, 3.4)],
+    "su-position-camera": [FS("M3 8h4l1.5 -3h7l1.5 3h4v10h-18z", "metal"), FS(circ(12, 12.8, 3.4), "glass"),
+                           F("M9 20.2h6l-3 3z", "act")],
+    "su-walk": [F("M7.5 10c2.3 0 3.2 2 2.8 4.2c-.3 1.7 -1 2.5 -2.6 2.5s-3.2 -1 -3.2 -3.2s1 -3.5 3 -3.5z"
+                  "M5.8 18.3h3.6c.3 2 -.4 3.2 -1.8 3.2s-2 -1.2 -1.8 -3.2z", "ink"),
+                F("M16.5 2.5c2 0 3 1.3 3 3.5s-1.6 3.2 -3.2 3.2s-2.3 -.8 -2.6 -2.5c-.4 -2.2 .5 -4.2 2.8 -4.2z"
+                  "M14.6 10.8h3.6c.2 2 -.4 3.2 -1.8 3.2s-2.1 -1.2 -1.8 -3.2z", "act")],
+    "su-look-around": [FS(EYE, "glove"), FS(circ(12, 12, 3.4), "face2", 1.1), D(12, 12, 1.4, "ink")],
+
+    # terrain and solids
+    "su-sandbox": [FS("M2 18c4 0 5 -11 9.5 -11s4.5 7 10.5 7v6h-20z", "y"),
+                   S("M5.5 16.5c2 -.5 3 -5 6 -5s3.5 3.2 7 3.2", "ink", 1), D(11.5, 7, 2.2)],
+    "su-solid-tools": [FS(circ(8.5, 12, 6.3), "face"), FS(circ(15.5, 12, 6.3), "face"),
+                       F("M12 6.8a6.3 6.3 0 0 1 0 10.4a6.3 6.3 0 0 1 0 -10.4z", "face2"),
+                       S(circ(8.5, 12, 6.3)), S(circ(15.5, 12, 6.3))],
 }
 
 
-def main():
-    for name, body in TOOLS.items():
-        (ICONS / f"{name}.svg").write_text(
-            '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" '
-            'stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">\n'
+def render(parts) -> str:
+    out = []
+    for part in parts:
+        kind = part[0]
+        if kind == "G":
+            out.append(f'<g transform="{part[1]}">' + render(part[2]) + "</g>")
+        elif kind in ("F", "FS"):
+            colour, alpha = ROLES[part[2]]
+            fill = f'<path d="{part[1]}" fill="{colour}"' + (f' fill-opacity="{alpha}"' if alpha < 1 else "")
+            out.append(fill + (f' stroke="{INK}" stroke-width="{part[3] or W}"/>' if kind == "FS" else ' stroke="none"/>'))
+        else:
+            _, d, role, w, dash = part
+            colour = ROLES[role][0]
+            w = w or (WA if role != "ink" else W)
+            out.append(f'<path d="{d}" stroke="{colour}" stroke-width="{w}"'
+                       + (f' stroke-dasharray="{dash}"' if dash else "") + "/>")
+    return "".join(out)
+
+
+def svg(name: str) -> str:
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" '
+            f'stroke="currentColor" stroke-width="{W}" stroke-linecap="round" stroke-linejoin="round">\n'
             f"  <!-- PostTerra SketchMapper's own icon ({name}), drawn by tools/draw_tool_icons.py -->\n"
-            f"  {body}\n</svg>\n", encoding="utf-8")
+            f"  {render(TOOLS[name])}\n</svg>\n")
+
+
+def main(folder: Path = ICONS):
+    for name in TOOLS:
+        (folder / f"{name}.svg").write_text(svg(name), encoding="utf-8")
     print(len(TOOLS), "icons drawn")
 
 

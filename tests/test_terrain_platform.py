@@ -1,0 +1,284 @@
+"""Terrain platforms that stay editable (terrain_platform.py, ui/terrain_platform_part.py): a level pad with a sloping
+skirt pressed into a terrain, remembered with the design; its corners and level dragged later, typed, taken away."""
+import numpy as np
+import pytest
+from shapely.geometry import box
+
+from postterra_sketchmapper import sandbox as sb, terrain_platform as tp
+from postterra_sketchmapper.project import Project
+
+PAD = [[12, 12], [24, 12], [24, 20], [12, 20]]
+
+
+def _hill():
+    V, F = sb.grid_terrain(0, 0, 40, 40, 0.0, 1.0)
+    return sb.smoove(V, (20, 20), 15.0, 4.0), F
+
+
+def _slope():
+    V, F = sb.grid_terrain(0, 0, 40, 40, 0.0, 1.0)
+    V[:, 2] = 0.2 * V[:, 0] + 0.05 * V[:, 1]
+    return V, F
+
+
+def _h(V, F, *xy):
+    return sb.heights(V, F, np.asarray(xy, float))
+
+
+# ------------------------------------------------------------------ the record
+def test_a_record_is_checked_and_typed_values_read():
+    rec = tp.make(1, 7, PAD, 2.5, 2.0)
+    assert rec == {"id": 1, "terrain": 7, "outline": PAD, "level": 2.5, "skirt": 2.0}
+    assert tp.make(1, 7, [[0, 0], [4, 4], [4, 0], [0, 4]], 0, 1) is None  # crosses itself
+    assert tp.make(1, 7, [[0, 0], [1, 0]], 0, 1) is None
+    assert tp.make(2, 7, PAD[::-1], 1.0, 0.0)["skirt"] == tp.MIN_SKIRT  # turned counter-clockwise, some skirt
+    assert tp.make(3, 7, [[0, 0], [2, 0], [4, 0], [4, 3], [0, 3]], 0, 1)["outline"] == [[0, 0], [4, 0], [4, 3], [0, 3]]
+    raw = {"platforms": [rec, {"id": 1, "terrain": 7, "outline": PAD, "level": 9}, {"id": "x"}, "junk"],
+           "bases": {"7": [[1, 2, 3], [1, "a", 3]], "8": [[0, 0, 0]]}}
+    assert tp.clean_store(raw) == {"platforms": [rec], "bases": {"7": [[1.0, 2.0, 3.0]]}}
+    assert tp.clean_store("junk") == {} and tp.clean_store({"platforms": []}) == {}
+    assert tp.parse_typed("3") == {"level": 3.0} and tp.parse_typed("2o") == {"skirt": 2.0}
+    assert tp.parse_typed("3 2o") == {"level": 3.0, "skirt": 2.0}
+    assert tp.parse_typed("-150cm;0,5 o") == {"level": -1.5, "skirt": 0.5}
+    assert tp.parse_typed("abc") == {} and tp.parse_typed("-2o") == {}
+
+
+# ------------------------------------------------------------------ the ground
+def test_a_platform_is_level_inside_slopes_in_its_skirt_and_leaves_the_rest():
+    V, F = _slope()
+    rec = tp.make(1, 7, PAD, 3.0, 2.0)
+    V2, F2, base = tp.rebuild(V, F, [], None, [rec])
+    assert len(base) > 0
+    assert np.allclose(_h(V2, F2, (13, 13), (18, 16), (23.9, 19.9)), 3.0)
+    far = [(5, 5), (35, 35), (2, 30), (30, 3)]
+    assert np.allclose(_h(V2, F2, *far), _h(V, F, *far))
+    # in the skirt: between the pad and the ground, steadily on the way out
+    ground = _h(V, F, (25, 16))[0]  # 5.8 m: the pad (3 m) is cut in here
+    line = _h(V2, F2, *[(24 + d, 16) for d in (0.25, 0.75, 1.25, 1.75)])
+    assert (np.diff(line) > 0).all() and 3.0 < line[0] < line[-1] < ground + 1e-6
+    assert np.allclose(_h(V2, F2, (26.5, 16)), _h(V, F, (26.5, 16)))
+    # the outline of the terrain is the same, every triangle faces up
+    assert np.isfinite(_h(V2, F2, (0.1, 0.1), (39.9, 39.9))).all()
+    a, b, c = (V2[F2[:, i], :2] for i in range(3))
+    cross = (b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0]
+    assert (cross > 0).all() and cross.sum() / 2 == pytest.approx(1600)
+
+
+def test_moving_a_corner_and_taking_the_platform_away_give_the_ground_back():
+    V, F = _hill()
+    rec = tp.make(1, 7, PAD, 2.5, 2.0)
+    V2, F2, base = tp.rebuild(V, F, [], None, [rec])
+    moved = tp.corner_moved(rec, 2, (28, 26))
+    assert tp.corner_moved(rec, 2, (10, 15)) is None  # the outline would cross itself
+    V3, F3, base3 = tp.rebuild(V2, F2, [rec], base, [moved])
+    assert np.allclose(_h(V3, F3, (27, 25), (13, 13)), 2.5)
+    # the corner pulled in: where the old pad stood and the new one doesn't reach, the hill is back
+    inward = tp.corner_moved(rec, 2, (18, 15))
+    Vi, Fi, _bi = tp.rebuild(V3, F3, [moved], base3, [inward])
+    assert np.allclose(_h(Vi, Fi, (13, 13)), 2.5)
+    assert _h(Vi, Fi, (23.5, 19.5))[0] == pytest.approx(_h(V, F, (23.5, 19.5))[0], abs=0.05)
+    assert abs(_h(V, F, (23.5, 19.5))[0] - 2.5) > 0.5
+    V4, F4, base4 = tp.rebuild(V3, F3, [moved], base3, [])
+    assert len(base4) == 0
+    xy = np.random.default_rng(0).uniform(0.5, 39.5, (2000, 2))
+    assert np.nanmax(np.abs(sb.heights(V4, F4, xy) - sb.heights(V, F, xy))) < 0.05
+    # again and again: the ground does not wear out
+    Vn, Fn, bn, r = V2, F2, base, rec
+    for k in range(4):
+        r2 = tp.changed(r, level=1.0 + k)
+        Vn, Fn, bn = tp.rebuild(Vn, Fn, [r], bn, [r2])
+        r = r2
+    Vn, Fn, _ = tp.rebuild(Vn, Fn, [r], bn, [])
+    assert np.nanmax(np.abs(sb.heights(Vn, Fn, xy) - sb.heights(V, F, xy))) < 0.05
+
+
+def test_two_platforms_in_one_terrain_change_one_at_a_time():
+    V, F = _hill()
+    a = tp.make(1, 7, [[8, 8], [16, 8], [16, 14], [8, 14]], 1.0, 1.5)
+    b = tp.make(2, 7, [[22, 22], [30, 22], [30, 30], [22, 30]], 3.0, 1.0)
+    V2, F2, base = tp.rebuild(V, F, [], None, [a, b])
+    assert np.allclose(_h(V2, F2, (12, 11), (26, 26)), [1.0, 3.0])
+    a2 = tp.changed(a, level=0.5)
+    V3, F3, base3 = tp.rebuild(V2, F2, [a, b], base, [a2, b])
+    assert np.allclose(_h(V3, F3, (12, 11), (26, 26)), [0.5, 3.0])
+    V4, F4, base4 = tp.rebuild(V3, F3, [a2, b], base3, [b])
+    assert np.allclose(_h(V4, F4, (26, 26)), 3.0)
+    assert _h(V4, F4, (12, 11))[0] == pytest.approx(_h(V, F, (12, 11))[0], abs=0.05)
+
+
+def test_the_record_is_undone_and_saved_with_the_design(tmp_path):
+    prj = Project()
+    rec = tp.make(1, 7, PAD, 2.5, 2.0)
+    st = tp.with_terrain({}, 7, [rec], [[1.0, 2.0, 3.0]])
+    assert tp.put(prj, st)
+    assert tp.get(prj) == st and prj.extra_doc[tp.KEY] == st
+    assert tp.platforms_on(st, 7) == [rec] and tp.find(st, 1) == rec and tp.next_id(st) == 2
+    assert np.allclose(tp.base_of(st, 7), [[1, 2, 3]])
+    prj.undo()
+    tp.sync_saved(prj)
+    assert tp.get(prj) == {} and tp.KEY not in prj.extra_doc
+    prj.redo()
+    tp.sync_saved(prj)
+    assert tp.get(prj) == st
+    path = tmp_path / "pads.ptsm"
+    prj.save(path)
+    opened = Project.open(path)
+    tp.adopt(opened)
+    assert tp.get(opened) == st and not opened.can_undo
+    assert tp.tidy(st, [8]) == {} and tp.tidy(st, [7]) is st
+
+
+# ------------------------------------------------------------------ in the window
+@pytest.fixture
+def win(qapp):
+    from postterra_sketchmapper import gui
+    from postterra_sketchmapper.ui.terrain_platform_part import TerrainPlatformPart
+
+    class W(TerrainPlatformPart, gui.MainWindow):
+        pass
+
+    w = W()
+    w.synchronous = True
+    w._may_close = lambda *a: True
+    specs, runners = w._install_terrain_platform()
+    w._tp_run = runners["platform"]
+    assert [s[0] for s in specs] == ["platform"]
+    qapp.processEvents()
+    yield w
+    w.close()
+
+
+def _site(w):
+    """A hilly terrain, and a building standing on it at 2 m."""
+    t = w.terrain_from_scratch((0, 0), (40, 40), z=0.0, spacing=1.0)
+    w.smoove_at(t.id, (20, 20), 4.0, radius=15.0)
+    w.project.mark_changed()
+    V0, F0 = t.world_mesh()
+    b = w.project.add_building(box(12, 12, 24, 20), 3.0, base_z=2.0)
+    w._after_model_change()
+    return t, b, V0, F0
+
+
+def _top_view(w):
+    """The hidden window has no size: a plan seen from above, 10 pixels a metre."""
+    w._label_display = lambda p: (float(p[0]) * 10, float(p[1]) * 10)
+    w._display_ray = lambda x, y: (np.array([x / 10, y / 10, 100.0]), np.array([0.0, 0, -1]))
+
+
+def _side_view(w):
+    """Seen from the front (looking along +y), 10 pixels a metre."""
+    w._label_display = lambda p: (float(p[0]) * 10, float(p[2]) * 10)
+    w._display_ray = lambda x, y: (np.array([x / 10, -100.0, y / 10]), np.array([0.0, 1, 0]))
+
+
+def test_make_drag_type_and_remove_a_platform_in_the_window(win, tmp_path):
+    w = win
+    t, b, V0, F0 = _site(w)
+    pid = w.make_platform(bid=b.id, skirt=2.0)
+    assert pid == 1 and w._tp_sel == 1
+    assert w.project.building(b.id) is not None  # a building stays on its pad
+    V, F = w.project.model(t.id).world_mesh()
+    assert np.allclose(_h(V, F, (13, 13), (23, 19)), 2.0)
+    assert np.allclose(_h(V, F, (3, 3), (37, 4)), _h(V0, F0, (3, 3), (37, 4)))
+    w.set_mode("select")
+    w._set_selection(set(), {t.id})
+    w.select_platform(pid)
+    assert {"tp_pad", "tp_corners", "tp_tip"} <= set(w.plotter.actors)
+    steps = len(w.project._undo)
+
+    # a typed level, then a typed skirt: one undo step each
+    assert w._su_draw_typed("1.5")
+    V, F = w.project.model(t.id).world_mesh()
+    assert np.allclose(_h(V, F, (18, 16)), 1.5) and len(w.project._undo) == steps + 1
+    assert w._su_draw_typed("3o") and w._tp_record()["skirt"] == 3.0
+    w.undo()
+    w.undo()
+    V, F = w.project.model(t.id).world_mesh()
+    assert np.allclose(_h(V, F, (18, 16)), 2.0) and w.project.extra_doc[tp.KEY]["platforms"][0]["level"] == 2.0
+
+    # drag the corner at (24, 20) out to (28, 24), seen from above
+    _top_view(w)
+    w._tp_sel = pid
+    w._tp_draw(force=True)
+    x0, y0 = w._label_display((24, 20, 2.05))
+    x1, y1 = w._label_display((28, 24, 2.0))
+    assert w._photo_place_press(x0, y0) and w._tool_busy()
+    assert w._photo_place_move((x0 + x1) / 2, (y0 + y1) / 2)
+    assert w._photo_place_release(x1, y1) and not w._tool_busy()
+    rec = w._tp_record(pid)
+    C = tp.corners(rec) + t.matrix[:2, 3]  # the world corners
+    assert np.linalg.norm(C - (28, 24), axis=1).min() < 0.05 and np.linalg.norm(C - (24, 20), axis=1).min() > 1
+    assert len(C) == 4
+    V, F = w.project.model(t.id).world_mesh()
+    assert np.allclose(_h(V, F, (27, 23)), 2.0)
+
+    # drag the level handle up by about a metre
+    _corners, _foot, tip = w._tp_handles(rec)
+    _side_view(w)
+    x0, y0 = w._label_display(tip)
+    x1, y1 = w._label_display(tip + [0, 0, 1.0])
+    assert w._photo_place_press(x0, y0)
+    assert w._photo_place_release(x1, y1)
+    lv = w.platform_level(w._tp_record(pid))
+    assert lv == pytest.approx(3.0, abs=0.15)
+    V, F = w.project.model(t.id).world_mesh()
+    assert np.allclose(_h(V, F, (18, 16)), lv)
+
+    # saved and opened again: still there, still editable
+    path = tmp_path / "site.ptsm"
+    w.project.save(path)
+    w._project_opened(Project.open(path), str(path))
+    assert [p["id"] for p in w.terrain_platforms()] == [pid]
+    t = w.project.model(t.id)
+
+    # Delete with the platform selected: the platform goes, the hill comes back
+    w.set_mode("select")
+    w.select_platform(pid)
+    w.delete_selection()
+    assert w.terrain_platforms() == [] and w.project.model(t.id) is not None
+    V, F = w.project.model(t.id).world_mesh()
+    xy = np.random.default_rng(2).uniform(1, 39, (500, 2))
+    assert np.nanmax(np.abs(sb.heights(V, F, xy) - sb.heights(V0, F0, xy))) < 0.05
+    assert tp.KEY not in w.project.extra_doc
+    w.undo()
+    assert [p["id"] for p in w.terrain_platforms()] == [pid] and tp.KEY in w.project.extra_doc
+
+
+def test_the_tool_and_the_command_make_platforms_from_shapes(win):
+    w = win
+    t, b, V0, F0 = _site(w)
+    flat = w.project.add_building(box(4, 26, 10, 32), 0.0, base_z=1.0)  # a shape drawn flat on the ground
+    w._after_model_change()
+    w.set_mode("platform")
+    assert w.click_mode == "platform"
+    assert w._su_draw_typed("2.5o") and w._tp_skirt == 2.5
+    w._model_hit = lambda x, y: {"bid": flat.id, "mid": None, "pos": np.array([7.0, 29.0, 1.0])}
+    assert w._cad_click(5, 5)
+    pid = w._tp_sel
+    rec = w._tp_record(pid)
+    assert rec is not None and rec["skirt"] == 2.5 and w.project.building(flat.id) is None  # the shape became it
+    V, F = w.project.model(t.id).world_mesh()
+    assert np.allclose(_h(V, F, (7, 29)), 1.0)
+    assert w._su_draw_typed("0.5")  # right after: the level of the one just made
+    V, F = w.project.model(t.id).world_mesh()
+    assert np.allclose(_h(V, F, (7, 29)), 0.5)
+    w.undo()
+    w.undo()
+    assert w.project.building(flat.id) is not None and w.terrain_platforms() == []
+    # a click on the terrain itself makes nothing
+    w._model_hit = lambda x, y: {"bid": None, "mid": t.id, "pos": np.array([7.0, 29.0, 1.0])}
+    assert w._cad_click(5, 5) and w.terrain_platforms() == []
+    del w._model_hit
+    # the command with the building selected: level 3, skirt 1.5
+    w.set_mode("select")
+    w._set_selection({b.id}, set())
+    assert w._tp_run("3 1.5o")
+    (rec,) = w.terrain_platforms(t.id)
+    assert w.platform_level(rec) == pytest.approx(3.0) and rec["skirt"] == 1.5
+    assert w._tp_run("remove") and w.terrain_platforms() == []
+    # the terrain deleted: its platforms are forgotten in the same step
+    w.make_platform(bid=b.id)
+    w.delete_items([], [t.id])
+    assert tp.get(w.project) == {}
+    w.undo()
+    assert len(w.terrain_platforms(t.id)) == 1

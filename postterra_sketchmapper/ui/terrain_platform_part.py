@@ -1,0 +1,612 @@
+"""Terrain platforms that stay editable (a part of the main window), as IngeTrazo's: a level pad cut and filled into a
+terrain, with a sloping skirt back to the ground round it. Stamp flattens the ground once; a platform is remembered.
+
+* **Platform** (☰ Tools › Sandbox, or the command PLATFORM): click a shape or a building standing on a terrain: the
+  ground under it becomes level at the shape's height (type a level first, ``3``, to choose it), sloping back to the
+  ground within the skirt (``2o``: 2 m; 1 m to start). A flat drawn shape becomes the platform itself (it goes); a
+  building stays on its pad. With a shape or building selected, PLATFORM (or the menu entry) makes it at once.
+* **Select** a platform: click the terrain on it. White corner handles: drag one to move that corner. A blue handle on
+  a stem: drag it up or down for the level. Type a level (``3``) or a skirt (``2o``). Delete takes the platform away
+  and gives the ground back. Each change is one undo step; the ground is laid again when the mouse lets go.
+
+The geometry and the record are in terrain_platform.py. The terrain's own outline has no handles (IngeTrazo's
+terrain_outline): reshaping the edge of a terrain would lay its grid again, which is not done here."""
+from __future__ import annotations
+
+import numpy as np
+import pyvista as pv
+from PySide6 import QtGui
+
+from .. import terrain_platform as tp
+from ..modeling import line_ray_param, ray_plane_z
+from .section_box_part import add_tool
+
+MODE = "platform"
+LABEL = "Platform"
+HINT = ("Platform: click a shape or a building standing on a terrain: the ground under it becomes a level pad · "
+        "type a level (3) or a skirt (2o) first")
+STEPS = ("A level pad in hilly ground that you can change later (like Stamp, but it stays editable).",
+         ["Draw a shape on the terrain, or use a building standing on it.",
+          "Type a level if you want one (3), and a skirt if not 1 m (2o).",
+          "Click the shape or the building."],
+         ["Select, then click the pad: drag its white corners, or its blue handle up and down",
+          "Type 3 for the level, 2o for the skirt", "Delete: the ground comes back"])
+SELECTED_HINT = ("Platform: drag a white corner, or the blue handle up and down · type a level (3) or a skirt (2o) · "
+                 "Delete takes it away")
+WHITE, BLUE, ORANGE, HOT = "#FFFFFF", "#2F7BE8", "#F37021", "#FFD166"
+PICK_PX = 12
+LIFT = 0.05  # m the handles float over the pad
+ACTORS = ("tp_pad", "tp_skirt", "tp_corners", "tp_stem", "tp_tip", "tp_hot")
+
+
+class TerrainPlatformPart:
+    _tp_sel = None  # the id of the platform whose handles show
+    _tp_drag = None  # {"kind": "corner" | "level", "i", "rec" (as it was), "now", "press", "t0", "moved"}
+    _tp_level = None  # the level typed for the next platform (None: the shape's own height), world
+    _tp_skirt = tp.DEFAULT_SKIRT
+    _tp_last = None  # (platform id, undo steps) right after the tool made one: a typed value changes it
+    _tp_key = None
+
+    def _install_terrain_platform(self) -> tuple:
+        act = add_tool(self, MODE, LABEL, HINT, STEPS, "su-sandbox")
+        sandbox = getattr(self, "sandbox_menu", None)
+        menu = sandbox if sandbox is not None else self._menu_named("Tools")
+        acts = menu.actions()
+        stamp = self.tool_actions.get("stamp")
+        at = acts.index(stamp) + 1 if stamp in acts else len(acts)
+        before = acts[at] if at < len(acts) else None
+        self._tp_from_sel_act = QtGui.QAction("Platform from the selection", self,
+                                              toolTip="The selected shape or building becomes a level pad in the "
+                                                      "terrain under it, that stays editable")
+        self._tp_from_sel_act.triggered.connect(lambda *_: self.make_platform())
+        self._tp_remove_act = QtGui.QAction("Remove the platform", self,
+                                            toolTip="Take the selected platform away: the ground comes back")
+        self._tp_remove_act.triggered.connect(lambda *_: self.remove_platform())
+        for a in (act, self._tp_from_sel_act, self._tp_remove_act):
+            menu.insertAction(before, a)
+
+        def run(text=""):
+            word = text.strip().lower()
+            if word in ("remove", "delete", "erase", "off"):
+                return self.remove_platform()
+            typed = tp.parse_typed(word) if word else {}
+            if word and not typed:
+                self._hint("PLATFORM: type a level (3), a skirt (2o), both (3 2o), or REMOVE")
+                return False
+            bids, mids = self._selection()
+            if bids or [i for i in mids if not self._tp_is_terrain(i)]:
+                return self.make_platform(level=typed.get("level"), skirt=typed.get("skirt")) is not None
+            if self._tp_record() is not None and typed:
+                return self._tp_change_typed(typed)
+            self._tp_defaults(typed)
+            self._tool_chosen(MODE)
+            return self.click_mode == MODE
+
+        return [(MODE, "pad terrainpad tplatform",
+                 "A level pad in a terrain that stays editable (PLATFORM 3 2o: level 3, skirt 2 m; PLATFORM REMOVE).",
+                 LABEL)], {MODE: run}
+
+    # ------------------------------------------------------------------ the record
+    def _tp_is_terrain(self, mid) -> bool:
+        from .sandbox_tools import is_terrain
+
+        m = self.project.model(mid)
+        return m is not None and is_terrain(m)
+
+    def terrain_platforms(self, mid=None) -> list:
+        """The platforms of the design (of terrain *mid*), each {"id", "terrain", "outline", "level", "skirt"} in
+        the terrain's own coordinates."""
+        st = tp.get(self.project)
+        plats = [p for p in st.get("platforms", ()) if self._tp_is_terrain(p["terrain"])]
+        return plats if mid is None else [p for p in plats if p["terrain"] == int(mid)]
+
+    def _tp_record(self, pid=None):
+        pid = self._tp_sel if pid is None else pid
+        rec = tp.find(tp.get(self.project), pid) if pid is not None else None
+        return rec if rec is not None and self._tp_is_terrain(rec["terrain"]) else None
+
+    @staticmethod
+    def _tp_world(m, P) -> np.ndarray:
+        M = np.asarray(m.matrix, float)
+        return np.asarray(P, float).reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
+
+    @staticmethod
+    def _tp_local(m, P) -> np.ndarray:
+        inv = np.linalg.inv(np.asarray(m.matrix, float))
+        return np.asarray(P, float).reshape(-1, 3) @ inv[:3, :3].T + inv[:3, 3]
+
+    @staticmethod
+    def _tp_mesh(m):
+        """(V, F) of a terrain in its own coordinates (all parts as one)."""
+        V, F, base = [], [], 0
+        for p in m.parts:
+            V.append(np.asarray(p.vertices, float))
+            F.append(np.asarray(p.faces, np.int64).reshape(-1, 3) + base)
+            base += len(p.vertices)
+        if not V:
+            return np.zeros((0, 3)), np.zeros((0, 3), np.int64)
+        return np.vstack(V), np.vstack(F)
+
+    def platform_level(self, rec) -> float:
+        """A platform's level in the design's heights (what is typed and shown)."""
+        m = self.project.model(rec["terrain"])
+        return float(self._tp_world(m, [*tp.middle(rec), rec["level"]])[0, 2])
+
+    def _tp_local_level(self, rec, z_world) -> float:
+        m = self.project.model(rec["terrain"])
+        w = self._tp_world(m, [*tp.middle(rec), rec["level"]])[0]
+        return float(self._tp_local(m, [w[0], w[1], float(z_world)])[0, 2])
+
+    # ------------------------------------------------------------------ the ground laid again
+    def _tp_set(self, mid, plats, checkpoint=True, message=None) -> bool:
+        """Terrain *mid* with platforms *plats* (one undo step unless *checkpoint* is False)."""
+        from ..loaders import MeshPart
+        from .sandbox_tools import TERRAIN_COLOUR
+
+        prj = self.project
+        m = prj.model(mid)
+        if m is None:
+            return False
+        st = tp.get(prj)
+        V, F = self._tp_mesh(m)
+        if not len(F):
+            self._hint("That terrain has no ground to shape")
+            return False
+        try:
+            V2, F2, base = tp.rebuild(V, F, tp.platforms_on(st, mid), tp.base_of(st, mid), plats)
+        except Exception as e:  # noqa: BLE001 - a shape the ground can't take must not stop the window
+            self._hint(f"Platform: the ground could not be laid again ({e})")
+            return False
+        if not len(F2):
+            self._hint("Platform: that would leave no ground")
+            return False
+        if checkpoint:
+            prj.checkpoint()
+        colour = next((p.color for p in m.parts if p.color is not None), TERRAIN_COLOUR)
+        m.parts = [MeshPart(vertices=V2, faces=np.asarray(F2, np.int64), color=colour, name="terrain")]
+        m._bounds_cache = None
+        tp.put(prj, tp.with_terrain(st, mid, plats, base), checkpoint=False)
+        self._after_model_change()
+        if message:
+            self.statusBar().showMessage(message + " (Ctrl+Z to undo)")
+        return True
+
+    # ------------------------------------------------------------------ make one
+    def _tp_footprint(self, bid=None, mid=None):
+        """(world polygon, its height, whether it is a flat drawn shape that becomes the platform) or None."""
+        from shapely.geometry import MultiPoint, Polygon
+
+        from .. import face_make
+
+        if bid is not None:
+            b = self.project.building(bid)
+            if b is None:
+                return None
+            flat = b.height < 1e-3 and b.solid is None and b.roof is None
+            return Polygon(b.polygon.exterior), float(b.base_z), flat
+        m = self.project.model(mid)
+        if m is None:
+            return None
+        if str(m.source).startswith(face_make.SOURCE):
+            got = face_make.face_of(m)
+            if got is not None and abs(float(got[0].n[2])) > 0.999:
+                plane, poly = got
+                ring = plane.world(np.asarray(poly.exterior.coords, float)[:-1])
+                return Polygon(ring[:, :2]), float(ring[:, 2].mean()), True
+        V, _F = m.world_mesh()
+        if len(V) < 3:
+            return None
+        return MultiPoint(V[:, :2]).convex_hull, float(V[:, 2].min()), False
+
+    def _tp_terrain_under(self, poly):
+        """The terrain the footprint stands on most, or None."""
+        from shapely.geometry import box
+
+        best = None
+        for t in self.terrains():
+            lo, hi = t.bounds()
+            area = box(lo[0], lo[1], hi[0], hi[1]).intersection(poly).area
+            if area > 1e-6 and (best is None or area > best[0]):
+                best = (area, t)
+        return None if best is None else best[1]
+
+    def make_platform(self, bid=None, mid=None, level=None, skirt=None):
+        """A platform under a shape or a building (the selected one when none is given), in the terrain it stands
+        on: level at *level* (the design's heights; None: the shape's own), skirt *skirt* metres. A flat drawn shape
+        becomes the platform (it goes). One undo step. Returns the platform's id, or None."""
+        if bid is None and mid is None:
+            bids, mids = self._selection()
+            mids = [i for i in mids if not self._tp_is_terrain(i)]
+            if len(bids) + len(mids) != 1:
+                self._hint("Platform: select one shape or building standing on a terrain first")
+                return None
+            bid, mid = (bids[0], None) if bids else (None, mids[0])
+        foot = self._tp_footprint(bid, mid)
+        if foot is None or foot[0].is_empty or foot[0].area < tp.MIN_AREA:
+            self._hint("Platform: that has no outline to stand on")
+            return None
+        poly, z, flat = foot
+        t = self._tp_terrain_under(poly)
+        if t is None:
+            self._hint("Platform: that is not standing on a terrain (☰ Tools › Sandbox › From Scratch makes one)")
+            return None
+        level = self._tp_level if level is None else level
+        z = float(z if level is None else level)
+        skirt = float(self._tp_skirt if skirt is None else skirt)
+        ring = np.asarray(poly.exterior.coords, float)[:-1, :2]
+        local = self._tp_local(t, np.column_stack([ring, np.full(len(ring), z)]))
+        st = tp.get(self.project)
+        rec = tp.make(tp.next_id(st), t.id, local[:, :2], float(local[:, 2].mean()), skirt)
+        if rec is None:
+            self._hint("Platform: that outline crosses itself")
+            return None
+        prj = self.project
+        steps = len(prj._undo)
+        if flat:  # the drawn shape becomes the platform: it goes, in the same undo step
+            prj.remove_items([bid] if bid is not None else [], [mid] if mid is not None else [])
+            self.hidden_models -= {mid}
+        if not self._tp_set(t.id, [*tp.platforms_on(st, t.id), rec], checkpoint=len(prj._undo) == steps):
+            if len(prj._undo) != steps:
+                prj.undo()  # the shape comes back
+                prj._redo.clear()
+                self._after_model_change()
+            return None
+        self._tp_sel = rec["id"]
+        self._tp_last = (rec["id"], len(prj._undo))
+        self._set_selection(set(), {t.id})
+        self.statusBar().showMessage(
+            f"Platform at {self.platform_level(rec):.2f} m, skirt {rec['skirt']:g} m · Select it to drag its corners "
+            "or level (Ctrl+Z to undo)")
+        self._tp_draw(force=True)
+        return rec["id"]
+
+    # ------------------------------------------------------------------ change one
+    def change_platform(self, pid=None, outline=None, level=None, skirt=None) -> bool:
+        """Another outline (the terrain's own plan points), level (the design's heights) or skirt for a platform. One
+        undo step."""
+        rec = self._tp_record(pid)
+        if rec is None:
+            self._hint("Select a platform first: Select, then click the terrain on the pad")
+            return False
+        local = None if level is None else self._tp_local_level(rec, level)
+        new = tp.changed(rec, outline=outline, level=local, skirt=skirt)
+        if new is None:
+            self._hint("Platform: that outline crosses itself")
+            return False
+        if new == rec:
+            return False
+        plats = [new if p["id"] == rec["id"] else p for p in tp.platforms_on(tp.get(self.project), rec["terrain"])]
+        return self._tp_set(rec["terrain"], plats, message=f"Platform at {self.platform_level(new):.2f} m, "
+                                                           f"skirt {new['skirt']:g} m")
+
+    def remove_platform(self, pid=None) -> bool:
+        """Take a platform away: the ground under it comes back. One undo step."""
+        rec = self._tp_record(pid)
+        if rec is None:
+            self._hint("Select a platform first: Select, then click the terrain on the pad")
+            return False
+        plats = [p for p in tp.platforms_on(tp.get(self.project), rec["terrain"]) if p["id"] != rec["id"]]
+        if self._tp_sel == rec["id"]:
+            self._tp_sel = None
+        done = self._tp_set(rec["terrain"], plats, message="The platform is gone; the ground is back")
+        self._tp_draw(force=True)
+        return done
+
+    def _tp_defaults(self, typed) -> None:
+        if "level" in typed:
+            self._tp_level = typed["level"]
+        if "skirt" in typed:
+            self._tp_skirt = typed["skirt"]
+        lv = "the shape's height" if self._tp_level is None else f"{self._tp_level:g} m"
+        self.statusBar().showMessage(f"Platform: level {lv}, skirt {self._tp_skirt:g} m")
+
+    def _tp_change_typed(self, typed) -> bool:
+        return self.change_platform(level=typed.get("level"), skirt=typed.get("skirt")) or True
+
+    # ------------------------------------------------------------------ handles
+    def _tp_handles(self, rec):
+        """World points: (corners (n, 3), stem foot, stem tip) of a platform."""
+        m = self.project.model(rec["terrain"])
+        C = tp.corners(rec)
+        corners = self._tp_world(m, np.column_stack([C, np.full(len(C), rec["level"])])) + [0, 0, LIFT]
+        foot = self._tp_world(m, [*tp.middle(rec), rec["level"]])[0] + [0, 0, LIFT]
+        return corners, foot, foot + [0.0, 0.0, tp.stem(rec)]
+
+    def _tp_shown(self) -> bool:
+        return self._tp_sel is not None and getattr(self, "click_mode", None) in ("select", MODE)
+
+    def _tp_draw(self, force=False):
+        """The selected platform's outline, skirt and handles; nothing is made again while they stay the same."""
+        plotter = getattr(self, "plotter", None)
+        if plotter is None:
+            return
+        d = self._tp_drag
+        rec = d["now"] if d is not None else (self._tp_record() if self._tp_shown() else None)
+        key = None if rec is None else (repr(rec), None if d is None else (d["kind"], d["i"]))
+        if key == self._tp_key and not force:
+            return
+        self._tp_key = key
+        for name in ACTORS:
+            plotter.remove_actor(name, render=False)
+        if rec is None:
+            return
+        m = self.project.model(rec["terrain"])
+        corners, foot, tip = self._tp_handles(rec)
+        look = {"pickable": False, "render": False, "reset_camera": False, "lighting": False}
+        n = len(corners)
+        ring = np.vstack([corners, corners[:1]])
+        pull = getattr(self, "_pull_line_in_front", lambda _a: None)
+        a = plotter.add_mesh(pv.PolyData(ring, lines=np.array([n + 1, *range(n + 1)])), color=WHITE, line_width=3,
+                             name="tp_pad", **look)
+        pull(a)
+        for _ring in tp._rings(tp.reach(rec)):  # where the skirt meets the ground
+            V, F = self._tp_mesh(m)
+            h = tp._height_fn(V, F)(_ring)
+            h = np.where(np.isfinite(h), h, rec["level"])
+            pts = self._tp_world(m, np.column_stack([_ring, h])) + [0, 0, LIFT]
+            a = plotter.add_mesh(pv.PolyData(pts, lines=np.array([len(pts), *range(len(pts))])), color=ORANGE,
+                                 line_width=1.5, name="tp_skirt", **look)
+            pull(a)
+            break
+        a = plotter.add_mesh(pv.PolyData(np.array([foot, tip]), lines=np.array([2, 0, 1])), color=BLUE, line_width=3,
+                             name="tp_stem", **look)
+        pull(a)
+        dots = {"style": "points", "render_points_as_spheres": True}
+        hot = None if d is None else (corners[d["i"]] if d["kind"] == "corner" else tip)
+        rest = [c for i, c in enumerate(corners) if d is None or d["kind"] != "corner" or i != d["i"]]
+        if rest:
+            plotter.add_mesh(pv.PolyData(np.array(rest)), color=WHITE, point_size=14, name="tp_corners", **dots, **look)
+        if d is None or d["kind"] != "level":
+            plotter.add_mesh(pv.PolyData(tip[None]), color=BLUE, point_size=16, name="tp_tip", **dots, **look)
+        if hot is not None:
+            plotter.add_mesh(pv.PolyData(np.asarray(hot, float)[None]), color=HOT, point_size=20, name="tp_hot",
+                             **dots, **look)
+
+    def _tp_handle_at(self, x, y):
+        """("corner", i) or ("level", 0) under display point (x, y), or None."""
+        rec = self._tp_record() if self._tp_shown() else None
+        if rec is None:
+            return None
+        corners, foot, tip = self._tp_handles(rec)
+        near = PICK_PX * self.plotter.interactor.devicePixelRatioF()
+        best = None
+        for kind, i, p in [*(("corner", i, c) for i, c in enumerate(corners)), ("level", 0, tip),
+                           ("level", 0, (foot + tip) / 2)]:
+            px, py = self._label_display(p)
+            dist = max(abs(px - x), abs(py - y))
+            if dist <= near and (best is None or dist < best[0]):
+                best = (dist, kind, i)
+        return None if best is None else (best[1], best[2])
+
+    def _tp_take(self, kind, i, x, y):
+        rec = self._tp_record()
+        _corners, _foot, tip = self._tp_handles(rec)
+        o, ray = self._display_ray(x, y)
+        t0 = line_ray_param(tip, (0.0, 0.0, 1.0), o, ray) if kind == "level" else 0.0
+        self._tp_drag = {"kind": kind, "i": i, "rec": rec, "now": rec, "press": (x, y), "t0": t0, "moved": False}
+        self._tp_draw()
+
+    def _tp_to(self, x, y):
+        d = self._tp_drag
+        rec = d["rec"]
+        m = self.project.model(rec["terrain"])
+        if m is None:
+            return
+        if abs(x - d["press"][0]) + abs(y - d["press"][1]) > 4:
+            d["moved"] = True
+        o, ray = self._display_ray(x, y)
+        step = self._snap_step()
+        if d["kind"] == "corner":
+            z = self.platform_level(rec)
+            hit = ray_plane_z(o, ray, z)
+            if hit is None:
+                return
+            xy = np.asarray(hit, float)[:2]
+            if step:
+                xy = np.round(xy / step) * step
+            local = self._tp_local(m, [xy[0], xy[1], z])[0]
+            new = tp.corner_moved(rec, d["i"], local[:2])
+            if new is None:
+                self.statusBar().showMessage("Platform: the outline would cross itself there")
+                return
+            d["now"] = new
+            self.statusBar().showMessage(f"Platform corner at {xy[0]:.2f}, {xy[1]:.2f} · let go to lay the ground")
+        else:
+            _corners, _foot, tip = self._tp_handles(rec)
+            t = line_ray_param(tip, (0.0, 0.0, 1.0), o, ray)
+            if not (np.isfinite(t) and np.isfinite(d["t0"])):
+                return
+            dz = t - d["t0"]
+            if step:
+                dz = round(dz / 0.1) * 0.1
+            d["now"] = tp.changed(rec, level=rec["level"] + dz) or rec
+            self.statusBar().showMessage(f"Platform level {self.platform_level(d['now']):.2f} m ({dz:+.2f} m) · "
+                                         "let go to lay the ground, or type the level")
+        self._tp_draw()
+        self.plotter.render()
+
+    def _tp_drop(self) -> bool:
+        d, self._tp_drag = self._tp_drag, None
+        if d is None:
+            return False
+        if not d["moved"] or d["now"] == d["rec"]:
+            self._tp_draw(force=True)
+            self.plotter.render()
+            self._hint(SELECTED_HINT)
+            return False
+        rec, new = d["rec"], d["now"]
+        plats = [new if p["id"] == rec["id"] else p for p in tp.platforms_on(tp.get(self.project), rec["terrain"])]
+        done = self._tp_set(rec["terrain"], plats, message=f"Platform at {self.platform_level(new):.2f} m")
+        self._tp_draw(force=True)
+        self.plotter.render()
+        return done
+
+    def _tp_back(self):
+        if self._tp_drag is not None:
+            self._tp_drag = None
+            self._tp_draw(force=True)
+            self.plotter.render()
+
+    # ------------------------------------------------------------------ the window's hooks
+    def _photo_place_press(self, x, y) -> bool:
+        """The window asks this first on each press: a press on a platform's handle takes it (the view stays)."""
+        if self._tp_drag is None and self._tp_shown():
+            h = self._tp_handle_at(x, y)
+            if h is not None:
+                self._tp_take(h[0], h[1], x, y)
+                return True
+        return super()._photo_place_press(x, y)
+
+    def _photo_place_move(self, x, y) -> bool:
+        if self._tp_drag is not None:
+            self._tp_to(x, y)
+            return True
+        return super()._photo_place_move(x, y)
+
+    def _photo_place_release(self, x, y) -> bool:
+        if self._tp_drag is None:
+            return super()._photo_place_release(x, y)
+        self._press_pos = None
+        self._tp_to(x, y)
+        self._tp_drop()
+        return True
+
+    def _tool_busy(self) -> bool:
+        return bool(super()._tool_busy() or self._tp_drag is not None)
+
+    def _su_tools_mode_changed(self, mode):
+        super()._su_tools_mode_changed(mode)
+        self._tp_back()
+        if mode != MODE:
+            self._tp_last = None
+        if mode == MODE:
+            lv = "the shape's height" if self._tp_level is None else f"{self._tp_level:g} m"
+            self.statusBar().showMessage(f"Platform: level {lv}, skirt {self._tp_skirt:g} m")
+        self._tp_draw()
+
+    def _cad_click(self, x, y, ctrl=False) -> bool:
+        if super()._cad_click(x, y, ctrl):
+            return True
+        if self.click_mode != MODE:
+            return False
+        hit = self._model_hit(x, y)
+        if hit is None or (hit.get("bid") is None and hit.get("mid") is None):
+            self._hint("Platform: click a shape or a building standing on a terrain")
+            return True
+        if hit.get("mid") is not None and self._tp_is_terrain(hit["mid"]):
+            self._hint("Platform: click the shape or the building, not the terrain (draw a shape on it first)")
+            return True
+        self.make_platform(hit.get("bid") if hit.get("mid") is None else None, hit.get("mid"))
+        return True
+
+    def _su_draw_typed(self, text) -> bool:
+        mode = self.click_mode
+        if mode not in ("select", MODE):
+            return super()._su_draw_typed(text)
+        typed = tp.parse_typed(text)
+        if mode == MODE:
+            if not typed:
+                return super()._su_draw_typed(text)
+            self._tp_defaults(typed)
+            last = self._tp_last
+            if last is not None and self._tp_record(last[0]) is not None and len(self.project._undo) == last[1]:
+                self.change_platform(last[0], level=typed.get("level"), skirt=typed.get("skirt"))
+                self._tp_last = (last[0], len(self.project._undo))
+            return True
+        if not typed or self._tp_record() is None:
+            return super()._su_draw_typed(text)
+        if self._tp_drag is not None:
+            self._tp_back()
+        return self._tp_change_typed(typed)
+
+    def click_at(self, x, y, ctrl=False, shift=None, keys=True):
+        """Select: a click on a terrain where a platform stands picks that platform (its handles show)."""
+        done = super().click_at(x, y, ctrl, shift, keys)
+        if self.click_mode != "select":
+            return done
+        pid = None
+        bids, mids = self._selection()
+        if not bids and len(mids) == 1 and self.terrain_platforms(mids[0]):
+            hit = self._model_hit(x, y)
+            if hit is not None and hit.get("mid") == mids[0]:
+                pid = self._tp_platform_at(mids[0], hit["pos"])
+        if pid != self._tp_sel:
+            self._tp_sel = pid
+            self._tp_draw()
+            self.plotter.render()
+        if pid is not None:
+            self._hint(SELECTED_HINT)
+        return done
+
+    def _tp_platform_at(self, mid, pos):
+        """The platform of terrain *mid* at world point *pos* (on its pad first, else in its skirt), or None."""
+        from shapely.geometry import Point
+
+        m = self.project.model(mid)
+        p = Point(*self._tp_local(m, pos)[0, :2])
+        plats = self.terrain_platforms(mid)
+        for test in (lambda r: tp.polygon(r["outline"]).buffer(1e-6), tp.reach):
+            for rec in reversed(plats):  # the last pressed in is on top
+                if test(rec).contains(p):
+                    return rec["id"]
+        return None
+
+    def select_platform(self, pid) -> bool:
+        """Select a platform (its terrain), so its handles show."""
+        rec = self._tp_record(pid)
+        if rec is None:
+            return False
+        self._set_selection(set(), {rec["terrain"]})
+        self._tp_sel = rec["id"]
+        self._tp_draw(force=True)
+        return True
+
+    def _model_selection_changed(self):
+        super()._model_selection_changed()
+        if self._tp_sel is not None:
+            rec = self._tp_record()
+            if (rec is None or rec["terrain"] not in getattr(self, "selected_models", set())
+                    or self._selected_building_ids()):
+                self._tp_sel = None
+        if hasattr(self, "_tp_remove_act"):
+            self._tp_remove_act.setEnabled(self._tp_sel is not None)
+        self._tp_draw()
+
+    def _after_model_change(self, select=None):
+        tp.sync_saved(self.project)
+        super()._after_model_change(select)
+
+    def undo(self):
+        self._tp_back()
+        super().undo()
+        tp.sync_saved(self.project)
+        self._tp_draw(force=True)
+
+    def redo(self):
+        self._tp_back()
+        super().redo()
+        tp.sync_saved(self.project)
+        self._tp_draw(force=True)
+
+    def delete_selection(self):
+        """Delete: with a platform selected (its terrain alone), the platform goes and the ground comes back."""
+        bids, mids = self._selection()
+        rec = self._tp_record()
+        if rec is not None and not bids and mids == [rec["terrain"]]:
+            return self.remove_platform()
+        return super().delete_selection()
+
+    def delete_items(self, bids, mids):
+        done = super().delete_items(bids, mids)
+        prj = self.project
+        st = tp.get(prj)
+        left = tp.tidy(st, [m.id for m in prj.models])
+        if left != st:  # a terrain went: its platforms go with it, in the same undo step
+            tp.put(prj, left, checkpoint=False)
+        return done
+
+    def _project_opened(self, prj, path=None):
+        tp.adopt(prj)  # before anything takes an undo step: the platforms the file holds
+        self._tp_sel = self._tp_drag = self._tp_last = None
+        super()._project_opened(prj, path)
+        self._tp_draw(force=True)

@@ -166,7 +166,7 @@ def heights_of(surfaces):
     return heights
 
 
-def _zs(heights, z: float, lift: float):
+def surface_z(heights, z: float, lift: float = LIFT):
     """xy -> heights: over the surface where there is one, else level at *z*."""
     if heights is None:
         return lambda xy: np.full(len(np.atleast_2d(xy)), float(z))
@@ -190,7 +190,7 @@ def make_strip(points, width: float = DEFAULT_WIDTH, heights=None, z: float = 0.
     plane) when it is flat, else "parts" (a surface that bends), "centre" (N, 3), "length", "area"}."""
     P = clean_path(points)
     poly = strip_polygon(P, width)
-    zs = _zs(heights, z, lift)
+    zs = surface_z(heights, z, lift)
     rings = [poly.exterior, *poly.interiors]
     lifted = [_with_z(np.asarray(r.coords)[:-1], zs) for r in rings]
     plane = None

@@ -3536,6 +3536,12 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         # drawn with the solid things, just after the ground it lies on, still blended at 60 %: a see-through actor
         # would make VTK peel the whole scene in layers every frame (about half of each frame's time)
         grid.ForceOpaqueOn()
+        # behind a model's face lying on the ground (a SketchUp model's site photo, a floor), still in front of the
+        # ground: VTK's usual pull of lines toward the eye drew the grid over those faces. 10 to 14 units hide it under
+        # them and keep it over the ground (20 hides it under the ground too); no slope factor: on lines it hid the
+        # grid under the ground from some angles. A camera far off and low can still see a few lines through those
+        # faces (the GPU pushes faces seen edge-on back more than lines).
+        grid.mapper.SetRelativeCoincidentTopologyLineOffsetParameters(0.0, 12.0)
         if getattr(self, "_map_drawn", None) is not None and self.map_showing():
             grid.SetVisibility(False)  # the street map shows the ground instead
             self._ground_under_map()

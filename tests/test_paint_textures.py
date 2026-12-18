@@ -235,14 +235,23 @@ def _textured_box_model(prj, x, y):
     return m
 
 
-def test_no_texture_on_a_3d_model(win, tmp_path):
-    """The owner, 18 December: No texture works on 3D models too: the part clicked (Ctrl: the whole model) shows a
-    plain colour again; a model in a group loses its texture with the group."""
-    from postterra_sketchmapper import map_texture_copy as mtc_
+def test_no_texture_brings_back_a_3d_models_own_texture(win, tmp_path):
+    """The owner, 18 December: No texture on a 3D model brings back its own texture (the one from its file): the part
+    clicked (Ctrl: the whole model); a model in a group with the group; Save and Open keep what to bring back."""
+    from postterra_sketchmapper import design_materials as dm
+    from postterra_sketchmapper.project import Project
 
     prj = win.project
     m = _textured_box_model(prj, 0.0, 0.0)
+    own = [p.image for p in m.parts]
+    own_uv = [np.asarray(p.uv).copy() for p in m.parts]
     win._after_model_change()
+    brick = np.full((8, 8, 3), (160, 60, 40), np.uint8)
+    brick[::4] = 200
+    dm.paint_part(prj, m.id, 0, brick, (2.0, 2.0))
+    dm.paint_part(prj, m.id, 1, brick, (2.0, 2.0))
+    assert all(p.image is not own[i] for i, p in enumerate(prj.model(m.id).parts))
+
     win.set_mode("paint")
     win.use_no_texture()
     hit = {"bid": None, "mid": m.id, "pos": np.array([0.0, -2.0, 1.0]), "normal": np.array([0.0, -1.0, 0.0]),
@@ -256,32 +265,58 @@ def test_no_texture_on_a_3d_model(win, tmp_path):
     try:
         steps = len(prj._undo)
         assert win._paint_click(5, 5)
-        plain = mtc_.plain_colour(prj, "walls")
-        assert m.parts[0].image is None and m.parts[0].uv is None and tuple(m.parts[0].color) == plain
-        assert m.parts[1].image is not None  # only the part clicked
+        parts = prj.model(m.id).parts
+        assert parts[0].image is own[0] and np.allclose(parts[0].uv, own_uv[0])  # its own texture, as from the file
+        assert parts[1].image is brick or parts[1].image is not own[1]  # only the part clicked
         assert len(prj._undo) == steps + 1
-        assert "Took the texture off" in win.statusBar().currentMessage()
+        assert "own texture back" in win.statusBar().currentMessage()
+        assert win._paint_click(5, 5)  # again: nothing more to bring back
+        assert len(prj._undo) == steps + 1
 
         keys["ctrl"] = True  # Ctrl: the whole model
         assert win._paint_click(5, 5)
-        assert all(p.image is None for p in prj.model(m.id).parts)
+        assert [p.image for p in prj.model(m.id).parts] == own
         win.undo()
         win.undo()
-        assert all(p.image is not None for p in prj.model(m.id).parts)
+        assert all(p.image is not own[i] for i, p in enumerate(prj.model(m.id).parts))  # painted again
         keys["ctrl"] = False
 
-        # in a group with a painted building: the group as a whole loses its paint
-        m = prj.model(m.id)
+        # Save and Open keep the model's own texture to bring back
+        path = tmp_path / "kiosk.ptsm"
+        prj.save(path)
+        back = Project.open(path)
+        bm = back.model(m.id)
+        assert all(p.orig is not None for p in bm.parts)
+        got = [dm.unpainted(p) for p in bm.parts]
+        assert all(np.array_equal(np.asarray(g.image)[..., :3], np.asarray(o)[..., :3]) for g, o in zip(got, own))
+
+        # in a group with a painted building: the group as a whole has its own textures back
         b = prj.add_building(Point(10, 0).buffer(3, 4), height=4.0, base_z=0.0)
         prj.build_3d()
         prj.set_surface_texture("walls", _gradient(), 2.0, 2.0, "Grad", building_ids=[b.id])
         prj.make_group([b.id], [m.id], name="Stall")
         win._after_model_change()
         assert win._paint_click(5, 5)
-        assert all(p.image is None for p in prj.model(m.id).parts)
+        assert [p.image for p in prj.model(m.id).parts] == own
         assert not prj.building_textures.get(b.id)
     finally:
         del iren.GetControlKey, iren.GetShiftKey
+
+
+def test_a_part_reshaped_after_painting_goes_plain():
+    from postterra_sketchmapper import design_materials as dm
+
+    from postterra_sketchmapper.project import Project
+
+    prj = Project()
+    m = _textured_box_model(prj, 0.0, 0.0)
+    p = dm.painted(m.parts[0], np.full((4, 4, 3), 90, np.uint8), (1.0, 1.0))
+    from dataclasses import replace
+
+    moved = replace(p, vertices=np.asarray(p.vertices) + 1.0)  # its shape changed since
+    back = dm.unpainted(moved, (250, 250, 250))
+    assert back.image is None and tuple(back.color) == (120, 80, 60)  # its own colour, plain
+    assert dm.unpainted(m.parts[1]) is m.parts[1]  # never painted: as it is
 
 
 def test_no_texture_leaves_the_map_alone(win, tmp_path):

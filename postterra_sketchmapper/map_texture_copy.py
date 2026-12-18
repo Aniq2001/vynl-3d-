@@ -789,7 +789,7 @@ def apply_sample_to_model(
             u = np.clip((Vw[:, 0] - x0) / dx, 0.0, 1.0)
             v = np.clip((Vw[:, 1] - y0) / dy, 0.0, 1.0)
             uv = np.ascontiguousarray(np.column_stack([u, v]), dtype=np.float64)
-            base[i] = replace(base[i], uv=uv, image=crop, color=mean_rgb)
+            base[i] = dm.remembered(replace(base[i], uv=uv, image=crop, color=mean_rgb), base[i])
 
         if checkpoint:
             project.checkpoint()

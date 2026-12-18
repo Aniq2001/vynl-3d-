@@ -106,6 +106,25 @@ class ZipWriter:
                 "rotation": st.rotation, "opacity": st.opacity, "two_sided": st.two_sided, "wrap": st.wrap,
                 "building_id": st.building_id, "model_id": st.model_id, "backdrop": st.backdrop}
 
+    def _orig_part(self, o, arrays: dict, i: int, mid: int) -> dict:
+        """The arrays (keys ending in r<i>) and the row of part *i*'s look before it was painted."""
+        k = f"r{i}"
+        if self.compact:
+            arrays.update(compacting.pack_part(o.vertices, o.faces, o.uv, k))
+        else:
+            arrays[f"v{k}"] = np.asarray(o.vertices, float)
+            arrays[f"f{k}"] = np.asarray(o.faces, np.int64)
+            if o.uv is not None:
+                arrays[f"uv{k}"] = np.asarray(o.uv, float)
+        img = None
+        if o.image is not None:
+            if id(o.image) not in self._images:
+                stem = f"{self.prefix}models/model_{mid}_part{i}_own"
+                self._images[id(o.image)] = self._picture(np.asarray(o.image, np.uint8),
+                                                          lambda ext: _free_name(self._taken, stem, ext))
+            img = self._images[id(o.image)]
+        return {"name": o.name, "color": None if o.color is None else list(o.color), "image": img}
+
     def model(self, m: ModelObject) -> dict:
         key = tuple(id(p) for p in m.parts)
         if key not in self._geometry:
@@ -126,7 +145,11 @@ class ZipWriter:
                         self._images[id(p.image)] = self._picture(np.asarray(p.image, np.uint8),
                                                                   lambda ext: _free_name(self._taken, stem, ext))
                     img = self._images[id(p.image)]
-                parts.append({"name": p.name, "color": None if p.color is None else list(p.color), "image": img})
+                row = {"name": p.name, "color": None if p.color is None else list(p.color), "image": img}
+                o = getattr(p, "orig", None)
+                if o is not None:  # how the part looked before it was painted: No texture brings it back
+                    row["orig"] = self._orig_part(o, arrays, i, m.id)
+                parts.append(row)
             self.z.writestr(fn, KEPT.get(("npz", tuple(arrays), _digest(*arrays.values())), lambda: _npz_bytes(arrays)),
                             compress_type=STORED)
             self._geometry[key] = (fn, parts)
@@ -216,9 +239,17 @@ class ZipReader:
                 for i, pinfo in enumerate(r.get("parts", [])):
                     img = pinfo.get("image")
                     v, f, uv = compacting.part_arrays(data, i)
+                    orig = None
+                    oinfo = pinfo.get("orig")
+                    if oinfo is not None:  # the part's own look before it was painted
+                        ov, of, ouv = compacting.part_arrays(data, f"r{i}")
+                        orig = MeshPart(vertices=ov, faces=of, uv=ouv,
+                                        image=self._picture(oinfo["image"]) if oinfo.get("image") else None,
+                                        color=None if oinfo.get("color") is None else tuple(oinfo["color"]),
+                                        name=oinfo.get("name", f"part{i}"))
                     parts.append(MeshPart(vertices=v, faces=f, uv=uv, image=self._picture(img) if img else None,
                                           color=None if pinfo.get("color") is None else tuple(pinfo["color"]),
-                                          name=pinfo.get("name", f"part{i}")))
+                                          name=pinfo.get("name", f"part{i}"), orig=orig))
                 arrays[fn] = drop_back_twins(parts, keep_empty=True)  # a two-sided import saved before 14 Dec
             models.append(ModelObject(id=int(r["id"]), name=str(r.get("name", "Model")), parts=list(arrays[fn]),
                                       matrix=np.asarray(r["matrix"], float), layer=str(r.get("layer", DEFAULT_LAYER)),

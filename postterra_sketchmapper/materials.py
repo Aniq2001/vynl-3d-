@@ -427,7 +427,7 @@ def _repainted(p, old: Material, new: SurfaceTexture, new_rgb, sized: bool):
         uv = uv if np.allclose(k, 1.0, atol=1e-9) else np.asarray(uv, float) * k
     elif sized:
         return dm.painted(p, new.image, (new.tile_w, new.tile_h))
-    return replace(p, image=new.image, uv=uv)
+    return dm.remembered(replace(p, image=new.image, uv=uv), p)
 
 
 def edit(prj, key: str, name: str | None = None, image=None, colour=None, tile=None) -> tuple:

@@ -924,7 +924,9 @@ class TexturePositionTools:
                 return
             new_uv = compute_face_uvs(st["pts_2d"], ps)
             new_parts = list(model.parts)
-            new_parts[idx] = replace(st["orig_part"], uv=new_uv)
+            from ..design_materials import remembered
+
+            new_parts[idx] = remembered(replace(st["orig_part"], uv=new_uv), st["orig_part"])
             model.parts = new_parts
             model.color = None
             model._bounds_cache = None

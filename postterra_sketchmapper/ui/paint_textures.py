@@ -114,7 +114,7 @@ class PaintTexturesPart:
         lst.blockSignals(True)
         lst.clear()
         none = QtWidgets.QListWidgetItem(QtGui.QIcon(_no_texture_pixmap(THUMB)), "")
-        none.setToolTip("No texture · click, then click faces to take their paint off (back to the plain building) · "
+        none.setToolTip("No texture · click, then click faces or 3D models to take their paint off (back to plain) · "
                         "Ctrl / Shift for more faces")
         lst.addItem(none)
         for sample, piece in self._ptx_entries:
@@ -157,7 +157,8 @@ class PaintTexturesPart:
         self._ig_default = True  # IngeTrazo's Default material (ui/inge_paint.py): painting with it takes paint off
         if self._ptx_list is not None:
             self._ptx_mark(-1)
-        msg = "No texture: click a wall or roof to take its paint off · Ctrl+click joined faces · Ctrl+Shift the building"
+        msg = ("No texture: click a wall, a roof or a 3D model to take its paint off · Ctrl+click joined faces (a "
+               "whole model) · Ctrl+Shift the building")
         self.statusBar().showMessage(msg)
         note = getattr(self, "mat_note", None)
         if note is not None:

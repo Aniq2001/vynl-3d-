@@ -112,10 +112,11 @@ class MapPiecePart:
     # ------------------------------------------------------------------ the Paint Bucket pastes it
     def _paint_map_piece(self, x, y) -> bool:
         """A Paint Bucket click while it holds a map piece: the face clicked takes it (True when handled)."""
-        if getattr(self, "_ig_default", False):  # No texture (the Textures box): it takes paint off buildings only
+        if getattr(self, "_ig_default", False):  # No texture (the Textures box): the paint comes off (ui/inge_paint.py)
             hit = self._model_hit(x, y)
-            if hit is not None and hit.get("mid") is not None:
-                self._hint("No texture takes the paint off a building's walls and roofs: click one of them")
+            m = self.project.model(hit["mid"]) if hit is not None and hit.get("mid") is not None else None
+            if m is not None and hasattr(self, "_ig_is_picture") and self._ig_is_picture(m):
+                self._hint("No texture leaves a map or a photo as it is: click a building or a 3D model")
                 return True
             return False
         if not self.map_piece_active():

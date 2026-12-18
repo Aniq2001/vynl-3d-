@@ -242,12 +242,65 @@ class IngePaint:
     # ------------------------------------------------------------------ what is painted
     def _paint_part_click(self, hit) -> bool:
         m = self.project.model(hit["mid"]) if hit.get("mid") is not None else None
+        if m is not None and self._ig_default and not self._ig_is_picture(m):
+            return self._ig_default_on_model(hit, m)
         if m is not None and self._ig_is_picture(m):
             if self.sample_material(hit):  # a click on it takes it, as Alt+click does: a click is never nothing
                 return True
             self.statusBar().showMessage("A picture is not painted · Alt+click it to take the picture as the paint")
             return True
         return super()._paint_part_click(hit)
+
+    def _ig_default_on_model(self, hit, m) -> bool:
+        """Default (No texture in the Textures box) on a 3D model: the part clicked loses its picture and shows a
+        plain colour, the colour of a plain wall. Ctrl (or Ctrl+Shift): every part of the model; Shift: that part on
+        every copy of it. A model in a closed group of several things: the group's own paint (False)."""
+        from .. import design_materials as dm
+        from .. import map_texture_copy as mtc
+
+        prj = self.project
+        part = hit.get("part")
+        if prj.groups:
+            hb, hm = self._hit_items(hit.get("bid"), m.id)
+            if hb or set(hm) - {m.id}:
+                return False
+        ctrl, shift = self._ig_keys()
+        plain = mtc.plain_colour(prj, "walls")
+        if m.id in prj.locked_items()[1]:
+            self._hint(f"Model #{m.id} is on a locked layer: unlock it to take its texture off")
+            return True
+        if ctrl or part is None or not 0 <= int(part) < len(m.parts):
+            if not any(p.image is not None for p in m.parts):
+                self.statusBar().showMessage(f"{m.name} has no texture to take off")
+                return True
+            prj.checkpoint()
+            m.parts = [dm.painted(p, colour=plain) if p.image is not None else p for p in m.parts]
+            m._bounds_cache = None
+            msg = f"Took the textures off {m.name} (Ctrl+Z to undo)"
+        else:
+            if m.parts[int(part)].image is None:
+                self.statusBar().showMessage("That part has no texture to take off · Ctrl+click: the whole model")
+                return True
+            try:
+                n = dm.paint_part(prj, m.id, int(part), colour=plain, every_copy=shift)
+            except ValueError as e:
+                self._hint(str(e))
+                return True
+            where = f" on all {n} copies" if shift and n > 1 else ""
+            msg = f"Took the texture off that part of {m.name}{where} · Ctrl+click: the whole model (Ctrl+Z to undo)"
+        self.render_model()
+        if hasattr(self, "_after_model_change"):
+            self._after_model_change()
+        self.statusBar().showMessage(msg)
+        return True
+
+    def _ig_keys(self) -> tuple:
+        """(Ctrl, Shift) held with the click."""
+        try:
+            iren = self.plotter.iren.interactor
+            return bool(iren.GetControlKey()), bool(iren.GetShiftKey())
+        except Exception:  # noqa: BLE001 - no view: a plain click
+            return False, False
 
     @staticmethod
     def _ig_is_picture(m) -> bool:
@@ -496,7 +549,11 @@ class IngePaint:
         plain_models = [m for m in mids if prj.model(m) is not None and not self._ig_is_picture(prj.model(m))
                         and all(p.image is None and p.color is None for p in prj.model(m).parts)
                         and prj.model(m).color is None]
-        if not plain and not plain_models:
+        locked_m = prj.locked_items()[1]
+        textured_models = [m for m in mids if tex is None and m not in locked_m and prj.model(m) is not None
+                           and not self._ig_is_picture(prj.model(m))
+                           and any(p.image is not None for p in prj.model(m).parts)]  # No texture: they lose it
+        if not plain and not plain_models and not textured_models:
             self.statusBar().showMessage(f"{gname}: every face has its own material, so nothing changed — open it "
                                          "and paint the faces", 10000)
             return True
@@ -515,6 +572,15 @@ class IngePaint:
             from ..design_materials import paint_models
 
             paint_models(prj, sorted(plain_models), tex.image, (tex.tile_w, tex.tile_h), checkpoint=False)
+        if textured_models:
+            from .. import design_materials as dm
+            from .. import map_texture_copy as mtc
+
+            plain_rgb = mtc.plain_colour(prj, "walls")
+            for mid in textured_models:
+                mm = prj.model(mid)
+                mm.parts = [dm.painted(p, colour=plain_rgb) if p.image is not None else p for p in mm.parts]
+                mm._bounds_cache = None
         self._ig_after_paint(before_st)
         self._after_model_change()
         self.statusBar().showMessage(f"{gname} painted as a whole; a face that already had its own material keeps it")

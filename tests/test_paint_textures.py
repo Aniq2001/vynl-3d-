@@ -215,3 +215,83 @@ def test_no_texture_takes_the_paint_off_and_the_building_is_plain_again(win, tmp
     assert len(prj.building_face_textures[b.id]) == len(walls)
     lst.itemClicked.emit(lst.item(1))  # a texture again: it paints, it does not take paint off
     assert not win._ig_default and win.map_piece_active()
+
+
+def _textured_box_model(prj, x, y):
+    """A 3D model of two parts, both wearing a picture."""
+    import pyvista as pv
+
+    from postterra_sketchmapper.loaders import MeshPart
+    from postterra_sketchmapper.project import ModelObject
+
+    parts = []
+    for z in (0.0, 3.0):
+        c = pv.Box((x - 2, x + 2, y - 2, y + 2, z, z + 3)).triangulate()
+        V = np.asarray(c.points, float)
+        F = np.asarray(c.faces).reshape(-1, 4)[:, 1:]
+        parts.append(MeshPart(V, F, uv=V[:, :2] / 4.0, image=_gradient(), color=(120, 80, 60)))
+    m = ModelObject(id=prj._next_model_id(), name="Kiosk", parts=parts, matrix=np.eye(4))
+    prj.models.append(m)
+    return m
+
+
+def test_no_texture_on_a_3d_model(win, tmp_path):
+    """The owner, 18 December: No texture works on 3D models too: the part clicked (Ctrl: the whole model) shows a
+    plain colour again; a model in a group loses its texture with the group."""
+    from postterra_sketchmapper import map_texture_copy as mtc_
+
+    prj = win.project
+    m = _textured_box_model(prj, 0.0, 0.0)
+    win._after_model_change()
+    win.set_mode("paint")
+    win.use_no_texture()
+    hit = {"bid": None, "mid": m.id, "pos": np.array([0.0, -2.0, 1.0]), "normal": np.array([0.0, -1.0, 0.0]),
+           "part": 0, "roof": False}
+    win._model_hit = lambda x, y: hit
+    win._ground_map_hit_at = lambda x, y: None
+    win._sticker_at = lambda x, y: None
+    iren = win.plotter.iren.interactor
+    keys = {"ctrl": False}
+    iren.GetControlKey, iren.GetShiftKey = (lambda: keys["ctrl"]), (lambda: False)
+    try:
+        steps = len(prj._undo)
+        assert win._paint_click(5, 5)
+        plain = mtc_.plain_colour(prj, "walls")
+        assert m.parts[0].image is None and m.parts[0].uv is None and tuple(m.parts[0].color) == plain
+        assert m.parts[1].image is not None  # only the part clicked
+        assert len(prj._undo) == steps + 1
+        assert "Took the texture off" in win.statusBar().currentMessage()
+
+        keys["ctrl"] = True  # Ctrl: the whole model
+        assert win._paint_click(5, 5)
+        assert all(p.image is None for p in prj.model(m.id).parts)
+        win.undo()
+        win.undo()
+        assert all(p.image is not None for p in prj.model(m.id).parts)
+        keys["ctrl"] = False
+
+        # in a group with a painted building: the group as a whole loses its paint
+        m = prj.model(m.id)
+        b = prj.add_building(Point(10, 0).buffer(3, 4), height=4.0, base_z=0.0)
+        prj.build_3d()
+        prj.set_surface_texture("walls", _gradient(), 2.0, 2.0, "Grad", building_ids=[b.id])
+        prj.make_group([b.id], [m.id], name="Stall")
+        win._after_model_change()
+        assert win._paint_click(5, 5)
+        assert all(p.image is None for p in prj.model(m.id).parts)
+        assert not prj.building_textures.get(b.id)
+    finally:
+        del iren.GetControlKey, iren.GetShiftKey
+
+
+def test_no_texture_leaves_the_map_alone(win, tmp_path):
+    prj = win.project
+    gm = _add_geotiff_ground_model(prj, tmp_path, img=_gradient(), lock_group=True)
+    win._after_model_change()
+    win.set_mode("paint")
+    win.use_no_texture()
+    win._model_hit = lambda x, y: _photo_hit(gm, 0, 0)
+    win._sticker_at = lambda x, y: None
+    assert win._paint_click(5, 5)
+    assert prj.model(gm.id).parts[0].image is not None
+    assert "leaves a map" in (getattr(win, "_last_hint", "") or "")

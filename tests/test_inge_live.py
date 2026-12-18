@@ -54,7 +54,9 @@ def test_the_pointer_and_label_say_what_a_click_does(win):
     win.start_live("union")
     win._ig_sol_item_at = lambda x, y: ("m", c.id)
     win._ext_tools_move(10, 10)
-    assert win._ig_sol_badge == "1" and "ig_live_label" in win.plotter.actors
+    assert win._ig_sol_badge == "1" and any(k.startswith("ig_live_label") for k in win.plotter.actors)
+    win._ext_tools_move(12, 12)
+    assert sum(k.startswith("ig_live_label") for k in win.plotter.actors) == 1  # one label, not one per move
     assert win._tool_cursor().pixmap().cacheKey() == inge_solid.solid_cursor("1", "union").pixmap().cacheKey()
 
 

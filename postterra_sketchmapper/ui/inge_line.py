@@ -99,6 +99,18 @@ class IngeLine:
         hit = self._model_hit(x, y)
         return hit is not None and not self._is_ground_model_hit(hit)
 
+    def _il_snap_up(self, x, y) -> bool:
+        """Does the mouse snap to a corner or an edge up off the ground (SketchUp's inference)? At a corner of an
+        opened block the mouse sees through the opening to the ground behind it (the owner's picture of 18 December:
+        the line started 80 m away)."""
+        if self._in_plan(x, y) or not self.model_actors or not hasattr(self, "pinpoint_pick_3d"):
+            return False
+        try:
+            hit = self.pinpoint_pick_3d(x, y, allow_face=False, show=False)
+        except Exception:  # noqa: BLE001
+            return False
+        return hit is not None and hit.kind not in ("on_face", "guide") and not self._il_low(np.asarray(hit.point))
+
     def _il_low(self, p) -> bool:
         """Does point *p* lie on the ground, where flat faces are drawn?"""
         try:
@@ -259,7 +271,7 @@ class IngeLine:
             eye, way = self._display_ray(x, y)
             return base + u * self._md_stepped(line_ray_param(base, u, eye, way)), lock, False
         on_ground = base is None or abs(float(base[2]) - float(pts[0][2])) < 1e-6 and self._il_flat_start()
-        if on_ground and (self._il_over_thing(x, y) or (pts and not self._il_low(pts[0]))):
+        if on_ground and (self._il_over_thing(x, y) or (pts and not self._il_low(pts[0])) or self._il_snap_up(x, y)):
             on_ground = False  # on a building or model, or from a point up on one: found in 3D (owner, 18 Dec)
         g = self._ground_point(x, y) if on_ground else None
         if g is None:  # off the ground (after Up): the 3D Line's picking (ui/more_drawing.py)

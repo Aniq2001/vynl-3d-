@@ -335,6 +335,40 @@ class EraseEdges:
             if what == "hidden" and key[0] == "building" else ""))
         return True
 
+    def _er_take_face(self, bid, hit) -> bool:
+        """The Eraser on a face of a block: that face goes, its edges stay (the owner, 18 December: "erase the faces
+        only"). The block is taken apart into loose faces first (Explode); both are one undo step."""
+        from ..project import _solid_of
+        from ..solid_ops import _OneStep
+
+        prj = self.project
+        b0 = prj.building(bid)
+        if b0 is None or bid in prj.locked_items()[0]:
+            self.statusBar().showMessage("That is on a locked layer: unlock it to erase it")
+            return False
+        if not self._loose(bid):
+            self.statusBar().showMessage(HOW_TO_DELETE)
+            return False
+        steps = len(prj._undo)
+        try:
+            with _OneStep(prj):
+                if not b0.exploded:
+                    prj.explode_buildings([bid])
+                s = _solid_of(prj.building(bid))
+                f = s.face_at(np.asarray(hit["pos"], float)[:3], np.asarray(hit["normal"], float)[:3], tol=0.1)
+                if f is None:
+                    raise ValueError(HOW_TO_DELETE)
+                self._fs_set({(("b", bid, "walls"), f)}, set(), say=False)
+                self._fs_delete()
+        except ValueError as err:
+            while len(prj._undo) > steps:  # nothing changed
+                prj.undo()
+            self._fs_clear()
+            self._after_model_change()
+            self.statusBar().showMessage(str(err))
+            return False
+        return True
+
     def _er_open_block(self, bid, a, b, q) -> bool:
         """SketchUp's Eraser on an edge of a block: the edge goes and the two faces that meet on it go with it, so
         the block stands open (the owner's video of 18 December). The block is taken apart into loose faces first
@@ -371,6 +405,9 @@ class EraseEdges:
         if edge is not None:
             return self._er_delete_edges([edge])
         key = self._er_on_edge(x, y, hit)
+        if (key is None or self._er_apart(key)) and hit is not None and hit.get("bid") is not None \
+                and hit.get("mid") is None and not self._in_plan(x, y):
+            return self._er_take_face(int(hit["bid"]), hit)  # the owner, 18 December: the face clicked, only that
         if key is None or self._er_apart(key):
             self._hint(HOW_TO_DELETE if hit is not None and self._er_key(hit) is not None else
                        "Click an edge, a line, a sticker or a label to erase it")

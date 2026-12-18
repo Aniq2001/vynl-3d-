@@ -75,20 +75,23 @@ def faces(prj, bid):
     return len(prj.view_solid(bid).faces)
 
 
-def test_a_click_on_a_face_says_how_to_delete_and_an_edge_erases_that_edge(win):
+def test_a_click_on_a_face_takes_only_that_face_and_an_edge_takes_its_two_faces(win):
     prj = win.project
     b = prj.add_building(box(0, 0, 10, 6), 4.0)
     win._after_model_change()
     aim(win, (5, -18, 8), (5, 0, 2))
     win.set_mode("eraser")
     n = len(prj._undo)
-    assert not win.click_at(*px(win, (5, 0, 2)))
-    assert prj.building(b.id) is not None and len(prj._undo) == n
-    assert "press Delete" in win.statusBar().currentMessage()
-    # the back edge of the floor shows through the middle of the front wall: not an edge the mouse can be on
-    assert not win.click_at(*px(win, (5, 6, 0)))
-    assert prj.building(b.id) is not None
     k = faces(prj, b.id)
+    # the owner, 18 December: a click on a face erases that face only, its edges stay (one step); the back edge of
+    # the floor shows through the middle of the front wall, but the wall is what the mouse is on
+    for p in ((5, 0, 2), (5, 6, 0)):
+        assert win.click_at(*px(win, p))
+        nb = prj.building(b.id)
+        assert nb.exploded and faces(prj, b.id) == k - 1 and len(prj._undo) == n + 1
+        assert not any(abs(nb.solid.normal(f)[1] + 1) < 1e-6 for f in range(len(nb.solid.faces)))  # the front wall
+        win.undo()
+        assert not prj.building(b.id).exploded and faces(prj, b.id) == k
     for p in ((0, 0, 2), (5, 0, 4), (5, 6, 4)):  # a corner line, the top edge of the wall, the far edge of the roof
         x, y = px(win, p)
         assert win.click_at(x + 2, y - 2), p

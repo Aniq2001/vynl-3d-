@@ -49,3 +49,23 @@ def test_the_line_from_a_corner_up_on_the_block_follows_the_mouse_in_3d(win):  #
     assert il is not None and np.allclose(il["pts"][0], (0, 6, 4), atol=0.05)
     p, _axis, _closes = win._il_point(*px(win, (10, 0, 0)))
     assert np.allclose(p, (10, 0, 0), atol=0.05)  # the corner the mouse is on, not a point at 4 m high
+
+
+def test_a_line_from_a_corner_seen_through_the_opening_snaps_to_that_corner(win):  # noqa: F811
+    """The owner's picture: clicked a few pixels off the top corner of the opening, the mouse sees the ground behind it,
+    and the line started 80 m away; it snaps to the corner now, so corner to corner fills the walls in again."""
+    prj = win.project
+    b = prj.add_building(box(-3, -3, 3, 3), 12.0)
+    win._after_model_change()
+    aim(win, (-14, -26, 16), (0, 0, 5))
+    win.set_mode("eraser")
+    x, y = px(win, (3, -3, 6))
+    assert win.click_at(x + 2, y) and _faces(win, b.id) == 4
+    win.set_mode("line")
+    x, y = px(win, (3, -3, 12))
+    assert win.click_at(x + 4, y + 3)
+    assert win._il is not None and np.allclose(win._il["pts"][0], (3, -3, 12), atol=0.02)
+    x, y = px(win, (3, -3, 0))
+    win._su_draw_move(x - 3, y + 4)
+    assert win.click_at(x - 3, y + 4)
+    assert _faces(win, b.id) == 6

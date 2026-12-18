@@ -10,6 +10,7 @@ replaced by a new dict, never changed in place (undo keeps the old one). No Qt h
     "texts": {"m7": {...}}                       what 3D Text was made from, to change it later (batch5.py)
     "north": degrees                             where +Y points, clockwise from true north, while the design has no
                                                  place on Earth (the North tool)
+    "live": {"b3" | "m7": {...}}                 live booleans: a target's own shape and its pieces (live_bool.py)
 
 A key that is missing means: the usual way.
 """
@@ -73,6 +74,11 @@ def clean(raw) -> dict:
     pads = terrain_platform.clean_store(raw.get(terrain_platform.KEY))
     if pads:
         out[terrain_platform.KEY] = pads
+    from . import live_bool
+
+    live = live_bool.clean_store(raw.get(live_bool.KEY))
+    if live:
+        out[live_bool.KEY] = live
     return out
 
 
@@ -117,6 +123,9 @@ def removed(prj, bids, mids) -> None:
     from . import copy_rows
 
     copy_rows.tidy(prj)  # before their numbers are used again
+    from . import live_bool
+
+    live_bool.removed(prj, bids, mids)  # a live boolean's target gone: its pieces come back
     texts = get(prj, "texts")
     if texts:
         put(prj, checkpoint=False, texts={k: v for k, v in texts.items() if int(k[1:]) not in set(map(int, mids))})

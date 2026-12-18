@@ -22,6 +22,9 @@ Auto-sync commits every 5 minutes and live update ships each commit to installed
   and a closed group paste it on the matching faces (`MapPiecePart.paste_map_piece_on`). `inge_paint._ig_tex_key`: pieces
   match by name. Position Texture (4 pins) on a pasted piece starts the pins where it lies and keeps it glued
   (`TexturePositionTools._texpos_glue`, `map_piece.frame_to_face`).
+- 12-18 later: the whole map copied (a click on the map) now pastes on walls too: a wall takes the photo of its
+  building's place (`map_piece.piece_for_face` / `_place_triangles`). The Textures box (`ui/paint_textures.py`) has
+  No texture first: `use_no_texture` turns on IngePaint's Default, so faces clicked lose their paint.
   Tests: `tests/test_map_piece.py`.
 
 ## Done, 2026-12-18, by Claude (icon styles session): the tool icons redrawn to look like SketchUp's

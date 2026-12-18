@@ -169,6 +169,10 @@ class ClickDrags:
             return True
         press = self._press_pos
         if press is None or d.get("far") or _far((x, y), press):
+            if press is not None and self.click_mode == "movebld" and d.get("turn") != "fold_axis":
+                self._hold_drag(d, press)  # IngeTrazo: letting go drops nothing, the next click does (inge_move.py)
+                d["far"] = True
+                return True
             return False
         if self._spin_from_click(d, *press):
             return True
@@ -275,8 +279,8 @@ class ClickDrags:
         on = not d.get("copy")
         self._copy_mode = self.click_mode if on else None
         self._drag_swap_copy(d, on)
-        self.statusBar().showMessage("Copying: a copy moves, the first one stays · tap Ctrl again to stop" if on else
-                                     "Copying off: the thing itself moves")
+        self.statusBar().showMessage(f"{'Move' if self.click_mode == 'movebld' else 'Rotate'} a copy: "
+                                     f"{'on' if on else 'off'}")  # (IngeTrazo's words: ui/inge_move.py)
         return on
 
     def _drag_swap_copy(self, d, on: bool):
@@ -343,6 +347,8 @@ class ClickDrags:
             was = None
         elif d.get("kind") == "rotate":
             pivot, sel = self._spin_corner(x, y, hit), d.get("copy") or (d["ids"], d["mids"])
+            if pivot is None and hit is not None and hit.get("pos") is not None:
+                pivot = hit["pos"]  # IngeTrazo: the point clicked on the thing is the centre (ui/inge_move.py)
             if pivot is None:
                 return False
             was = d.get("was") or self._press_was

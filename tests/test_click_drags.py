@@ -100,6 +100,8 @@ def test_move_typed_and_dragging_as_before(win):
     event(win, "LeftButtonPressEvent", a)
     move(win, c)
     event(win, "LeftButtonReleaseEvent", c)
+    assert win._drag_held()  # IngeTrazo: letting go drops nothing (ui/inge_move.py) ...
+    click(win, c)  # ... the next click does
     assert win._drag is None and np.allclose(corner(win, b.id), (4, 0), atol=0.1)
     win.undo()
     click(win, a)
@@ -138,7 +140,7 @@ def test_push_pull_by_clicks_and_a_double_click_repeats(win):
     assert abs(prj.building(b.id).height - 9) < 1e-6 and len(prj._undo) == n + 3
 
 
-def test_copying_stays_on_and_ctrl_switches_on_the_way(win):
+def test_copying_lasts_one_move_and_ctrl_switches_on_the_way(win):
     prj = win.project
     b = one(win, (0, 0, 2, 2))
     aim(win, (8, -20, 30), (8, 3, 0))
@@ -154,7 +156,8 @@ def test_copying_stays_on_and_ctrl_switches_on_the_way(win):
     win._cmd_submit("3x")
     assert len(prj.buildings) == 4
     win.undo()
-    assert win._copy_wanted()
+    assert not win._copy_wanted()  # IngeTrazo: Ctrl copies for one move (ui/inge_move.py)
+    assert win.toggle_copy_mode() and "Move a copy: on" in win.statusBar().currentMessage()
     click(win, a)
     move(win, px(win, (1, 5, 4)))
     win._ctrl_tapped()  # off: the thing itself goes on
@@ -163,7 +166,7 @@ def test_copying_stays_on_and_ctrl_switches_on_the_way(win):
     assert len(prj.buildings) == 3 and np.allclose(corner(win, b.id), 0)
     move(win, px(win, (1, 6, 4)))
     win.escape_pressed()
-    assert len(prj.buildings) == 2 and win._copy_wanted() and win.click_mode == "movebld"
+    assert len(prj.buildings) == 2 and not win._copy_wanted() and win.click_mode == "movebld"
     win.set_mode("rotatebld")
     assert not win._copy_wanted()
     win.set_mode("movebld")
@@ -238,3 +241,16 @@ def qt_wait():
 
     for _ in range(5):
         QtWidgets.QApplication.processEvents()
+
+
+def test_rotate_click_on_the_thing_is_the_centre(win):
+    """IngeTrazo: a click on the thing (not only on a corner) sets the centre there (ui/inge_move.py)."""
+    prj = win.project
+    b = one(win, (0, 0, 4, 4))
+    aim(win, (2, -4, 40), (2, 3, 0))
+    win.set_mode("rotatebld")
+    win._select_building(b.id)
+    click(win, px(win, (1.5, 2.5, 4)))  # on the roof, not a corner
+    assert win._spin is not None and np.allclose(win._spin["pivot"][:2], (1.5, 2.5), atol=0.2)
+    win._cmd_submit("90")
+    assert len(prj.buildings) == 1

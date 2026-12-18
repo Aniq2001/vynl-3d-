@@ -6691,6 +6691,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             sess.cleanup()
         self._drag_hidden_bids = set()
         self._clear_lock_line()  # an arrow key's axis lock lasts one drag
+        if hasattr(self, "_ig_drag_done"):
+            self._ig_drag_done(d)  # Ctrl copying lasts one move (ui/inge_move.py)
         if hasattr(self, "_infer_clear"):
             self._infer_lock = None
             self._infer_result = None

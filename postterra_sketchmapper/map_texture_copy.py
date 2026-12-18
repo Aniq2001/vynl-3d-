@@ -781,7 +781,7 @@ def apply_sample_to_model(
         dy = max(y1 - y0, 1e-9)
         mean_rgb = _mean_rgb(crop)
 
-        base = list(m.parts) if m.color is None else [dm.painted(p, colour=m.color) for p in m.parts]
+        base = list(m.parts) if m.color is None else [dm.painted(p, colour=m.color, remember=True) for p in m.parts]
         for i in indices:
             Vw = np.asarray(wparts[i][1], dtype=np.float64)
             if len(Vw) == 0:
@@ -801,9 +801,10 @@ def apply_sample_to_model(
     if sample.kind == "material" and sample.image is not None:
         img = _to_rgb_uint8(sample.image)
         tile = (max(float(sample.tile[0]), 1e-3), max(float(sample.tile[1]), 1e-3))
-        base = list(m.parts) if m.color is None else [dm.painted(p, colour=m.color) for p in m.parts]
+        base = list(m.parts) if m.color is None else [dm.painted(p, colour=m.color, remember=True) for p in m.parts]
         for i in indices:
-            base[i] = dm.painted(base[i], image=img, tile=tile, colour=sample.color, fit=bool(sample.fit))
+            base[i] = dm.painted(base[i], image=img, tile=tile, colour=sample.color, fit=bool(sample.fit),
+                                 remember=True)
         if checkpoint:
             project.checkpoint()
         m.parts = base
@@ -813,9 +814,9 @@ def apply_sample_to_model(
 
     if sample.color is not None:
         rgb = tuple(int(c) for c in sample.color[:3])
-        base = list(m.parts) if m.color is None else [dm.painted(p, colour=m.color) for p in m.parts]
+        base = list(m.parts) if m.color is None else [dm.painted(p, colour=m.color, remember=True) for p in m.parts]
         for i in indices:
-            base[i] = dm.painted(base[i], colour=rgb)
+            base[i] = dm.painted(base[i], colour=rgb, remember=True)
         if checkpoint:
             project.checkpoint()
         m.parts = base

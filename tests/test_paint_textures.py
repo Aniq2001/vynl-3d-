@@ -311,7 +311,7 @@ def test_a_part_reshaped_after_painting_goes_plain():
 
     prj = Project()
     m = _textured_box_model(prj, 0.0, 0.0)
-    p = dm.painted(m.parts[0], np.full((4, 4, 3), 90, np.uint8), (1.0, 1.0))
+    p = dm.painted(m.parts[0], np.full((4, 4, 3), 90, np.uint8), (1.0, 1.0), remember=True)
     from dataclasses import replace
 
     moved = replace(p, vertices=np.asarray(p.vertices) + 1.0)  # its shape changed since

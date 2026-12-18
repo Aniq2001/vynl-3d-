@@ -344,10 +344,11 @@ def unpainted(part, colour=None):
     return replace(part, uv=None, image=None, color=rgb, orig=None)
 
 
-def painted(part, image=None, tile=None, colour=None, fit: bool = False):
-    """A new MeshPart: *part* with *image* (tiled at *tile* metres, or fitted to it), or plain *colour*. It remembers
-    how *part* looked before it was first painted (remembered)."""
-    return remembered(_painted(part, image, tile, colour, fit), part)
+def painted(part, image=None, tile=None, colour=None, fit: bool = False, *, remember: bool = False):
+    """A new MeshPart: *part* with *image* (tiled at *tile* metres, or fitted to it), or plain *colour*. *remember*
+    (the user's paint): it keeps how *part* looked before it was first painted (remembered), for No texture."""
+    new = _painted(part, image, tile, colour, fit)
+    return remembered(new, part) if remember else new
 
 
 def _painted(part, image=None, tile=None, colour=None, fit: bool = False):
@@ -456,14 +457,15 @@ def paint_part(prj, mid: int, index: int, image=None, tile=None, colour=None, fi
     locked = prj.locked_items()[1]
     targets = [t for t in targets if t.id not in locked]
     old_keys = {_parts_key(t) for t in targets}
-    new_part = unpainted(m.parts[index], colour) if restore else painted(m.parts[index], image, tile, colour, fit)
+    new_part = (unpainted(m.parts[index], colour) if restore
+                else painted(m.parts[index], image, tile, colour, fit, remember=True))
     prj.checkpoint()
     lists = {}  # copies with the same parts and paint colour keep sharing their new parts
 
     def new_parts(parts, color):
         key = (tuple(id(p) for p in parts), color)
         if key not in lists:
-            base = list(parts) if color is None else [painted(p, colour=color) for p in parts]
+            base = list(parts) if color is None else [painted(p, colour=color, remember=True) for p in parts]
             base[index] = new_part
             lists[key] = base
         return lists[key]
@@ -493,7 +495,7 @@ def paint_models(prj, mids, image=None, tile=None, colour=None, fit: bool = Fals
     for m in models:
         key = _parts_key(m)
         if key not in done:
-            done[key] = [painted(p, image, tile, colour, fit) for p in m.parts]
+            done[key] = [painted(p, image, tile, colour, fit, remember=True) for p in m.parts]
         m.parts = list(done[key])
         m.color = None
         m._bounds_cache = None

@@ -418,15 +418,15 @@ def _swap(prj, old: Material, new: SurfaceTexture, sized: bool) -> int:
 def _repainted(p, old: Material, new: SurfaceTexture, new_rgb, sized: bool):
     """Model part *p*, which has material *old*, with *new*."""
     if new_rgb is not None:
-        return dm.painted(p, colour=new_rgb)
+        return dm.painted(p, colour=new_rgb, remember=True)
     if p.image is None or p.uv is None:  # a colour so far: the picture is laid on in metres
-        return dm.painted(p, new.image, (new.tile_w, new.tile_h) if sized else (1.0, 1.0))
+        return dm.painted(p, new.image, (new.tile_w, new.tile_h) if sized else (1.0, 1.0), remember=True)
     uv = p.uv
     if sized and old.tile is not None:
         k = np.array([old.tile[0] / new.tile_w, old.tile[1] / new.tile_h])
         uv = uv if np.allclose(k, 1.0, atol=1e-9) else np.asarray(uv, float) * k
     elif sized:
-        return dm.painted(p, new.image, (new.tile_w, new.tile_h))
+        return dm.painted(p, new.image, (new.tile_w, new.tile_h), remember=True)
     return dm.remembered(replace(p, image=new.image, uv=uv), p)
 
 

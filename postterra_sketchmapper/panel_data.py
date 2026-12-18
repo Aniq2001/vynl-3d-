@@ -68,6 +68,11 @@ def clean(raw) -> dict:
     north = number(raw.get("north"), 0.0, 0.0, 360.0)
     if north:
         out["north"] = north
+    from . import terrain_platform  # (the editable platforms on terrains)
+
+    pads = terrain_platform.clean_store(raw.get(terrain_platform.KEY))
+    if pads:
+        out[terrain_platform.KEY] = pads
     return out
 
 

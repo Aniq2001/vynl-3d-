@@ -132,15 +132,11 @@ def test_the_record_is_undone_and_saved_with_the_design(tmp_path):
 @pytest.fixture
 def win(qapp):
     from postterra_sketchmapper import gui
-    from postterra_sketchmapper.ui.terrain_platform_part import TerrainPlatformPart
-
-    class W(TerrainPlatformPart, gui.MainWindow):
-        pass
-
-    w = W()
+    w = gui.MainWindow()  # (ui/more_tools.py gives it the platforms)
     w.synchronous = True
     w._may_close = lambda *a: True
-    specs, runners = w._install_terrain_platform()
+    specs = [s for s in w._more_specs if s[0] == "platform"]
+    runners = {n: r for word, (n, r) in w._more_runners.items() if word == n}
     w._tp_run = runners["platform"]
     assert [s[0] for s in specs] == ["platform"]
     qapp.processEvents()

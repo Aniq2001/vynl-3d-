@@ -134,11 +134,11 @@ class TerrainPlatformPart:
     def _tp_heights(self, m):
         """f(plan points) -> the terrain's heights there (its own coordinates), kept while its parts stay the same
         (a drag asks on every move)."""
-        key = (m.id, tuple(id(p) for p in m.parts))
-        kept = getattr(self, "_tp_hkept", None)
-        if kept is None or kept[0] != key:
-            kept = self._tp_hkept = (key, tp._height_fn(*self._tp_mesh(m)))
-        return kept[1]
+        kept = getattr(self, "_tp_hkept", None)  # (model id, its parts (held, so compared by identity), f)
+        if (kept is None or kept[0] != m.id or len(kept[1]) != len(m.parts)
+                or not all(a is b for a, b in zip(kept[1], m.parts))):
+            kept = self._tp_hkept = (m.id, list(m.parts), tp._height_fn(*self._tp_mesh(m)))
+        return kept[2]
 
     def platform_level(self, rec) -> float:
         """A platform's level in the design's heights (what is typed and shown)."""

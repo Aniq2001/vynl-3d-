@@ -16,6 +16,8 @@ def main(qapp, monkeypatch):
         raise AssertionError("the screen was grabbed")
 
     monkeypatch.setattr(QtGui.QScreen, "grabWindow", never)  # windows only, never a picture of the screen
+    for left in qapp.topLevelWidgets():  # a window an earlier test left showing would be drawn into the frames
+        left.hide()
     w = QtWidgets.QWidget()
     w.setStyleSheet("background: rgb(200, 30, 30);")
     w.setAttribute(Qt.WA_StyledBackground, True)

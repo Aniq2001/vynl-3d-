@@ -6,7 +6,8 @@ what its tool does on screen was looked at.
   and nothing is erased. (Before, guides, labels and lines went at once while the mouse crossed them.)
 * Letting go replays the sweep along the same mouse path with the old per-point erasing (ui/sketchtools.py,
   ui/erase_edges.py), so what goes is the same as before, only later.
-* With nothing pressed, the **edge under the mouse lights blue**, so it is plain what a click takes.
+* No highlight lines (the owner, 18 December: "the line of eraser is way too big ... no highlighted line"): the
+  sweep's red marks and the blue edge under the mouse are no longer drawn; what is swept still goes on release.
 * Ctrl (soften), Shift (hide) and Ctrl+Shift (show) sweeps work as before.
 """
 from __future__ import annotations
@@ -175,17 +176,11 @@ class IngeEraser:
         return [np.vstack([c[i], c[j]]) for i, j in ij]
 
     def _ig_er_show(self, d):
-        from ..gui import lines_mesh
-
         segs = [s for v in d.get("ig_marks", {}).values() for s in v]
-        self.plotter.remove_actor(MARKS, render=False)
+        self.plotter.remove_actor(MARKS, render=False)  # no red highlight lines (the owner, 18 December)
         if segs:
-            actor = self.plotter.add_mesh(lines_mesh(segs), color=RED, line_width=5, name=MARKS, pickable=False,
-                                          reset_camera=False, lighting=False, render=False)
-            if hasattr(self, "_pull_line_in_front"):
-                self._pull_line_in_front(actor)
-            self.statusBar().showMessage("Let go to erase what is red · Esc keeps it")
-        self.plotter.render()
+            n = len(d.get("ig_marks", {}))
+            self.statusBar().showMessage(f"Let go to erase {n} thing{'s' if n != 1 else ''} swept · Esc keeps them")
 
     def _ig_er_clear(self, render=False):
         self.plotter.remove_actor(MARKS, render=render)
@@ -193,25 +188,8 @@ class IngeEraser:
     # ------------------------------------------------------------------ the edge under the mouse lights blue
     def _hover_label_update(self, x, y, render=True) -> bool:
         lit = super()._hover_label_update(x, y, render=render)
-        if getattr(self, "click_mode", None) != "eraser" or lit or self._drag is not None:
-            self._ig_er_hover_off(render=render)
-            return lit
-        try:
-            seg = self._ig_er_hover_seg(x, y)
-        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-            seg = None
-        if seg is None:
-            self._ig_er_hover_off(render=render)
-            return lit
-        from ..gui import lines_mesh
-
-        self.plotter.remove_actor(HOVER, render=False)
-        actor = self.plotter.add_mesh(lines_mesh([seg]), color=BLUE, line_width=4, name=HOVER, pickable=False,
-                                      reset_camera=False, lighting=False, render=False)
-        if hasattr(self, "_pull_line_in_front"):
-            self._pull_line_in_front(actor)
-        if render:
-            self.plotter.render()
+        # no blue edge under the mouse (the owner, 18 December: no highlighted line for the Eraser)
+        self._ig_er_hover_off(render=render)
         return lit
 
     def _ig_er_hover_seg(self, x, y):

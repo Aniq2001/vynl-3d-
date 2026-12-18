@@ -167,7 +167,7 @@ def test_a_sweep_takes_what_its_edge_crosses_in_one_step(win):
     n = len(prj._undo)
     win._begin_eraser_drag(*a)
     win._drag_update(*c)
-    assert "ig_er_marks" in win.plotter.actors and len(prj.guides) == 1  # red now, erased on release (inge_eraser)
+    assert win._drag["ig_marks"] and len(prj.guides) == 1  # marked now, erased on release (inge_eraser)
     win.escape_pressed()
     assert len(prj.models) == 2 and len(prj.guides) == 1 and len(prj._undo) == n and not win._selection()[1]
     assert "ig_er_marks" not in win.plotter.actors

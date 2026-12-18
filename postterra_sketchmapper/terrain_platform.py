@@ -265,13 +265,60 @@ def _height_fn(V, F):
     F = np.asarray(F, np.int64).reshape(-1, 3)
     if not len(F):
         return lambda xy: np.full(len(np.atleast_2d(xy)), np.nan)
-    interp = LinearTriInterpolator(Triangulation(V[:, 0], V[:, 1], F), V[:, 2])
+    try:
+        interp = LinearTriInterpolator(Triangulation(V[:, 0], V[:, 1], F), V[:, 2])
+    except (RuntimeError, ValueError):  # a cut or stamped ground: twin points, flat slivers, pieces overlapping in plan
+        V, F = _clean_plan(V, F)
+        try:
+            interp = LinearTriInterpolator(Triangulation(V[:, 0], V[:, 1], F), V[:, 2])
+        except (RuntimeError, ValueError):
+            return _height_fn_slow(V, F)
 
     def f(xy):
         xy = np.atleast_2d(np.asarray(xy, float))
         if not len(xy):
             return np.zeros(0)
         return np.ma.filled(interp(xy[:, 0], xy[:, 1]).astype(float), np.nan)
+
+    return f
+
+
+def _clean_plan(V, F):
+    """The ground with twin points made one and triangles flat in plan dropped (what a cut ground leaves)."""
+    key = np.round(V[:, :2] / 1e-6).astype(np.int64)
+    _u, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
+    V2, F2 = V[first], inv.reshape(-1)[F]
+    a, b, c = (V2[F2[:, i], :2] for i in range(3))
+    area = (b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0]
+    keep = (np.abs(area) > 1e-9) & (F2[:, 0] != F2[:, 1]) & (F2[:, 1] != F2[:, 2]) & (F2[:, 0] != F2[:, 2])
+    F2 = F2[keep]
+    flip = area[keep] < 0  # all counter-clockwise in plan
+    F2[flip] = F2[flip][:, [0, 2, 1]]
+    return V2, F2
+
+
+def _height_fn_slow(V, F):
+    """f(xy) for a ground matplotlib can't take (pieces overlapping in plan): each point in the first triangle round
+    it, found among the triangles whose box holds it (the highest where two hold it)."""
+    T = V[F]
+    lo, hi = T[:, :, :2].min(1) - 1e-9, T[:, :, :2].max(1) + 1e-9
+
+    def f(xy):
+        xy = np.atleast_2d(np.asarray(xy, float))
+        out = np.full(len(xy), np.nan)
+        for i, p in enumerate(xy[:, :2]):
+            near = np.flatnonzero((lo <= p).all(1) & (hi >= p).all(1))
+            for t in near:
+                a, b, c = T[t]
+                d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1])
+                if abs(d) < 1e-12:
+                    continue
+                u = ((b[1] - c[1]) * (p[0] - c[0]) + (c[0] - b[0]) * (p[1] - c[1])) / d
+                v = ((c[1] - a[1]) * (p[0] - c[0]) + (a[0] - c[0]) * (p[1] - c[1])) / d
+                if min(u, v, 1 - u - v) >= -1e-9:
+                    z = u * a[2] + v * b[2] + (1 - u - v) * c[2]
+                    out[i] = z if np.isnan(out[i]) else max(out[i], z)
+        return out
 
     return f
 

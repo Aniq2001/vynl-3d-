@@ -207,7 +207,7 @@ def test_the_tray_shows_the_real_outliner_and_fog_panels(win):
 
 
 def test_the_new_tools_sit_with_the_drawing_tools_in_the_menu(win):
-    names = _menu(win, "Tools")
+    names = [n for n in _menu(win, "Tools") if n != "GeoPath"]  # (GeoPath sits with the arcs: IngeTrazo's place)
     assert names.index("Freehand") == names.index("Line") + 1
     at = names.index("3 Point Arc")
     assert names[at + 1:at + 4] == ["2 Point Arc", "Arc", "Pie"]

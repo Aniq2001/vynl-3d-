@@ -108,12 +108,41 @@ class IngeLine:
 
     def arrow_lock(self, key) -> bool:
         st = self._il
-        if st is None or getattr(self, "click_mode", None) != "line" or key not in KEY_AXIS:
+        if st is None or getattr(self, "click_mode", None) != "line" or (key not in KEY_AXIS and key != Qt.Key_Down):
             return super().arrow_lock(key)
+        if key == Qt.Key_Down:  # along the edge under the mouse, then square to it, then any way
+            return self._il_down()
         axis = KEY_AXIS[key]
         st["lock"] = None if st["lock"] == axis else axis
         self.statusBar().showMessage("The line goes any way" if st["lock"] is None
                                      else f"Held on the {AXIS_WORD[axis]} axis · the same arrow again lets go")
+        if self._last_mouse is not None:
+            self._il_move(*self._last_mouse)
+        return True
+
+    def _il_down(self) -> bool:
+        from ..inference import InferenceLock
+        from .line_ways import MAGENTA
+
+        st = self._il
+        if st["lock"] is not None or not self._il_flat_start():
+            st["lock"] = None
+        kind = self._edge_way_next(np.array([0.0, 0.0, 1.0]))
+        if kind is None:
+            self.statusBar().showMessage("Put the mouse on an edge, then Down: the line runs parallel to it")
+            return True
+        self._infer_lock = None
+        if kind:
+            w = np.asarray(self._edge_way_dir, float)[:2]
+            if float(np.hypot(*w)) < 1e-6:
+                self._edge_way_off()
+                self.statusBar().showMessage("That edge goes straight up: press Up to draw that way")
+                return True
+            w = w / float(np.hypot(*w))
+            o = np.asarray(st["pts"][-1], float)[:2]
+            self._infer_lock = InferenceLock((float(o[0]), float(o[1])), (float(w[0]), float(w[1])), kind,
+                                             kind.title(), MAGENTA)
+        self._edge_way_say(kind)
         if self._last_mouse is not None:
             self._il_move(*self._last_mouse)
         return True
@@ -209,6 +238,9 @@ class IngeLine:
         del prj._undo[before + 1:]  # one step: the piece
         st["mids"].append(old)
         st["pts"], st["mid"], st["lock"] = pts, m.id, None
+        if getattr(self, "_edge_way_kind", None) is not None:  # a Down hold lasts one piece
+            self._edge_way_off()
+            self._infer_lock = None
         self._after_model_change(select=[])
         self._il_show()
         size = float(np.linalg.norm(pts[-1] - pts[-2]))

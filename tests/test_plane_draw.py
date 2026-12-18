@@ -181,11 +181,11 @@ def test_up_in_line_goes_straight_up(win):
     assert win.arrow_lock(Qt.Key_Up) and win.click_mode == "line"  # no first point yet: it says so
     click(win, px(win, (2, 0, 0)))
     win.arrow_lock(Qt.Key_Up)
-    assert win.click_mode == "line3d"
+    assert win.click_mode == "line" and win._il["lock"] == "z"  # one Line tool, held on blue (ui/inge_line.py)
     move(win, px(win, (2, 0, 3)))
     win._cmd_submit("3")
-    assert np.allclose(win._md_state["pts"], [(2, 0, 0), (2, 0, 3)], atol=0.05)
-    win._md_finish_line()
+    assert np.allclose(win._il["pts"], [(2, 0, 0), (2, 0, 3)], atol=0.05)
+    win.escape_pressed()
     assert len(runs(win)) == 1 and not prj.buildings
 
 
@@ -223,5 +223,5 @@ def test_down_in_line_follows_an_edge_on_the_ground(win):
     win.arrow_lock(Qt.Key_Down)
     assert "Parallel" in win.statusBar().currentMessage()
     click(win, px(win, (7, -2, 0)))
-    d = np.subtract(win._draw_pts[-1], win._draw_pts[0])[:2]
+    d = np.subtract(win._il["pts"][-1], win._il["pts"][0])[:2]  # (the ground Line: ui/inge_line.py)
     assert abs(d[0] * 2 - d[1] * 6) / np.hypot(*d) < 0.02

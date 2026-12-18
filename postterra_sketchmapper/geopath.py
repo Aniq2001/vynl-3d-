@@ -3,7 +3,8 @@ ui/geopath_part.py).
 
 The points clicked in plan make the path's centre line; the strip is that line widened to each side by half the width,
 with square ends and mitred corners (a very sharp turn is cut off). It is one face, as the faces the drawing tools make
-(face_make.py), so Push/Pull, Paint and the Eraser treat it as theirs; the centre line is a line of its own (lines3d.py).
+(face_make.py), so Push/Pull, Paint and the Eraser treat it as theirs; the centre line is a line of its own
+(lines3d.py).
 
 Heights: with no terrain the strip lies level at the height it is given. Over a terrain or a map with hills
 (*heights*(xy) says how high the surface is, NaN where there is none) each corner sits just over the surface; when they
@@ -97,7 +98,7 @@ def along(last, aim, length: float):
 
 
 def strip_polygon(points, width: float) -> Polygon:
-    """The path widened to *width*: square ends, mitred corners. A path that crosses itself leaves the holes it rings."""
+    """The path widened to *width*: square ends, mitred corners. A path crossing itself leaves the holes it rings."""
     P = clean_path(points)
     if len(P) < 2:
         raise ValueError("A path needs two points in different places.")

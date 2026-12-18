@@ -160,8 +160,15 @@ def _site(w):
 
 
 def _top_view(w):
-    w.plotter.camera_position = [(18, 16, 90), (18, 16, 0), (0, 1, 0)]
-    w.plotter.render()
+    """The hidden window has no size: a plan seen from above, 10 pixels a metre."""
+    w._label_display = lambda p: (float(p[0]) * 10, float(p[1]) * 10)
+    w._display_ray = lambda x, y: (np.array([x / 10, y / 10, 100.0]), np.array([0.0, 0, -1]))
+
+
+def _side_view(w):
+    """Seen from the front (looking along +y), 10 pixels a metre."""
+    w._label_display = lambda p: (float(p[0]) * 10, float(p[2]) * 10)
+    w._display_ray = lambda x, y: (np.array([x / 10, -100.0, y / 10]), np.array([0.0, 1, 0]))
 
 
 def test_make_drag_type_and_remove_a_platform_in_the_window(win, tmp_path):
@@ -207,8 +214,7 @@ def test_make_drag_type_and_remove_a_platform_in_the_window(win, tmp_path):
 
     # drag the level handle up by about a metre
     _corners, _foot, tip = w._tp_handles(rec)
-    w.plotter.camera_position = [(18, -60, 10), (18, 16, 2), (0, 0, 1)]
-    w.plotter.render()
+    _side_view(w)
     x0, y0 = w._label_display(tip)
     x1, y1 = w._label_display(tip + [0, 0, 1.0])
     assert w._photo_place_press(x0, y0)

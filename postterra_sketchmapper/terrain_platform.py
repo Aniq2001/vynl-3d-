@@ -455,6 +455,9 @@ def changed(rec: dict, outline=None, level=None, skirt=None) -> dict | None:
 
 
 def corner_moved(rec: dict, i: int, xy) -> dict | None:
+    """The platform with corner *i* at plan point *xy*; None when the outline would cross itself or lose a corner
+    (dragged onto another, or into line with its neighbours: the handles keep their numbers through a drag)."""
     C = corners(rec).copy()
     C[int(i) % len(C)] = np.asarray(xy, float)[:2]
-    return changed(rec, outline=C)
+    new = changed(rec, outline=C)
+    return new if new is not None and len(new["outline"]) == len(C) else None

@@ -22,7 +22,8 @@ COLOUR = "#F59E0B"
 HINT = ("GeoPath: click points along the road or path · type a length for the next point · 4w: 4 m wide · "
         "double-click or Enter: done · Backspace: the last point back · Esc: cancel")
 STEPS = ("Trace a road or a path over the map.",
-         ["Click the first point of the road's centre line.", "Click the next points (or type how far the next one is).",
+         ["Click the first point of the road's centre line.",
+          "Click the next points (or type how far the next one is).",
           "Double-click or press Enter to finish."],
          ["Type 4w (before, while or right after drawing): the road is 4 m wide", "Backspace: the last point back",
           "Esc: cancel", "It lies on the terrain or the map's hills when there are any",

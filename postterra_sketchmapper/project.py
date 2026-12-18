@@ -3688,12 +3688,12 @@ class Project(GroupOps):
         path = Path(path)
         ext = path.suffix.lower()
         if ext in (".kmz", ".kml"):
-            raise ValueError(f"{path.name} is a Google Earth file: bring it in with ☰ File → Import Google Earth "
+            raise ValueError(f"{path.name} is a Google Earth file: bring it in with ☰ Map → Import Google Earth "
                              "(KMZ, KML)…, or open it, so its models go to their place on the map.")
         from .gdb_import import is_gdb_path
 
         if is_gdb_path(path):
-            raise ValueError(f"{path.name} is an Esri File Geodatabase: bring it in with ☰ File → Import File "
+            raise ValueError(f"{path.name} is an Esri File Geodatabase: bring it in with ☰ Map → Import File "
                              "Geodatabase (GDB)…, or open it, so its buildings go to their place on the map.")
         if ext not in MODEL_EXTS and ext not in OWN_EXTS:
             kinds = ", ".join(sorted(MODEL_EXTS | OWN_EXTS))

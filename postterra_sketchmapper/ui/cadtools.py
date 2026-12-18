@@ -60,6 +60,16 @@ def model_filter() -> str:
     return f"3D models ({globs});;All files (*)"
 
 
+def _map_file(path) -> str | None:
+    """'kmz' for a Google Earth file (KMZ, KML), 'gdb' for an Esri File Geodatabase, else None. Picked in Import 3D
+    model, they come in through their own import, so their models and outlines go to their place on the map."""
+    if Path(path).suffix.lower() in (".kmz", ".kml"):
+        return "kmz"
+    from ..gdb_import import is_gdb_path
+
+    return "gdb" if is_gdb_path(path) else None
+
+
 def _lines(polylines) -> pv.PolyData:
     pts, cells, n = [], [], 0
     for pl in polylines:
@@ -1982,6 +1992,11 @@ class CadTools:
             for p in self._ask_open_paths("Import 3D models (Ctrl+A picks all)", model_filter()):
                 self.import_model_dialog(p)  # into the import queue, in the order picked
             return
+        if _map_file(path):  # Google Earth or a geodatabase: through its own import, to its place, in the queue
+            self._import_queue.append((str(path), None, None))
+            if not self._importing:
+                self._next_import()
+            return
         up = {0: "auto", 1: "z", 2: "y"}[self.up_axis.currentIndex()]
         unit = self.import_units.currentData()
         if Path(path).suffix.lower() in OWN_EXTS - NO_UNIT:  # its reader gives metres
@@ -2001,9 +2016,19 @@ class CadTools:
         self._importing = True
         path, up, unit = self._import_queue.pop(0)
         prj = self.project
+        kind = _map_file(path)
+        if kind:  # as ☰ Map → Import Google Earth / File Geodatabase do it (ui/maptools.py)
+            if hasattr(self, "cancel_command"):
+                self.cancel_command(quiet=True)
+            spin = getattr(self, "new_h", None)  # outlines with no height in the file get the drawing height
+            height = (float(spin.value()) if spin is not None else 0.0) or 6.0
 
         def work():
             try:
+                if kind == "kmz":
+                    return prj.import_kmz(path, height=height), None
+                if kind == "gdb":
+                    return prj.import_gdb(path, height=height), None
                 if Path(path).suffix.lower() in IFC_EXTS:  # each wall, window ... as a thing of its own
                     from ..ifc_import import bring_in
 
@@ -2022,6 +2047,8 @@ class CadTools:
                 elif err is not None:
                     self.statusBar().clearMessage()
                     self.error(f"Couldn't import {Path(path).name}: {err}")
+                elif kind:  # what came in, its notes and the place, as the map imports say it
+                    self._kmz_imported(model, path)
                 else:
                     self._model_imported(model, path)
             finally:

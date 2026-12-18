@@ -68,6 +68,12 @@ def town(win):
     win.set_fog(False)
 
 
+def test_the_window_peels_without_multi_sampling(win):
+    """Peeling (see-through things in the right order) and multi-sampling (smooth edges) do not go together: glass and
+    see-through paint come out in stripes or not at all, and not the same from one frame to the next."""
+    assert win.plotter.ren_win.GetMultiSamples() == 0
+
+
 # ------------------------------------------------------------------ shadow: pixels
 SUN = np.array([-0.6, -0.25, 0.55]) / np.linalg.norm([-0.6, -0.25, 0.55])
 CAMERA = sun_study.StudyCamera((30, -38, 28), (8, 0, 3), (0, 0, 1), 30.0)
@@ -151,6 +157,7 @@ def test_a_gable_roof_and_a_wall_catch_shadow_and_strength_0_is_none():
 def test_the_shadow_mixes_with_pictures_and_see_through_things():
     """Peeling, a picture, a lit surface and wide lines: every program builds and the shade is on each of them."""
     p = pv.Plotter(off_screen=True, window_size=(300, 220))
+    p.render_window.SetMultiSamples(0)  # as the app's window: peeling does not work with it
     p.enable_depth_peeling(4)
     tex = pv.Texture(np.full((8, 8, 3), (200, 120, 60), np.uint8))
     floor = pv.Plane(i_size=40, j_size=40)
@@ -160,6 +167,7 @@ def test_the_shadow_mixes_with_pictures_and_see_through_things():
     p.add_mesh(pv.Line((-10, -8, 1), (10, -8, 1)), color="black", line_width=6, lighting=False)
     p.camera_position = [(0, -30, 14), (0, 0, 0), (0, 0, 1)]
     plain = shot(p)
+    assert np.all(plain[30:40, 120:180].min(axis=2) < 220), "the see-through roof is not drawn"
     shade, sun_map = view_shade.ViewShade(p.render_window), view_shade.SunMap(512)
     sun_map.make(np.array(roof.points), roof.faces.reshape(-1, 4)[:, 1:], (0, 0.3, 1.0))
     shade.set_shadow(sun_map, (0, 0.3, 1.0), 1.0)

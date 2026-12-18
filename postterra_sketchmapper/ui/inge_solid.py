@@ -125,13 +125,14 @@ def crosses(V, origin, normal, outline) -> bool:
 _cursors: dict = {}
 
 
-def solid_cursor(state: str) -> QtGui.QCursor:
+def solid_cursor(state: str, op: str | None = None) -> QtGui.QCursor:
     """The Solid Tools pointer: an arrow with a grey cross badge over anything that is not a solid ("no"), and a 1 or
-    2 on an accent disc over a solid, for the pick it will be (IngeTrazo's solid_cursor; our accent colour)."""
+    2 on an accent disc over a solid, for the pick it will be (IngeTrazo's solid_cursor; our accent colour). The Live
+    tools add their operation (*op*) as a small + - n mark at the top right."""
     from . import theme
 
     accent = theme.qcolor(theme.palette().get("accent", "#185FA5"))
-    key = (state, accent.name())
+    key = (state, accent.name(), op)
     cur = _cursors.get(key)
     if cur is not None:
         return cur
@@ -164,6 +165,25 @@ def solid_cursor(state: str) -> QtGui.QCursor:
         font.setBold(True)
         p.setFont(font)
         p.drawText(QtCore.QRectF(14.5, 14.5, 15, 15), Qt.AlignCenter, state)
+    if op is not None:  # IngeTrazo's _op_mark: strokes on a dark tile (a font glyph blurs at this size)
+        p.setPen(QtGui.QPen(Qt.white, 1.0))
+        p.setBrush(QtGui.QColor(40, 44, 52))
+        p.drawRoundedRect(QtCore.QRectF(17, 1, 12, 12), 3, 3)
+        pen = QtGui.QPen(Qt.white, 1.8)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        if op == "intersect":
+            arch = QtGui.QPainterPath()
+            arch.moveTo(19.8, 10.5)
+            arch.lineTo(19.8, 7.0)
+            arch.arcTo(QtCore.QRectF(19.8, 3.8, 6.4, 6.4), 180.0, -180.0)
+            arch.lineTo(26.2, 10.5)
+            p.drawPath(arch)
+        else:
+            p.drawLine(QtCore.QPointF(19.5, 7.0), QtCore.QPointF(26.5, 7.0))
+            if op == "union":
+                p.drawLine(QtCore.QPointF(23.0, 3.5), QtCore.QPointF(23.0, 10.5))
     p.end()
     cur = QtGui.QCursor(pm, 1, 1)
     _cursors[key] = cur

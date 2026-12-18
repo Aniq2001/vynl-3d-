@@ -4,6 +4,8 @@ Materials tray shows the model's materials. A click on a picture paints with it 
 Beside the pictures, always there: No texture (Default), as the owner drew it on 18 December. Faces clicked with it
 lose their paint (the plain building), a 3D model takes back its own texture (IngeTrazo's Default material,
 ui/inge_paint.py).
+Under them, Colours: plain colours to paint with in one click, and More… for any other (the owner's sketch of
+18 December, the empty space under the pictures).
 
 It sits under the Scene list and shows only while the Paint Bucket is the tool (the owner's sketch of 18 December).
 Our own code."""
@@ -14,6 +16,16 @@ from PySide6.QtCore import Qt
 
 MAX_TEXTURES = 24  # the oldest copy goes past this many
 THUMB = 56  # pixels a side for each picture
+SWATCH = 22  # pixels a side for each colour
+# Plain colours, two rows of ten: greys, then warm, green, blue and the building colours (our own pick).
+COLOURS = (
+    ((255, 255, 255), "White"), ((217, 217, 214), "Light grey"), ((166, 166, 162), "Grey"),
+    ((96, 96, 94), "Dark grey"), ((30, 30, 30), "Black"), ((178, 58, 44), "Brick red"), ((226, 60, 50), "Red"),
+    ((240, 140, 40), "Orange"), ((247, 205, 60), "Yellow"), ((230, 212, 170), "Sand"),
+    ((150, 205, 120), "Light green"), ((60, 150, 70), "Green"), ((40, 140, 140), "Teal"),
+    ((150, 200, 240), "Sky blue"), ((50, 110, 210), "Blue"), ((30, 50, 110), "Navy"), ((130, 80, 170), "Purple"),
+    ((240, 150, 180), "Pink"), ((120, 80, 50), "Brown"), ((200, 150, 100), "Wood"),
+)
 
 
 def _no_texture_pixmap(size: int) -> QtGui.QPixmap:
@@ -73,12 +85,43 @@ class PaintTexturesPart:
         none.setToolTip("No texture (Default) · click, then click faces to take their paint off (the plain building) "
                         "or 3D models to bring back their own texture · Ctrl / Shift for more faces")
         none.clicked.connect(lambda _=False: self.use_no_texture())
+        colours = QtWidgets.QWidget()
+        grid = QtWidgets.QGridLayout(colours)
+        grid.setContentsMargins(0, 2, 0, 0)
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(4)
+        head = QtWidgets.QLabel("Colours")
+        head.setProperty("muted", True)
+        grid.addWidget(head, 0, 0, 1, 10)
+        group = QtWidgets.QButtonGroup(colours)
+        group.setExclusive(False)  # none pressed while a texture paints
+        self._ptx_swatches = []
+        for i, (rgb, name) in enumerate(COLOURS):
+            b = QtWidgets.QToolButton()
+            b.setCheckable(True)
+            b.setFixedSize(SWATCH + 4, SWATCH + 4)
+            b.setToolTip(f"{name} · click, then click faces to paint them this colour")
+            b.setAccessibleName(f"Colour {name}")
+            b.setStyleSheet(self._ptx_swatch_css(rgb))
+            b.clicked.connect(lambda _=False, c=rgb: self.use_paint_colour(c))
+            group.addButton(b)
+            grid.addWidget(b, 1 + i // 10, i % 10)
+            self._ptx_swatches.append((rgb, b))
+        more = QtWidgets.QToolButton()
+        more.setText("More…")
+        more.setAutoRaise(True)
+        more.setToolTip("Any other colour: pick it, then click faces to paint them")
+        more.clicked.connect(lambda _=False: self._ptx_more_colours())
+        grid.addWidget(more, 1, 10, 2, 1)
+        grid.setColumnStretch(11, 1)
+        self._ptx_colours = colours
         row = QtWidgets.QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
         row.addWidget(lst, 1)
         row.addWidget(none, 0, Qt.AlignTop)
         v.addLayout(row)
+        v.addWidget(colours)
         v.addWidget(note)
         self._ptx_none = none
         if hasattr(self, "t_source"):  # a material chosen: No texture is no longer the paint
@@ -154,10 +197,37 @@ class PaintTexturesPart:
         self._ptx_sync_none()
 
     def _ptx_sync_none(self):
-        """The No texture button pressed while it is the paint."""
+        """The No texture button pressed while it is the paint, and the colour painting pressed."""
         none = getattr(self, "_ptx_none", None)
         if none is not None:
             none.setChecked(bool(getattr(self, "_ig_default", False)))
+        now = self._ptx_colour_now()
+        for rgb, b in getattr(self, "_ptx_swatches", ()):
+            b.setChecked(rgb == now)
+
+    def _ptx_colour_now(self):
+        """The plain colour the Paint Bucket paints with, or None."""
+        if getattr(self, "_ig_default", False) or getattr(self, "_paint_projected_active", False):
+            return None
+        src = getattr(self, "t_source", None)
+        custom = getattr(self, "_custom_texture", None)
+        if src is None or custom is None or src.currentIndex() != src.count() - 1:
+            return None
+        name = str(custom[0])
+        if not name.startswith("Colour #") or len(name) != 14:
+            return None
+        try:
+            return tuple(int(name[8 + 2 * k:10 + 2 * k], 16) for k in range(3))
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _ptx_swatch_css(rgb) -> str:
+        r, g, b = rgb
+        edge = "#8a8a8a" if r + g + b > 600 else "rgba(0,0,0,0.35)"
+        return (f"QToolButton {{ background: rgb({r},{g},{b}); border: 1px solid {edge}; border-radius: 3px; }}"
+                f"QToolButton:hover {{ border: 2px solid #4a90e2; }}"
+                f"QToolButton:checked {{ border: 3px solid #2f7df6; }}")
 
     def _set_material(self, *a, **k):
         r = super()._set_material(*a, **k)
@@ -190,6 +260,32 @@ class PaintTexturesPart:
             note.setText("Painting with No texture: faces clicked go back to the plain building, 3D models to their "
                          "own texture.")
         return True
+
+    def use_paint_colour(self, rgb) -> bool:
+        """The Paint Bucket paints the plain colour *rgb*: each face clicked next takes it."""
+        rgb = tuple(int(v) for v in list(rgb)[:3])
+        self._ig_default = False  # not No texture any more
+        if getattr(self, "_sample_pick_mode", False) and hasattr(self, "set_sample_pick_mode"):
+            self.set_sample_pick_mode(False, quiet=True)  # the next click paints, it does not copy
+        self._paint_projected_active = False
+        self._set_colour_material(rgb)
+        if getattr(self, "click_mode", None) != "paint" and hasattr(self, "set_mode"):
+            self.set_mode("paint")
+        if self._ptx_list is not None:
+            lst = self._ptx_list
+            lst.blockSignals(True)
+            lst.clearSelection()
+            lst.setCurrentRow(-1)
+            lst.blockSignals(False)
+        self._ptx_sync_none()
+        self.statusBar().showMessage("Painting with colour #%02x%02x%02x: click faces to paint them" % rgb)
+        return True
+
+    def _ptx_more_colours(self):
+        now = self._ptx_colour_now() or (200, 200, 200)
+        c = QtWidgets.QColorDialog.getColor(QtGui.QColor(*now), self, "Paint colour")
+        if c.isValid():
+            self.use_paint_colour((c.red(), c.green(), c.blue()))
 
     def _ptx_use(self, row: int) -> bool:
         sample, piece = self._ptx_entries[row]

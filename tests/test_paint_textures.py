@@ -331,3 +331,39 @@ def test_no_texture_leaves_the_map_alone(win, tmp_path):
     assert win._paint_click(5, 5)
     assert prj.model(gm.id).parts[0].image is not None
     assert "leaves a map" in (getattr(win, "_last_hint", "") or "")
+
+
+def test_the_textures_box_has_plain_colours_to_paint_with(win):
+    """The owner's sketch of 18 December: colours in the empty space under the pictures."""
+    from postterra_sketchmapper.ui.paint_textures import COLOURS
+
+    b = win.project.add_building(Point(0, 0).buffer(4, 16), height=6.0, base_z=0.0)
+    win.project.build_3d()
+    win._after_model_change()
+    win.set_mode("paint")
+    assert win._ptx_colours.isVisibleTo(win) and len(win._ptx_swatches) == len(COLOURS) == 20
+    rgb, btn = win._ptx_swatches[5]  # Brick red
+    btn.click()
+    assert btn.isChecked() and win._ptx_colour_now() == rgb
+    assert win.click_mode == "paint" and win._custom_texture[0] == "Colour #%02x%02x%02x" % rgb
+    assert sum(b.isChecked() for _c, b in win._ptx_swatches) == 1
+    win.use_no_texture()  # another paint: no colour pressed
+    assert not any(b.isChecked() for _c, b in win._ptx_swatches) and win._ptx_none.isChecked()
+    win._ptx_swatches[0][1].click()
+    assert not win._ptx_none.isChecked() and win._ptx_swatches[0][1].isChecked()
+
+
+def test_a_colour_from_the_textures_box_paints_the_wall_clicked(qapp):
+    from shapely.geometry import box as rect
+    from test_single_face_paint import _make_window, _paint_face
+
+    win = _make_window(qapp)
+    b = win.project.add_building(rect(0, 0, 10, 8), 4.0, base_z=0.0)
+    win._after_model_change()
+    win.set_mode("paint")
+    rgb, btn = win._ptx_swatches[14]  # Blue
+    btn.click()
+    assert _paint_face(win, b.id, (5.0, 0.0, 2.0), (0.0, -1.0, 0.0))
+    t = win.project.face_texture_at(b.id, (5.0, 0.0, 2.0), (0.0, -1.0, 0.0))
+    assert t is not None and t.name == "Colour #%02x%02x%02x" % rgb
+    assert tuple(np.asarray(t.image)[0, 0, :3]) == rgb

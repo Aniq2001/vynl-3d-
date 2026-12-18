@@ -2,7 +2,7 @@
 
 The box is the selection's box along its own walls (stretch.pose_angle: a turned building gets a box along its walls,
 not the map's north), in that box's own axes: width along red (x), depth along green (y), height along blue (z).
-Values are typed as sizes in metres, as factors (2 = twice as big) or as percents (50 = half), each axis on its own or
+Values are typed as sizes (in the project's display unit: metres, cm, mm, feet or feet and inches), as factors (2 = twice as big) or as percents (50 = half), each axis on its own or
 kept in proportion. The pivot stays still: a point of the box (a *key* of -1 / 0 / 1 along x, y, z: a corner, the
 middle of a side, the centre, at the bottom, middle or top) or any point picked in the view.
 
@@ -10,12 +10,14 @@ Nothing here knows about the window.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 import numpy as np
 
 from . import cad
 from . import stretch as sg
+from . import units
 
 MODES = ("size", "factor", "percent")
 MODE_LABELS = {"size": "Sizes (m)", "factor": "Factor", "percent": "Percent"}
@@ -66,25 +68,57 @@ def selection_box(prj, bids, mids) -> Box | None:
     return Box(np.asarray(bounds[0], float), np.asarray(bounds[1], float), float(turn))
 
 
-def fmt(value: float, mode: str) -> str:
-    """How a value reads in its field: 10.25 (m), 1.5 (factor), 150 (%)."""
-    v = float(value)
-    if mode == "percent":
-        text = f"{v:.2f}"
-    elif mode == "factor":
-        text = f"{v:.4f}"
-    else:
-        text = f"{v:.3f}"
+UNIT_SHORT = {"m": "m", "cm": "cm", "mm": "mm", "ft": "ft", "ft_in": "ft-in"}
+_UNIT_CHARS = re.compile(r"[a-zA-Z'\"]")
+
+
+def unit_of(prj) -> str:
+    """The project's display unit (units.py), metres when it has none."""
+    return units.normalize_unit(getattr(prj, "display_unit", units.DEFAULT_UNIT))
+
+
+def length_text(metres: float, unit: str = "m") -> str:
+    """A size for a label: 10.000 m, 1000.0 cm, 32.808 ft, 32'-9 3/4"."""
+    unit = units.normalize_unit(unit)
+    if unit in ("m", "ft"):
+        return units.format_length(metres, unit, decimals=3)
+    return units.format_length(metres, unit)
+
+
+def _strip(text: str) -> str:
     text = text.rstrip("0").rstrip(".") if "." in text else text
     return "0" if text in ("-0", "") else text
 
 
-def parse(text: str, mode: str) -> float:
-    """A typed value: a length (10, 10m, 350cm, 30') for sizes, a number for a factor, a number or 150% for a
-    percent. Raises ValueError with a line to show."""
+def fmt(value: float, mode: str, unit: str = "m") -> str:
+    """How a value reads in its field: a size in *unit* without its unit (10.25 m -> 10.25, 33.629 ft; feet and
+    inches as 33'-7 3/4"), a factor (1.5) or a percent (150)."""
+    v = float(value)
+    if mode == "percent":
+        return _strip(f"{v:.2f}")
+    if mode == "factor":
+        return _strip(f"{v:.4f}")
+    unit = units.normalize_unit(unit)
+    if unit == "ft_in":
+        return units.format_length(v, "ft_in")
+    decimals = {"cm": 1, "mm": 0}.get(unit, 3)
+    return _strip(f"{units.to_unit(v, unit):.{decimals}f}")
+
+
+def parse(text: str, mode: str, unit: str = "m") -> float:
+    """A typed value: a size (a bare number is in *unit*; 10m, 350cm, 30', 10'6" say their own), a number for a
+    factor, a number or 150% for a percent. Sizes come back in metres. Raises ValueError with a line to show."""
     raw = str(text or "").strip().replace(",", ".")
     if mode == "size":
-        return float(cad.parse_length(raw))
+        if _UNIT_CHARS.search(raw):
+            return float(cad.parse_length(raw))
+        try:
+            v = float(raw)
+        except ValueError:
+            return float(cad.parse_length(raw))  # its own message: "Type a distance like 5 or 2.5m"
+        if not np.isfinite(v):
+            raise ValueError(f"Can't read \"{text}\"")
+        return float(units.from_unit(v, unit))
     raw = raw.removesuffix("%").strip() if mode == "percent" else raw.lstrip("x×").strip()
     try:
         v = float(raw)
@@ -192,3 +226,61 @@ def scaled_box(box: Box, f, pivot_local) -> Box:
     f, a = np.asarray(f, float).reshape(3), np.asarray(pivot_local, float).reshape(3)
     lo, hi = a + f * (np.asarray(box.lo) - a), a + f * (np.asarray(box.hi) - a)
     return Box(np.minimum(lo, hi), np.maximum(lo, hi), box.turn)
+
+
+def stretch_matrix(box: Box, f, pivot_local) -> np.ndarray:
+    """The 4x4 world transform of a scale by *f* along the box's axes about *pivot_local* (as stretch_items makes)."""
+    m = sg.matrix(np.asarray(f, float).reshape(3), np.asarray(pivot_local, float).reshape(3))
+    return sg.turned(box.turn) @ m @ sg.turned(-box.turn) if box.turn else m
+
+
+def box_lines(box: Box) -> tuple:
+    """(8 world corners, VTK line cells) of the box's 12 edges."""
+    lo, hi = np.asarray(box.lo, float), np.asarray(box.hi, float)
+    corners = np.array([box.to_world([(lo, hi)[i][0], (lo, hi)[j][1], (lo, hi)[k][2]])
+                        for i in (0, 1) for j in (0, 1) for k in (0, 1)])
+    edges = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)]
+    return corners, np.concatenate([[2, a, b] for a, b in edges]).astype(np.int64)
+
+
+GHOST_RING_MAX = 400  # corners of footprints drawn in the ghost at most (more: the box alone)
+
+
+def ghost_shapes(prj, bids, mids, m) -> tuple:
+    """(points, VTK line cells) of the outlines the scaled things would have under world transform *m*: each
+    building's footprint at its foot and its top with its corners joined, each model's box. Empty when there is too
+    much to draw cheaply."""
+    lb, lm = prj.locked_items()
+    pts, cells, used = [], [], 0
+
+    def add(P, segs):
+        base = sum(len(p) for p in pts)
+        pts.append(P)
+        cells.extend([2, base + a, base + b] for a, b in segs)
+
+    for b in prj.buildings:
+        if b.id not in bids or b.id in lb:
+            continue
+        rings = [np.asarray(b.polygon.exterior.coords, float)[:-1, :2]]
+        rings += [np.asarray(r.coords, float)[:-1, :2] for r in b.polygon.interiors]
+        top = max(b.roof_z, b.top_z if b.top_z is not None else b.roof_z)
+        for ring in rings:
+            n = len(ring)
+            used += n
+            if used > GHOST_RING_MAX:
+                return np.zeros((0, 3)), np.zeros(0, np.int64)
+            P = np.vstack([np.column_stack([ring, np.full(n, b.base_z)]), np.column_stack([ring, np.full(n, top)])])
+            segs = [(i, (i + 1) % n) for i in range(n)] + [(n + i, n + (i + 1) % n) for i in range(n)]
+            segs += [(i, n + i) for i in range(n)]
+            add(P, segs)
+    for mo in prj.models:
+        if mo.id not in mids or mo.id in lm:
+            continue
+        lo, hi = mo.bounds()
+        corners, lines = box_lines(Box(np.asarray(lo, float), np.asarray(hi, float)))
+        add(corners, [(int(lines[k + 1]), int(lines[k + 2])) for k in range(0, len(lines), 3)])
+    if not pts:
+        return np.zeros((0, 3)), np.zeros(0, np.int64)
+    P = np.vstack(pts)
+    P = (np.column_stack([P, np.ones(len(P))]) @ np.asarray(m, float).T)[:, :3]
+    return P, np.asarray(cells, np.int64).ravel()

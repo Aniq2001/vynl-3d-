@@ -10,11 +10,21 @@ Heights: with no terrain the strip lies level at the height it is given. Over a 
 (*heights*(xy) says how high the surface is, NaN where there is none) each corner sits just over the surface; when they
 all still lie in one plane (a level or evenly sloping terrain) the strip is a flat face, else it is cut where the
 terrain's triangles meet and lies on each of them (a face that bends, which Paint and the Eraser take as any face).
-Where there is no terrain under a part of the strip, that part lies level at the height given."""
+Where there is no terrain under a part of the strip, that part lies level at the height given.
+
+A loop (a ring road) runs all the way round, mitred at its start too: a face with a hole, and a closed centre line.
+
+What the road was made from stays with it, so that its points can be moved later (ui/geopath_part.py): the face's
+and the centre line's ``source`` is ``face:geopath:`` (``lines:geopath:``) followed by a small JSON record: the
+points and the level height in the model's own coordinates (so Move and Rotate carry them along), the width, whether
+it is a loop, a key shared by the face and its line, and the face's area in plan (a face changed by another tool no
+longer matches it, and is a plain face from then on). The source is saved with the design and undone with it."""
 from __future__ import annotations
 
+import json
 import math
 import re
+import uuid
 
 import numpy as np
 import shapely
@@ -37,6 +47,9 @@ LINE_LIFT = 0.005  # m: the centre line over a strip that bends
 MITRE = 3.0  # a corner sharper than this many half-widths out is cut off
 MAX_POINTS = 200_000  # corners of a strip that bends
 
+FACE_TAG = face_make.SOURCE + "geopath:"
+LINE_TAG = ln.SOURCE + "geopath:"
+
 _WIDTH = re.compile(r"^\s*(.*\S)\s*w\s*$", re.I)
 
 
@@ -56,6 +69,21 @@ def parse_width(text) -> float | None:
     return w
 
 
+def parse_point(text) -> tuple | None:
+    """(x, y, relative) from "10,5" (where it is) or "@5,0" (that far from the last point); a third number (a height)
+    is left out. None for anything else."""
+    s = str(text or "").strip()
+    rel = s.startswith("@")
+    parts = [t.strip() for t in re.split(r"[,;]", s[1:] if rel else s)]
+    if len(parts) not in (2, 3) or not all(parts):
+        return None
+    try:
+        x, y = (float(cad.parse_length(t)) for t in parts[:2])
+    except (cad.CadInputError, ValueError):
+        return None
+    return (x, y, rel) if math.isfinite(x) and math.isfinite(y) else None
+
+
 def parse_length(text) -> float | None:
     """A typed segment length (12, 12m, 850cm), None when *text* is not one."""
     s = str(text or "").strip()
@@ -69,8 +97,9 @@ def parse_length(text) -> float | None:
 
 
 # ---------------------------------------------------------------------------------------------- the path
-def clean_path(points) -> np.ndarray:
-    """(N, 2) plan points of the path without a point twice in a row (nearer than SAME)."""
+def clean_path(points, closed: bool = False) -> np.ndarray:
+    """(N, 2) plan points of the path without a point twice in a row (nearer than SAME); a loop also without its
+    first point again at its end."""
     P = np.asarray(points, float)
     if not P.size:
         return np.zeros((0, 2))
@@ -79,12 +108,18 @@ def clean_path(points) -> np.ndarray:
     for i in range(1, len(P)):
         if float(np.linalg.norm(P[i] - P[keep[-1]])) >= SAME:
             keep.append(i)
-    return P[keep]
+    P = P[keep]
+    if closed and len(P) > 1 and float(np.linalg.norm(P[-1] - P[0])) < SAME:
+        P = P[:-1]
+    return P
 
 
-def path_length(points) -> float:
-    P = clean_path(points)
-    return float(np.linalg.norm(np.diff(P, axis=0), axis=1).sum()) if len(P) > 1 else 0.0
+def path_length(points, closed: bool = False) -> float:
+    P = clean_path(points, closed)
+    if len(P) < 2:
+        return 0.0
+    Q = np.vstack([P, P[:1]]) if closed else P
+    return float(np.linalg.norm(np.diff(Q, axis=0), axis=1).sum())
 
 
 def along(last, aim, length: float):
@@ -97,14 +132,17 @@ def along(last, aim, length: float):
     return a + d / n * float(length)
 
 
-def strip_polygon(points, width: float) -> Polygon:
-    """The path widened to *width*: square ends, mitred corners. A path crossing itself leaves the holes it rings."""
-    P = clean_path(points)
-    if len(P) < 2:
-        raise ValueError("A path needs two points in different places.")
+def strip_polygon(points, width: float, closed: bool = False) -> Polygon:
+    """The path widened to *width*: square ends, mitred corners. A path crossing itself leaves the holes it rings; a
+    loop goes all the way round (the hole in the middle is its inside)."""
+    P = clean_path(points, closed)
+    if len(P) < (3 if closed else 2):
+        raise ValueError("A loop needs three points in different places." if closed else
+                         "A path needs two points in different places.")
     if not (math.isfinite(width) and width > 0):
         raise ValueError("The width has to be more than 0.")
-    shape = LineString(P).buffer(width / 2.0, cap_style="flat", join_style="mitre", mitre_limit=MITRE)
+    line = shapely.LinearRing(P) if closed else LineString(P)
+    shape = line.buffer(width / 2.0, cap_style="flat", join_style="mitre", mitre_limit=MITRE)
     parts = [g for g in shapely.get_parts(shape) if isinstance(g, Polygon) and not g.is_empty]
     if not parts:
         raise ValueError("This path has no area.")
@@ -307,10 +345,12 @@ def _draped(poly, heights, z: float, lift: float, step: float) -> tuple:
     return V, F, shapely.boundary(np.array([g for g, _t in pieces], dtype=object))
 
 
-def _centre(P, edges, zs) -> np.ndarray:
-    """The centre line, with a corner wherever it crosses *edges* (the drape's pieces' sides), on the surface."""
+def _centre(P, edges, zs, closed: bool = False) -> np.ndarray:
+    """The centre line, with a corner wherever it crosses *edges* (the drape's pieces' sides), on the surface (a loop:
+    without its start again at the end)."""
     out = [P[:1]]
-    for a, b in zip(P, P[1:]):
+    Q = np.vstack([P, P[:1]]) if closed else P
+    for a, b in zip(Q, Q[1:]):
         ts = [1.0]
         if edges is not None:
             hits = shapely.get_coordinates(shapely.intersection(LineString([a, b]), edges))
@@ -322,6 +362,8 @@ def _centre(P, edges, zs) -> np.ndarray:
         out.append(a + ts[:, None] * (b - a))
     xy = np.vstack(out)
     xy = xy[np.concatenate([[True], np.linalg.norm(np.diff(xy, axis=0), axis=1) > 1e-6])]
+    if closed and len(xy) > 1 and float(np.linalg.norm(xy[-1] - xy[0])) <= 1e-6:
+        xy = xy[:-1]
     C = _with_z(xy, zs)
     C[:, 2] += LINE_LIFT
     return C
@@ -329,14 +371,16 @@ def _centre(P, edges, zs) -> np.ndarray:
 
 # ---------------------------------------------------------------------------------------------- the strip
 def make_strip(points, width: float = DEFAULT_WIDTH, heights=None, z: float = 0.0, lift: float = LIFT,
-               step: float = STEP, color=face_make.COLOUR) -> dict:
-    """The strip of the path *points* (plan), *width* wide: {"polygon" (plan), "plane" and "flat" (its polygon in the
-    plane) when it is flat, else "parts" (a surface that bends), "centre" (N, 3), "length", "area"}."""
-    P = clean_path(points)
-    poly = strip_polygon(P, width)
+               step: float = STEP, color=face_make.COLOUR, closed: bool = False) -> dict:
+    """The strip of the path *points* (plan), *width* wide (*closed*: a loop): {"polygon" (plan), "plane" and "flat"
+    (its polygon in the plane) when it is flat, else "parts" (a surface that bends), "centre" (N, 3), "length",
+    "area", and what it was made from: "points", "z", "width", "closed"}."""
+    P = clean_path(points, closed)
+    poly = strip_polygon(P, width, closed)
     zs = surface_z(heights, z, lift)
     lifted = [_with_z(np.asarray(r.coords)[:-1], zs) for r in (poly.exterior, *poly.interiors)]
-    out = {"polygon": poly, "length": path_length(P), "area": float(poly.area), "width": float(width)}
+    out = {"polygon": poly, "length": path_length(P, closed), "area": float(poly.area), "width": float(width),
+           "points": P, "z": float(z), "closed": bool(closed)}
     V = F = edges = None
     if heights is None:
         plane = face_make.plane_of(lifted[0])
@@ -350,23 +394,138 @@ def make_strip(points, width: float = DEFAULT_WIDTH, heights=None, z: float = 0.
         out.update(plane=plane, flat=flat, centre=np.column_stack([P, cz]))
         return out
     out.update(plane=None, parts=[MeshPart(vertices=V, faces=F, color=color, name="face")],
-               centre=_centre(P, edges, zs))
+               centre=_centre(P, edges, zs, closed))
     return out
 
 
-def add_strip(prj, s: dict) -> tuple:
-    """(face model, centre line model) of make_strip's answer *s*, added to *prj* (no undo step of their own)."""
+def add_strip(prj, s: dict, key: str | None = None) -> tuple:
+    """(face model, centre line model) of make_strip's answer *s*, added to *prj* (no undo step of their own), each
+    with the record of what it was made from (*key*: the one they share; a new one when None)."""
     if s["plane"] is not None:
         face = face_make.add_face(prj, s["plane"], s["flat"], name=NAME)
     else:
         face = prj._add_geo_model(NAME, s["parts"], face_make.SOURCE)
-    line = ln.add_lines(prj, [(s["centre"], False)], name=LINE_NAME)
+    line = ln.add_lines(prj, [(s["centre"], s.get("closed", False))], name=LINE_NAME)
+    key = key or uuid.uuid4().hex[:12]
+    face.source = FACE_TAG + _record_text(face, s, key)
+    line.source = LINE_TAG + _record_text(line, s, key)
     return face, line
 
 
 def add_geopath(prj, points, width: float = DEFAULT_WIDTH, heights=None, z: float = 0.0, lift: float = LIFT,
-                step: float = STEP) -> tuple:
+                step: float = STEP, closed: bool = False) -> tuple:
     """(the strip's face model, its centre line model, make_strip's answer), added to *prj* (no undo step of their
     own)."""
-    s = make_strip(points, width, heights, z, lift, step)
+    s = make_strip(points, width, heights, z, lift, step, closed=closed)
     return (*add_strip(prj, s), s)
+
+
+# ---------------------------------------------------------------------------------------------- what a road remembers
+def _record_text(m, s: dict, key: str) -> str:
+    P = np.column_stack([s["points"], np.full(len(s["points"]), s["z"])])
+    local = (np.column_stack([P, np.ones(len(P))]) @ np.linalg.inv(np.asarray(m.matrix, float)).T)[:, :3]
+    rec = {"v": 1, "key": key, "w": round(float(s["width"]), 6), "loop": bool(s["closed"]),
+           "p": np.round(local, 5).tolist(), "a": round(float(s["area"]), 4)}
+    return json.dumps(rec, separators=(",", ":"))
+
+
+def plan_area(m) -> float:
+    """How much ground the model's triangles cover, counted once each (in plan)."""
+    V, F = m.world_mesh()
+    if not len(F):
+        return 0.0
+    T = np.asarray(V, float)[np.asarray(F, np.int64)][:, :, :2]
+    a, b = T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
+    return float(np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]).sum() / 2.0)
+
+
+_kept: dict = {}  # (source, parts, matrix) -> record: asked at each selection and redraw
+
+
+def record_of(m) -> dict | None:
+    """What the road model *m* (its face or its centre line) was made from, in the design's coordinates: {"key",
+    "kind" ("face" or "line"), "points" (N, 2), "z", "width", "closed"}; None when it is no road, or a face another
+    tool has changed since."""
+    src = str(getattr(m, "source", "") or "")
+    if not src.startswith((FACE_TAG, LINE_TAG)):
+        return None
+    k = (src, tuple(id(p) for p in m.parts), np.asarray(m.matrix, float).tobytes())
+    if k not in _kept:
+        if len(_kept) > 200:
+            _kept.clear()
+        _kept[k] = (list(m.parts), _record_of(m, src))  # (the parts held: their ids stay theirs)
+    got = _kept[k][1]
+    return None if got is None else {**got, "points": got["points"].copy()}
+
+
+def _record_of(m, src) -> dict | None:
+    kind = "face" if src.startswith(FACE_TAG) else "line"
+    try:
+        rec = json.loads(src[len(FACE_TAG if kind == "face" else LINE_TAG):])
+        P = np.asarray(rec["p"], float).reshape(-1, 3)
+        width, closed, key = float(rec["w"]), bool(rec["loop"]), str(rec["key"])
+    except (ValueError, KeyError, TypeError):
+        return None
+    if len(P) < (3 if closed else 2) or not np.all(np.isfinite(P)) or not (MIN_WIDTH <= width <= MAX_WIDTH):
+        return None
+    W = (np.column_stack([P, np.ones(len(P))]) @ np.asarray(m.matrix, float).T)[:, :3]
+    if kind == "face":
+        try:
+            area = float(rec["a"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if abs(plan_area(m) - area) > 1e-3 * max(area, 1.0):
+            return None  # changed by another tool (scaled, cut, a side erased): a plain face now
+    return {"key": key, "kind": kind, "points": W[:, :2], "z": float(W[:, 2].mean()), "width": width,
+            "closed": closed}
+
+
+def road_of(prj, mids) -> dict | None:
+    """The one road the models *mids* belong to (its face, maybe its centre line too): its face's record with "face"
+    and "line" (model ids; "line" None when it is gone); None when they are not one road with its face."""
+    recs = [(m, record_of(m)) for m in (prj.model(i) for i in mids) if m is not None]
+    keys = {r["key"] for _m, r in recs if r is not None}
+    if not recs or len(keys) != 1 or any(r is None for _m, r in recs):
+        return None
+    key = keys.pop()
+    face = line = None
+    for m in prj.models:
+        src = str(m.source or "")
+        if src.startswith(FACE_TAG) or src.startswith(LINE_TAG):
+            r = record_of(m)
+            if r is not None and r["key"] == key:
+                if r["kind"] == "face" and face is None:
+                    face = (m, r)
+                elif r["kind"] == "line" and line is None:
+                    line = m
+    if face is None:
+        return None
+    return dict(face[1], face=face[0].id, line=None if line is None else line.id)
+
+
+def move_point(points, i: int, xy) -> np.ndarray:
+    P = np.array(points, float)
+    P[int(i)] = np.asarray(xy, float)[:2]
+    return P
+
+
+def insert_point(points, k: int, closed: bool) -> tuple:
+    """(new points, its number): a point in the middle of side *k* (from point k to the next)."""
+    P = np.asarray(points, float)
+    a, b = P[k], P[(k + 1) % len(P)] if closed else P[k + 1]
+    return np.insert(P, k + 1, (a + b) / 2.0, axis=0), k + 1
+
+
+def remove_point(points, i: int, closed: bool) -> np.ndarray:
+    """Without point *i*; ValueError when the road would be too short (2 points, a loop 3)."""
+    P = np.delete(np.asarray(points, float), int(i), axis=0)
+    if len(clean_path(P, closed)) < (3 if closed else 2):
+        raise ValueError("A loop keeps three points at least" if closed else "A road keeps two points at least")
+    return P
+
+
+def sides(points, closed: bool) -> np.ndarray:
+    """The middle of each side, where a point can be added."""
+    P = np.asarray(points, float)
+    Q = np.vstack([P, P[:1]]) if closed else P
+    return (Q[:-1] + Q[1:]) / 2.0

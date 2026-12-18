@@ -25,6 +25,8 @@ Auto-sync commits every 5 minutes and live update ships each commit to installed
 - 12-18 later: the whole map copied (a click on the map) now pastes on walls too: a wall takes the photo of its
   building's place (`map_piece.piece_for_face` / `_place_triangles`). The Textures box (`ui/paint_textures.py`) has
   No texture first: `use_no_texture` turns on IngePaint's Default, so faces clicked lose their paint.
+  On a 3D model Default takes the part's picture off (plain wall colour; Ctrl the whole model, Shift every copy;
+  a group: its models too) — `IngePaint._ig_default_on_model`, `_paint_group`. Maps and photos are left alone.
   Tests: `tests/test_map_piece.py`.
 
 ## Done, 2026-12-18, by Claude (icon styles session): the tool icons redrawn to look like SketchUp's

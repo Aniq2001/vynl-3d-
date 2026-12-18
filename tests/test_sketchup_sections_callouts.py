@@ -430,6 +430,7 @@ def test_ui_text_callout_two_click_leader_rendering_edit_and_undo(win, monkeypat
         return text, True
 
     monkeypatch.setattr(QtWidgets.QInputDialog, "getText", staticmethod(fake_get_text))
+    monkeypatch.setattr(QtWidgets.QInputDialog, "getMultiLineText", staticmethod(fake_get_text))  # (inge_annotate)
 
     win.set_mode("text")
     assert win._text_at(200, 200)  # Click 1: captures anchor and enters pending leader placement

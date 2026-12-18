@@ -57,8 +57,8 @@ def _corner_colours(prj: Project, bid: int) -> dict:
     return out
 
 
-def _sorted_uv(prj: Project, bid: int) -> np.ndarray:
-    got = _drawn(prj, bid)
+def _sorted_uv(prj: Project, bid: int, kind: str = "roof") -> np.ndarray:
+    got = _drawn(prj, bid, kind)
     UV = np.round(np.vstack([g[1] for g in got]), 6) + 0.0  # -0.0 and 1e-16 sort as 0
     return UV[np.lexsort((UV[:, 1], UV[:, 0]))]
 
@@ -394,3 +394,68 @@ def test_a_closed_group_takes_the_piece_on_its_plain_faces(window):
     assert not mp.is_pinned(prj.building_face_textures[b.id][_roof_key(prj, b.id)])
     assert len(_glued(prj, b.id)) == len(prj.building_face_keys(b.id)) - 1
     assert len(_glued(prj, other.id)) == len(prj.building_face_keys(other.id))
+
+
+# --------------------------------------------------------------------------- Position Texture keeps the piece glued
+_BARY = np.array([[2 / 3, 1 / 6, 1 / 6], [1 / 6, 2 / 3, 1 / 6], [1 / 6, 1 / 6, 2 / 3], [1 / 3, 1 / 3, 1 / 3]])
+
+
+def _face_colours(prj, bid, kind, image_of=None) -> np.ndarray:
+    """The colours drawn at a few points inside each triangle of *kind* faces of building *bid* (in mesh order)."""
+    out = []
+    for P, UV, img in _drawn(prj, bid, kind):
+        if image_of is not None and not image_of(img):
+            continue
+        for k in range(0, len(UV), 3):
+            for w in _BARY:
+                out.append(_colour_at(img, w @ UV[k:k + 3]))
+    return np.array(out)
+
+
+def _face_hit(prj, bid, fk, kind):
+    T = mp.face_triangles(prj, bid, [fk])
+    n = np.cross(T[0, 1] - T[0, 0], T[0, 2] - T[0, 0])
+    return {"bid": bid, "mid": None, "pos": T[0].mean(axis=0), "normal": n / np.linalg.norm(n), "face_key": fk,
+            "roof": False}
+
+
+@pytest.mark.parametrize("kind", ["roof", "walls"])
+def test_position_texture_keeps_the_piece_glued(window, kind):
+    win, gm, b = window
+    prj = win.project
+    piece = mp.copy_piece(gm, (-20.0, -20.0, 20.0, 20.0), project=prj)  # four colours: where it lies shows
+    fk = next(k for k, kd in prj.building_face_keys(b.id) if kd == kind)
+    mp.paste_on_face(prj, b.id, fk, piece)
+    prj.move_items([b.id], [], 31.0, -17.0)
+    prj.rotate_items([b.id], [], 40.0)
+    win._after_model_change()
+    is_piece = (lambda img: img.shape == piece.image.shape) if kind == "walls" else None
+    before = _face_colours(prj, b.id, kind, is_piece)
+
+    assert win.begin_texture_position(_face_hit(prj, b.id, fk, kind)) is True
+    st = win._texpos_state
+    assert st["face_key"] == fk and st.get("glue") is not None
+    st["dirty"] = True  # applied as the pins stand: the same picture in the same place
+    assert win.finish_texture_position() is True
+    tex = prj.building_face_textures[b.id][fk]
+    assert mp.is_pinned(tex) and tex.image is not piece.image
+    is_new = (lambda img: img is tex.image or np.shares_memory(img, tex.image))
+    after = _face_colours(prj, b.id, kind, is_new)
+    assert len(after) == len(before)
+    assert np.mean(np.abs(after - before).max(axis=1) < 40) > 0.9  # the same colours (bar a seam pixel)
+
+    # a pin moved: the picture moves on the face, and the face keeps it when the building moves again
+    assert win.begin_texture_position(_face_hit(prj, b.id, fk, kind)) is True
+    p0 = win._texpos_state["pin_state"].pins_2d[0]
+    assert win.drag_texture_pin(0, (p0[0] + 1.5, p0[1] + 0.5)) is True
+    assert win.finish_texture_position() is True
+    tex2 = prj.building_face_textures[b.id][fk]
+    assert mp.is_pinned(tex2)
+    uv_before = _sorted_uv(prj, b.id, kind)
+    prj.move_items([b.id], [], -50.0, 8.0)
+    prj.rotate_items([b.id], [], -75.0)
+    assert np.allclose(_sorted_uv(prj, b.id, kind), uv_before, atol=1e-6)
+    win.undo()
+    win.undo()
+    win.undo()  # the pin move, then the first apply: the piece as it was pasted
+    assert prj.building_face_textures[b.id][fk].image is tex.image

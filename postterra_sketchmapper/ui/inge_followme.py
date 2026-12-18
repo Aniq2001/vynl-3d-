@@ -64,8 +64,8 @@ class IngeFollowMe:
             self._own_preview()
             self._ig_fm_path_show(st)
 
-    def _ig_fm_edge(self, x, y, st):
-        """The edge (a, b) under the mouse, not in the profile's plane."""
+    def _ig_edge_under(self, x, y):
+        """The straight edge (a, b) under the mouse: of a building, a drawn 3D line, or a line drawn on a face."""
         hit = self._model_hit(x, y)
         on = self._er_on_edge(x, y, hit, outline=False)
         seg = None
@@ -91,8 +91,14 @@ class IngeFollowMe:
                 return None
             seg = (edge[1], edge[2], None)
         a, b = np.asarray(seg[0], float), np.asarray(seg[1], float)
-        if _same(a, b):
+        return None if _same(a, b) else (a, b)
+
+    def _ig_fm_edge(self, x, y, st):
+        """The edge (a, b) under the mouse, not in the profile's plane."""
+        seg = self._ig_edge_under(x, y)
+        if seg is None:
             return None
+        a, b = seg
         shape = st["shape"]
         n, o = np.asarray(shape.normal, float), np.asarray(shape.anchor, float)
         if abs(float((a - o) @ n)) < 1e-6 and abs(float((b - o) @ n)) < 1e-6:

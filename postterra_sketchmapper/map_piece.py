@@ -265,6 +265,24 @@ def fit_on(project, bid: int, keys) -> tuple | None:
     return (1.0 / w, 0.0, -float(s0) / w, 0.0, 1.0 / h, -float(t0) / h), (w, h)
 
 
+def frame_to_face(project, bid: int, keys, to_st) -> np.ndarray | None:
+    """(2, 3) affine from the metres of faces *keys* of building *bid* in the building's own frame (as pinned uv
+    are laid) to other coordinates of those faces, *to_st*((n, 3) points) -> (n, 2), such as the ones the Position
+    Texture tool works in. None when the faces are not there."""
+    T = face_triangles(project, bid, keys)
+    if not len(T):
+        return None
+    P = T.reshape(-1, 3)
+    L = _local_st(project, T, np.full(len(T), int(bid)))
+    W = np.asarray(to_st(P), float)
+    A = np.column_stack([L, np.ones(len(L))])
+    sol, *_ = np.linalg.lstsq(A, W, rcond=None)
+    g = sol.T
+    if not np.all(np.isfinite(g)) or abs(float(np.linalg.det(g[:, :2]))) < 1e-12:
+        return None
+    return g
+
+
 def paste_on_face(project, bid: int, face_key: str, piece, name: str | None = None, *, checkpoint: bool = True,
                   include_merged: bool = True):
     """Lay *piece* (a MapPiece, or a picture) over the face *face_key* of building *bid*, fitted to it and glued to

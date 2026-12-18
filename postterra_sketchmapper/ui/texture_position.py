@@ -25,6 +25,7 @@ from ..automodel import tiled_for_world_uv
 from ..outlines import WALL
 from ..project import SurfaceTexture
 from ..texture_uv import (
+    DEFAULT_SOURCE_UVS,
     QUAD_RING_ORDER,
     PinState,
     apply_fixed_pin_drag,
@@ -228,6 +229,8 @@ class TexturePositionTools:
                 self._texpos_set_status("Building is on a locked layer: unlock it to position its texture")
                 return False
             state = self._texpos_setup_building(bid, resolved["surface"], resolved.get("hit"))
+            if state is not None:
+                state = self._texpos_glue(state)
         else:
             mid = int(resolved["mid"])
             if mid in locked_m:
@@ -504,6 +507,38 @@ class TexturePositionTools:
             if tex is not None and getattr(tex, "image", None) is not None:
                 return k
         return "walls"
+
+    def _texpos_glue(self, st: dict) -> dict:
+        """A face wearing a map piece glued to its building (map_piece.py): the pins start where the piece lies now,
+        and what the pins place stays glued, so moving the building afterwards keeps it."""
+        from .. import map_piece as mp
+
+        tex, fk = st.get("orig_tex"), st.get("face_key")
+        if not fk or not mp.is_pinned(tex):
+            return st
+        if st.get("plane_mode") == "roof_plane":
+            def to_st(P):
+                return P[:, :2]
+        else:
+            u_axis, base_z = np.asarray(st["u_axis"], float), float(st["base_z"])
+
+            def to_st(P):
+                return np.column_stack([P @ u_axis, P[:, 2] - base_z])
+        g = mp.frame_to_face(self.project, st["bid"], st.get("merged_keys") or [fk], to_st)
+        a = np.asarray(tex.pinned, float).reshape(2, 3)
+        try:
+            back = np.linalg.inv(a[:, :2])
+        except np.linalg.LinAlgError:
+            return st
+        if g is None:
+            return st
+        pins = []
+        for uv in DEFAULT_SOURCE_UVS:  # where each corner of the picture lies on the face now
+            local = back @ (np.asarray(uv, float) - a[:, 2])
+            pins.append(tuple(float(v) for v in g[:, :2] @ local + g[:, 2]))
+        st["pin_state"] = PinState(fixed_mode=True, pins_2d=tuple(pins))
+        st["glue"] = g
+        return st
 
     def _texpos_setup_building(self, bid: int, surface: str, hit: dict | None) -> dict | None:
         prj = self.project
@@ -866,8 +901,13 @@ class TexturePositionTools:
                 out_px=out_px,
                 repeat=True,
             )
-            rolled = tiled_for_world_uv(warped, s0, t0, w_m, h_m)
-            tex = SurfaceTexture(rolled, w_m, h_m, st["tex_name"])
+            g = st.get("glue")
+            if g is not None:  # a map piece glued to its building stays glued, now placed by the pins
+                pinned = np.vstack([(g[0] - np.array([0.0, 0.0, s0])) / w_m, (g[1] - np.array([0.0, 0.0, t0])) / h_m])
+                tex = SurfaceTexture(warped, w_m, h_m, st["tex_name"], tuple(float(v) for v in pinned.ravel()))
+            else:
+                rolled = tiled_for_world_uv(warped, s0, t0, w_m, h_m)
+                tex = SurfaceTexture(rolled, w_m, h_m, st["tex_name"])
             face_key = st.get("face_key")
             if face_key:
                 slot = prj.building_face_textures.setdefault(bid, {})

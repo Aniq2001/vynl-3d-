@@ -6149,7 +6149,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             self._pg_clear(render=False)
         if hasattr(self, "_pp_clear"):
             self._pp_clear()
-        for name in ("preview", "preview_active", "preview_label"):
+        for name in ("preview", "preview_active", "preview_label", "preview_pins"):  # (pins: ui/line_pins.py)
             self.plotter.remove_actor(name, render=False)
         self._preview_alignment = None
         self._preview_kept = None

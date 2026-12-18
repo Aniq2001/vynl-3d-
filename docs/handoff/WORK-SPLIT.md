@@ -3,6 +3,12 @@
 Read this first, and write your line here before you edit. One writer per file at a time.
 Auto-sync commits every 5 minutes and live update ships each commit to installed copies, so every save must leave the app working.
 
+## Being built now, 2026-12-18, by Claude (line pins session): every new line shows a start pin and a finish pin
+- New `ui/line_pins.py` (mixin `LinePins`, in `ui/more_tools.PARTS`) and `tests/test_line_pins.py`. One-line hooks in
+  `ui/inge_line.py` (`_il_add`, `_il_show`), `ui/more_drawing.py` (`_md_finish_line`, `_md_show_line`), `gui.py`
+  (`_cancel_drawing` drops `preview_pins`) and `line_erase.erase_piece` (keeps the source). Lines the Line / 3D Line
+  tools make get `source = "lines:drawn"`; their corner points show as round dots inside the line's own actor.
+
 ## Done, 2026-12-18, by Claude (map piece session): copy a piece of the map, paste it on faces, it stays when moved
 - `map_piece.py` (no Qt) and `ui/map_piece_tool.py` (tool Copy Map Piece, mode `mappiece`, MAPPIECE). Paint Bucket
   Alt+click on the map now copies the piece clicked (a roof: the patch of one colour); clicking a face pastes it.

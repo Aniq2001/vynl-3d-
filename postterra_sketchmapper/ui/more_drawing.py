@@ -1035,6 +1035,7 @@ class MoreDrawing:
 
     def _md_show_line(self, to=None, axis=None):
         pts = self._md_state["pts"]
+        self._lp_preview(list(pts) + ([] if to is None else [to]))  # start / finish pins (ui/line_pins.py)
         if to is None:
             line = np.array(pts if len(pts) > 1 else [pts[0], pts[0]])
             self._show_preview([line], [pts[-1]], [f"{len(pts)} point" + ("s" if len(pts) > 1 else "")])
@@ -1129,6 +1130,7 @@ class MoreDrawing:
                 return
             if got is None:
                 m = lines3d.add_lines(prj, [(np.array(st["pts"]), closed)])
+                m.source = lines3d.DRAWN  # its start and finish pins stay shown (ui/line_pins.py)
                 runs = lines3d.runs_of(m)
                 size = sum(lines3d.run_length(*r) for r in runs)
                 text = f"3D line made · {self._md_len(size)} long" + (" · closed, but not flat: no face" if closed

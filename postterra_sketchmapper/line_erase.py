@@ -387,7 +387,7 @@ def erase_piece(prj, mid: int, q) -> bool:
     left = [run for x, run in enumerate(runs) if x != r] + [(c, False) for c in rest if len(c) > 1]
     with _OneStep(prj):
         if left:
-            ln.swap_models(prj, [m.id], [ln.line_parts(left, ln._colour(m))])
+            ln.swap_models(prj, [m.id], [ln.line_parts(left, ln._colour(m))], source=m.source)  # (keeps its pins)
         else:
             prj.remove_items([], [m.id])
         prj.mark_changed()

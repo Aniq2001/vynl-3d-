@@ -244,6 +244,7 @@ class IngeLine:
             self._hint(START)
             return
         m = lines3d.add_lines(prj, [(np.array(pts), False)])
+        m.source = lines3d.DRAWN  # its start and finish pins stay shown (ui/line_pins.py)
         del prj._undo[before + 1:]  # one step: the piece
         st["mids"].append(old)
         st["pts"], st["mid"], st["lock"] = pts, m.id, None
@@ -321,6 +322,7 @@ class IngeLine:
         pts = self._il["pts"]
         up = np.array([0.0, 0.0, max(0.0, float(self._ground_overlay_z(float(pts[0][2]), 0.002)) - float(pts[0][2]))])
         last = pts[-1] + up  # (drawn just over a ground photo)
+        self._lp_preview([q + up for q in pts] + ([] if to is None else [to + up]))  # start / finish pins
         if to is None:
             self._show_preview([np.array([last, last])], [last], [""])
             return

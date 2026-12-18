@@ -33,6 +33,7 @@ from .inge_tools import IngeTools
 from .inge_paint import IngePaint
 from .paint_textures import PaintTexturesPart
 from .inge_line import IngeLine
+from .line_pins import LinePins
 from .inge_rect import IngeRect
 from .inge_round import IngeRound
 from .inge_move import IngeMove
@@ -51,7 +52,7 @@ from .photo_layers import PhotoLayers
 
 log = logging.getLogger(__name__)
 
-PARTS: tuple = (TerrainPlatformPart, IngeTools, IngeLine, IngeRect, IngeRound, IngeMove, IngeTape, IngeEraser, IngeSelect, IngeOffset, IngeFollowMe, IngeProtractor, IngeAnnotate, IngeSection, IngeAngleDim, IngeText3D, IngeSolid, IngePaint, PaintTexturesPart, PhotoLayers, SectionBoxPart, GuidePointPart, MapPiecePart, GeoPathPart, FilletPart, Batch5Part,
+PARTS: tuple = (TerrainPlatformPart, IngeTools, IngeLine, LinePins, IngeRect, IngeRound, IngeMove, IngeTape, IngeEraser, IngeSelect, IngeOffset, IngeFollowMe, IngeProtractor, IngeAnnotate, IngeSection, IngeAngleDim, IngeText3D, IngeSolid, IngePaint, PaintTexturesPart, PhotoLayers, SectionBoxPart, GuidePointPart, MapPiecePart, GeoPathPart, FilletPart, Batch5Part,
                 ScaleManagerPart, SimpleTools, MoreFiles, ScanSettings, MeasureMakeTools, MoreMaterials, ScanTools, MoreSheets,
                 MoreRealism, FileExtras, PanelExtras)  # the window parts with an entry point, in menu order
 ENTRY_POINTS: tuple = (

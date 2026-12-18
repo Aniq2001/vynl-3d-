@@ -22,6 +22,7 @@ from .modeling import arc_steps
 
 PART_NAME = "3D lines"
 SOURCE = "lines:"
+DRAWN = SOURCE + "drawn"  # a line the Line or 3D Line tool drew: it shows its start and finish pins (ui/line_pins.py)
 MAX_PIECES = 4000  # in one part (compact.py thins out parts of more than 5,000 triangles: a line part never gets there)
 SAME = 1e-4  # m: two ends this close are one point
 MEET = 2e-3  # m: lines passing this close to each other meet

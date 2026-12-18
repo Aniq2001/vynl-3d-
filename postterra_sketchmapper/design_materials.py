@@ -332,13 +332,13 @@ def _same_triangles(a, b) -> bool:
 def unpainted(part, colour=None):
     """Model part *part* as it looked before it was first painted (its own texture from the file); the part itself
     when it was never painted. A part whose shape was changed since it was painted cannot take its old picture back:
-    it takes its old colour (else *colour*) plain."""
+    it takes its own colour (else *colour*) plain."""
     o = getattr(part, "orig", None)
     if o is None:
         return part
     if _same_triangles(part, o):
         return o
-    if o.image is None and o.color is not None:
+    if o.color is not None:  # its own colour (a textured part's colour is its picture's)
         colour = o.color
     rgb = tuple(int(c) for c in (colour if colour is not None else (200, 200, 200))[:3])
     return replace(part, uv=None, image=None, color=rgb, orig=None)

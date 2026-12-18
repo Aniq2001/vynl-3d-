@@ -8,9 +8,9 @@ Auto-sync commits every 5 minutes and live update ships each commit to installed
   eraser, red/green/blue axes; outlines stay the theme colour (currentColor) so light and dark both read.
 - `tools/draw_tool_icons.py` draws all 56 tool icons (with fillet, guide-point, geopath, terrain-platform) from parts with a role (face, act, pencil...) and one colour table
   (ROLES). New icon: add it to TOOLS there and run `python tools/draw_tool_icons.py`. File names did not change.
-- Left as they were: the panel icons (Tabler: list-tree, palette, sun, components...), shared with the side panels.
-  The tool bar's Sun (`gui.py`, sun_act) and the Large Tool Set's Make Component use their own `su-sun` and
-  `su-make-component` instead (58 icons in all).
+- The tool bar's Sun (`gui.py`, sun_act) and the Large Tool Set's Make Component use their own `su-sun` and
+  `su-make-component`; the side panel buttons (`ui/tray.py` PANELS and scene_act) use `panel-*` (73 icons in all).
+  The old plain Tabler files (list-tree, palette, sun, components...) stay for the menus and other places using them.
 
 ## Done, 2026-12-17, by Claude (second session): IngeTrazo's tools first, and batch 5
 The owner finds the app hard to use because it shows too much. Keep the everyday tools short; new extras go under More.

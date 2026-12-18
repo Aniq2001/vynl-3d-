@@ -107,6 +107,8 @@ class ClickDrags:
             self._pg_clear(render=False)
         self.plotter.render()
         self.statusBar().showMessage("Cancelled: nothing changed")
+        if hasattr(self, "_ig_drag_done"):
+            self._ig_drag_done(d)  # a cancelled move ends its Ctrl copying too (ui/inge_move.py)
         return True
 
     # ------------------------------------------------------------------ the mouse (gui._on_left_press / move / release)

@@ -15,6 +15,9 @@ def drag(win, a, b):
     move(win, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
     move(win, b)
     event(win, "LeftButtonReleaseEvent", b)
+    if win._drag_held():  # IngeTrazo's Move: letting go keeps it on the mouse, the next click puts it down
+        event(win, "LeftButtonPressEvent", b)
+        event(win, "LeftButtonReleaseEvent", b)
 
 
 def verts(win, bid):

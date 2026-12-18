@@ -11,7 +11,8 @@ Auto-sync commits every 5 minutes and live update ships each commit to installed
 - A function that moves a building some new way must compose its frame (`map_piece.composed`), or a pasted piece slides.
 - As IngeTrazo's Paint (the owner, 12-18): copying a face with a piece takes the piece; Ctrl / Ctrl+Shift / Shift
   and a closed group paste it on the matching faces (`MapPiecePart.paste_map_piece_on`). `inge_paint._ig_tex_key`: pieces
-  match by name. Known: Position Texture (4 pins) on a pasted piece makes it an ordinary texture again.
+  match by name. Position Texture (4 pins) on a pasted piece starts the pins where it lies and keeps it glued
+  (`TexturePositionTools._texpos_glue`, `map_piece.frame_to_face`).
   Tests: `tests/test_map_piece.py`.
 
 ## Done, 2026-12-18, by Claude (icon styles session): the tool icons redrawn to look like SketchUp's

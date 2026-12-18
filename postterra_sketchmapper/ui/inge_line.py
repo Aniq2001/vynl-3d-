@@ -185,7 +185,7 @@ class IngeLine:
             return np.asarray(p, float), axis, bool(closes)
         anchor = None if base is None else np.array([base[0], base[1], g[2]], float)
         xy = np.asarray(self._cad_xy(g[:2], anchor, (x, y))[0], float)[:2]  # the same snaps as the Polygon had
-        z = float(pts[0][2]) if pts else self._flat_z((float(xy[0]), float(xy[1])))
+        z = float(pts[0][2]) if pts else self._flat_z((float(xy[0]), float(xy[1])))  # as flat faces are
         p = np.array([xy[0], xy[1], z], float)
         if len(pts) >= 3 and self._il_near(pts[0], p, x, y):
             return np.asarray(pts[0], float), None, True
@@ -234,6 +234,15 @@ class IngeLine:
         prj.checkpoint()
         if old is not None:
             prj.remove_models([old])
+        got = self._il_auto_face(pts)
+        if got is not None:  # it closed a loop with lines or faces already there, or cut a face: the line ends
+            del prj._undo[before + 1:]
+            self._il = None
+            self._cancel_drawing()
+            self._md_done(got["faces"], {"face": "Face made", "cut": "Face made, cut out of the one round it",
+                                         "split": "The line cut the face in two"}.get(got["what"], "Face made"))
+            self._hint(START)
+            return
         m = lines3d.add_lines(prj, [(np.array(pts), False)])
         del prj._undo[before + 1:]  # one step: the piece
         st["mids"].append(old)
@@ -246,6 +255,19 @@ class IngeLine:
         size = float(np.linalg.norm(pts[-1] - pts[-2]))
         self.statusBar().showMessage(f"Line {self._md_len(size)} · {len(pts) - 1} piece"
                                      f"{'s' if len(pts) > 2 else ''} · click the start to close it into a face")
+
+    def _il_auto_face(self, pts):
+        """face_make.auto_face for the line so far (no undo step): a dict when it made or cut a face, else None."""
+        from .. import face_make
+
+        if len(pts) < 2:
+            return None
+        hidden = self._hidden_now()[1] | set(self.outside_context()[1])
+        try:
+            got = face_make.auto_face(self.project, np.array(pts, float), False, hidden)
+        except Exception:  # noqa: BLE001 (no face: the piece stays a line)
+            return None
+        return None if got is None or got.get("what") == "there" else got
 
     def _il_close(self):
         """The click on the start: the pieces become a face (one undo step); the next click starts a new line."""
@@ -297,11 +319,13 @@ class IngeLine:
 
     def _il_show(self, to=None, axis=None, closes=False):
         pts = self._il["pts"]
-        last = pts[-1]
+        up = np.array([0.0, 0.0, max(0.0, float(self._ground_overlay_z(float(pts[0][2]), 0.002)) - float(pts[0][2]))])
+        last = pts[-1] + up  # (drawn just over a ground photo)
         if to is None:
             self._show_preview([np.array([last, last])], [last], [""])
             return
-        size = float(np.linalg.norm(to - last))
+        size = float(np.linalg.norm(to - pts[-1]))
+        to = to + up
         word = "Close" if closes else (f"on the {AXIS_WORD[axis]} axis" if axis in AXIS_WORD else "")
         self._show_preview([np.array([last, to])], [(to + last) / 2.0],
                            [self._md_len(size) + (f" · {word}" if word else "")],

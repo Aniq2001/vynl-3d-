@@ -82,7 +82,7 @@ class IngeRound:
         if arc is None:
             return super()._arc3_finish()  # (a straight line: it says so)
         pts, _c, r, _arrive = arc
-        z = float(np.asarray(a, float)[2]) if len(np.asarray(a)) > 2 else float(self.project.ground_z())
+        z = self._flat_z((float(a[0]), float(a[1])))  # on the ground, as Line and flat faces are
         line = [np.array([*np.asarray(q, float)[:2], z]) for q in [a, *pts]]
         self._su_state = None
         self._cancel_drawing()

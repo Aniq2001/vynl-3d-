@@ -69,11 +69,30 @@ def pencil(t="rotate(-45 12 12)"):
     ])
 
 
+def cube(x, y, s, red=False):
+    """A small box, its top-left corner at (x, y), *s* wide; *red*: its outline red (a picked one)."""
+    h = s / 2
+    parts = [FS(f"M{x} {y + h / 2}l{h} {-h / 2}l{h} {h / 2}l{-h} {h / 2}z", "face"),
+             FS(f"M{x} {y + h / 2}v{s * .9}l{h} {h / 2}v{-s * .9}z", "face2"),
+             FS(f"M{x + h} {y + h}v{s * .9}l{h} {-h / 2}v{-s * .9}z", "face3")]
+    if red:
+        parts.append(S(f"M{x} {y + h / 2}l{h} {-h / 2}l{h} {h / 2}v{s * .9}l{-h} {h / 2}l{-h} {-h / 2}z", "act", 1.4))
+    return G("", parts)
+
+
 POINTER = "M6 2.5l12.5 9.6l-5.8 1.1l3.4 6.5l-2.7 1.4l-3.4 -6.5l-3.9 4z"
 LENS = circ(10, 10, 6.3)
 HAND = ("M8.8 14.2v-8.4a1.6 1.6 0 0 1 3.2 0v5.7l5.3 .9a2.1 2.1 0 0 1 1.8 2.3l-.6 3.8a3.2 3.2 0 0 1 -3.2 2.7h-3.7"
         "a4.2 4.2 0 0 1 -3.2 -1.5l-3.9 -4.5a1.5 1.5 0 0 1 2.1 -2.1z")
 EYE = "M2.5 12c2.5 -4.5 5.7 -6.5 9.5 -6.5s7 2 9.5 6.5c-2.5 4.5 -5.7 6.5 -9.5 6.5s-7 -2 -9.5 -6.5z"
+
+SUN_PARTS = [F("M14 20.2l4 -2l5.2 1.6l-4 2.2z", "metal"),
+           FS("M10 13.5l4 -2l4 2l-4 2z", "face"), FS("M10 13.5v4.7l4 2v-4.7z", "face2"),
+           FS("M14 15.5v4.7l4 -2v-4.7z", "face3"),
+           S(" ".join(f"M{6.5 + 5.1 * math.cos(a):.2f} {6.5 + 5.1 * math.sin(a):.2f}"
+                      f"L{6.5 + 6.6 * math.cos(a):.2f} {6.5 + 6.6 * math.sin(a):.2f}"
+                      for a in (i * math.pi / 4 for i in range(8))), "cut", 1.6),
+           FS(circ(6.5, 6.5, 3.4), "pencil")]
 
 TOOLS = {
     # select, erase, paint
@@ -234,16 +253,43 @@ TOOLS = {
 
     # added 2026-12-18: own icons for the tool bar's Sun and the Large Tool Set's Make Component (the side panels keep
     # their sun.svg and components.svg)
-    "su-sun": [F("M14 20.2l4 -2l5.2 1.6l-4 2.2z", "metal"),
-               FS("M10 13.5l4 -2l4 2l-4 2z", "face"), FS("M10 13.5v4.7l4 2v-4.7z", "face2"),
-               FS("M14 15.5v4.7l4 -2v-4.7z", "face3"),
-               S(" ".join(f"M{6.5 + 5.1 * math.cos(a):.2f} {6.5 + 5.1 * math.sin(a):.2f}"
-                          f"L{6.5 + 6.6 * math.cos(a):.2f} {6.5 + 6.6 * math.sin(a):.2f}"
-                          for a in (i * math.pi / 4 for i in range(8))), "cut", 1.6),
-               FS(circ(6.5, 6.5, 3.4), "pencil")],
+    "su-sun": SUN_PARTS,
     "su-make-component": [S("M2.5 6.5h14.5v15h-14.5z", "z", 1.4, "2.4 1.8"),
                           FS("M4.8 11l5 -2.5l5 2.5l-5 2.5z", "face"), FS("M4.8 11v6l5 2.5v-6z", "face2"),
                           FS("M9.8 13.5v6l5 -2.5v-6z", "face3"), S("M19.5 1.5v6M16.5 4.5h6", "act", 2)],
+
+    # the side panel buttons (ui/tray.py PANELS), 2026-12-18; their old plain files stay for the menus that use them
+    "panel-scene": [cube(6, 4.5, 5.5), F("M3 13.2h3.6v3.6h-3.6zM3 18.6h3.6v3.6h-3.6z", "face2"),
+                    S("M14 7.5h7.5M9.5 15h12M9.5 20.4h9", "ink", 1.6)],
+    "panel-entity": [FS(circ(12, 12, 9.3), "face2"), D(12, 7.4, 1.8, "glove"), S("M12 11v6.8", "glove", 2.8)],
+    "panel-outliner": [S("M5.5 7v12.5h5M5.5 13h5", "ink", 1.4), FS("M3 2.5h5v5h-5z", "face2"),
+                       FS("M10.5 10.5h5v5h-5z", "face"), FS("M10.5 17h5v5h-5z", "face"),
+                       S("M11 5h10M18 13h3.5M18 19.5h3.5", "ink", 1.4)],
+    "panel-designs": [FS("M2.5 21.5v-4.5h4.7v-4.5h4.7v-4.5h4.7v-4.5h4.9v18z", "face"),
+                      S("M3.5 14l15 -11.5", "act", 1.8), S("M6 12v-2M11 8.2v-2M16 4.4v-2", "act", 1.4)],
+    "panel-components": [cube(3, 11.5, 4.6), cube(12.2, 11.5, 4.6), cube(7.6, 2.5, 4.6, True)],
+    "panel-instructor": [FS("M6 10.5v5c3.5 2.6 8.5 2.6 12 0v-5", "face"), FS("M12 3.5l10 4.6l-10 4.6l-10 -4.6z", "face2"),
+                         S("M20 8.6v6.4", "pencil", 1.7), D(20, 15.6, 1.7, "pencil")],
+    "panel-library": [FS("M3 10l9 -6l9 6v11.5h-18z", "face"), FS("M7.5 21.5v-7.5h9v7.5", "face2"),
+                      S("M7.5 16.5h9M7.5 19h9", "ink", 1), S("M2 10.6l10 -6.8l10 6.8", "act", 2.2)],
+    "panel-materials": [FS("M12 2.8a9.2 9.2 0 0 0 0 18.4c1.6 0 2.1 -1 2.1 -2s-1 -1.6 -1 -2.6s1 -1.6 2.6 -1.6h2.5"
+                           "a3 3 0 0 0 3 -3c0 -5 -4.2 -9.2 -9.2 -9.2z", "wood"),
+                        D(7.2, 12.4, 1.9, "act"), D(8.6, 7.4, 1.9, "z"), D(13.4, 6.2, 1.9, "y"),
+                        D(17.4, 9.4, 1.9, "pencil")],
+    "panel-styles": [G("rotate(40 12 12)", [FS("M10.6 1.2h2.8v9h-2.8z", "wood"), FS("M9.4 10.2h5.2v3.4h-5.2z", "metal"),
+                                            FS("M9.4 13.6h5.2v3c0 2.6 -1.5 5.4 -2.6 6.6c-1.1 -1.2 -2.6 -4 -2.6 -6.6z",
+                                               "paint")])],
+    "panel-shadows": [G("translate(24 0) scale(-1 1)", SUN_PARTS)],
+    "panel-fog": [FS("M4 20v-9h5v9zM10.5 20v-13h5.5v13zM17.5 20v-6h3.5v6z", "face"),
+                  S("M2 9.5h9M13 12.5h9M2 15.5h7M12 18.5h10M3 21.5h18", "glass", 2.2)],
+    "panel-scenes": [FS("M3 9h18v12h-18z", "face"), FS("M3 9l17.2 -3.6l-.7 -3.2l-17.2 3.6z", "glove"),
+                     S("M7.3 4.9l2.6 3.2M12.3 3.8l2.6 3.2M17.2 2.8l2.4 3", "ink", 1.3), F("M10 12.2v6l5.2 -3z", "act")],
+    "panel-display": [S("M3 13l1.2 -6h2.3M21 13l-1.2 -6h-2.3M10.8 13.6c.8 -.9 1.6 -.9 2.4 0", "ink", 1.5),
+                      FS(circ(7, 14.5, 4.1), "glass"), FS(circ(17, 14.5, 4.1), "glass")],
+    "panel-soften": [FS(circ(12, 12, 9), "face"), F("M12 3a9 9 0 0 1 0 18a6.5 9 0 0 0 0 -18z", "face2"),
+                     D(8.6, 8.4, 2.2, "glove"), S(circ(12, 12, 9))],
+    "panel-modelinfo": [FS("M5.5 3h13a2.5 2.5 0 0 1 2.5 2.5v13a2.5 2.5 0 0 1 -2.5 2.5h-13a2.5 2.5 0 0 1 -2.5 -2.5v-13"
+                           "a2.5 2.5 0 0 1 2.5 -2.5z", "face2"), D(12, 7.4, 1.8, "glove"), S("M12 11v6.8", "glove", 2.8)],
 }
 
 
@@ -252,7 +298,7 @@ def render(parts) -> str:
     for part in parts:
         kind = part[0]
         if kind == "G":
-            out.append(f'<g transform="{part[1]}">' + render(part[2]) + "</g>")
+            out.append((f'<g transform="{part[1]}">' if part[1] else "<g>") + render(part[2]) + "</g>")
         elif kind in ("F", "FS"):
             colour, alpha = ROLES[part[2]]
             fill = f'<path d="{part[1]}" fill="{colour}"' + (f' fill-opacity="{alpha}"' if alpha < 1 else "")

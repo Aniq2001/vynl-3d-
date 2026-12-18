@@ -156,3 +156,18 @@ def test_another_tool_keeps_what_was_drawn(win):
     _square(win, close=False)
     win.set_mode("select")
     assert win._il is None and len(_lines(win)) == 1
+
+
+def test_line_closing_a_loop_with_an_arc_makes_the_face(win):
+    win.set_mode("arc3")
+    assert win.click_at(40, 40) and win.click_at(120, 100) and win.click_at(200, 40)  # (2,2) .. (10,2)
+    assert win.click_mode == "arc3" and len(_lines(win)) == 1
+    win.set_mode("line")
+    assert win.click_at(200, 40)
+    assert win.click_at(200, -60)  # (10, -3)
+    assert win.click_at(40, -60)
+    assert win._il is not None
+    assert win.click_at(40, 40)  # back on the arc's start: the loop is closed
+    assert win._il is None
+    faces = [m for m in win.project.models if not lines3d.is_lines(m)]
+    assert len(faces) == 1 and not _lines(win)  # the arc and the pieces went into the face

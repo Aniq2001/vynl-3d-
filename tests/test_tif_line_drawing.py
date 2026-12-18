@@ -105,13 +105,12 @@ def test_line_tool_draws_building_on_geotiff(win, tmp_path, locked, grouped):
     win.set_mode("line")
     assert win.click_mode == "line"
     assert win.click_at(*p1) is True
-    assert win.click_mode == "poly"
-    assert len(win._draw_pts) == 1
+    assert win.click_mode == "line" and len(win._il["pts"]) == 1  # Line stays Line (ui/inge_line.py)
 
     assert win.click_at(*p2) is True
     assert win.click_at(*p3) is True
     assert win.click_at(*p4) is True
-    assert win.finish_polygon() is True
+    assert win.click_at(*p1) is True  # back on the start: the face
 
     assert len(win.project.buildings) == 1
     assert win.project.buildings[0].polygon.area > 50.0
@@ -135,8 +134,7 @@ def test_line_tool_draws_on_map_photo_plate(win):
 
     win.set_mode("line")
     assert win.click_at(*p1) is True
-    assert win.click_mode == "poly"
-    assert len(win._draw_pts) == 1
+    assert win.click_mode == "line" and len(win._il["pts"]) == 1  # Line stays Line (ui/inge_line.py)
 
 
 def test_line_tool_still_draws_on_building_face_above_geotiff(win, tmp_path):
@@ -195,7 +193,7 @@ def test_drawing_previews_and_inference_sit_strictly_above_geotiff(win, tmp_path
     p2 = _to_disp(win, (8.0, -4.0, photo_top_z))
     win.set_mode("line")
     assert win.click_at(*p1) is True
-    win._update_preview(*p2)
+    win._su_draw_move(*p2)
     assert _actor_min_z(win, "preview") > photo_top_z + 0.0005
 
     # 2. Smart inference guide/marker on ground sits above photo_top_z
@@ -251,21 +249,20 @@ def test_other_ground_drawing_tools_work_on_geotiff_and_keep_tif_visible(win, tm
     assert win.finish_polygon() is True
     assert len(win.project.buildings) == 4
 
-    # 3-Point Arc on GeoTIFF hands off to poly cleanly
+    # 3-Point Arc on GeoTIFF leaves an arc (ui/inge_round.py)
     win.set_mode("arc3")
     assert win.click_at(*_to_disp(win, (-4.0, 10.0, 0.005))) is True
     assert win.click_at(*_to_disp(win, (0.0, 14.0, 0.005))) is True
     assert win.click_at(*_to_disp(win, (4.0, 10.0, 0.005))) is True
-    assert win.click_mode == "poly"
-    assert win.finish_polygon() is True
-    assert len(win.project.buildings) == 5
+    assert win.click_mode == "arc3"
+    assert len(win.project.buildings) == 4
 
     # Pie on GeoTIFF
     win.set_mode("pie")
     assert win.click_at(*_to_disp(win, (0.0, -14.0, 0.005))) is True
     assert win.click_at(*_to_disp(win, (4.0, -14.0, 0.005))) is True
     assert win.click_at(*_to_disp(win, (0.0, -10.0, 0.005))) is True
-    assert len(win.project.buildings) == 6
+    assert len(win.project.buildings) == 5  # (the 3 Point Arc made a line, no block)
 
     # GeoTIFF actor stayed present and visible throughout
     tif_actors = [a for a, o in zip(win.model_actors, win.model_objs) if getattr(o, "model_id", None) == m.id]
@@ -293,8 +290,7 @@ def test_geotiff_stays_above_osm_map_with_map_wanted(win, tmp_path):
     p1 = _to_disp(win, (0.0, 0.0, photo_z))
     win.set_mode("line")
     assert win.click_at(*p1) is True
-    assert win.click_mode == "poly"
-    assert len(win._draw_pts) == 1
+    assert win.click_mode == "line" and len(win._il["pts"]) == 1  # Line stays Line (ui/inge_line.py)
     # Both osm_map and TIF remain visible
     assert map_actor.GetVisibility()
     tif_actors = [a for a, o in zip(win.model_actors, win.model_objs) if getattr(o, "model_id", None) == m.id]
@@ -308,5 +304,4 @@ def test_line_tool_works_in_plan_view_with_geotiff(win, tmp_path):
     win.set_mode("line")
     p1 = _to_disp(win, (0.0, 0.0, 0.0))
     assert win.click_at(*p1) is True
-    assert win.click_mode == "poly"
-    assert len(win._draw_pts) == 1
+    assert win.click_mode == "line" and len(win._il["pts"]) == 1  # Line stays Line (ui/inge_line.py)

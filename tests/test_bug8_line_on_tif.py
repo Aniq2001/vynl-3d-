@@ -105,9 +105,9 @@ def test_line_tool_draws_building_directly_on_geotiff(win, locked_group):
 
     win.set_mode("line")
     assert win.click_at(40, 40)  # (2, 2) m directly on the GeoTIFF
-    assert win.click_mode == "poly"
+    assert win.click_mode == "line"  # Line stays Line (ui/inge_line.py)
     assert win._face_draw is None
-    assert len(win._draw_pts) == 1
+    assert len(win._il["pts"]) == 1
     assert "Click on a face of a building" not in win.statusBar().currentMessage()
 
     # Move mouse and verify preview line sits cleanly ABOVE the GeoTIFF
@@ -227,16 +227,18 @@ def test_arc3_freehand_arc_center_pie_work_on_locked_geotiff(win):
     _lock_photo_in_group(win)
     photo_z = float(win._test_photo.bounds()[1][2])
 
-    # 3-Point Arc -> closes into a building on Enter
+    # 3-Point Arc -> an arc (ui/inge_round.py)
     win.set_mode("arc3")
     assert win.click_at(40, 40)    # (2, 2)
     _move(win, 100, 100)           # (5, 5)
     assert float(_preview_points(win)[:, 2].min()) > photo_z + 0.0005
     assert win.click_at(100, 100)
     assert win.click_at(160, 40)   # (8, 2)
-    assert win.click_mode == "poly"
-    assert len(win._draw_pts) >= 3
-    assert win.finish_polygon()
+    assert win.click_mode == "arc3"
+    assert not win.project.buildings
+    win.new_h.setValue(6.0)
+    win.set_mode("rect")
+    assert win.click_at(40, 40) and win.click_at(160, 100)
     assert len(win.project.buildings) == 1
 
     # Freehand (click fallback + Enter)

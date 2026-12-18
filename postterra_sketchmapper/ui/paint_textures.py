@@ -43,6 +43,61 @@ def _no_texture_pixmap(size: int) -> QtGui.QPixmap:
     return pm
 
 
+class _FlowLayout(QtWidgets.QLayout):
+    """Items left to right, on to the next row when the width runs out (the colours fit any panel width)."""
+
+    def __init__(self, parent=None, gap: int = 4):
+        super().__init__(parent)
+        self._items, self._gap = [], gap
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientations()
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, w):
+        return self._place(QtCore.QRect(0, 0, w, 0), move=False)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._place(rect, move=True)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        s = QtCore.QSize()
+        for it in self._items:
+            s = s.expandedTo(it.minimumSize())
+        return s
+
+    def _place(self, rect, move: bool) -> int:
+        x, y, row = rect.x(), rect.y(), 0
+        for it in self._items:
+            hint = it.sizeHint()
+            if x > rect.x() and x + hint.width() > rect.right() + 1:
+                x, y, row = rect.x(), y + row + self._gap, 0
+            if move:
+                it.setGeometry(QtCore.QRect(QtCore.QPoint(x, y), hint))
+            x += hint.width() + self._gap
+            row = max(row, hint.height())
+        return y + row - rect.y()
+
+
 class PaintTexturesPart:
     _ptx_box = None  # the Textures box (QGroupBox) in the Scene panel
     _ptx_list = None  # its QListWidget of pictures
@@ -86,13 +141,18 @@ class PaintTexturesPart:
                         "or 3D models to bring back their own texture · Ctrl / Shift for more faces")
         none.clicked.connect(lambda _=False: self.use_no_texture())
         colours = QtWidgets.QWidget()
-        grid = QtWidgets.QGridLayout(colours)
-        grid.setContentsMargins(0, 2, 0, 0)
-        grid.setHorizontalSpacing(4)
-        grid.setVerticalSpacing(4)
+        cv = QtWidgets.QVBoxLayout(colours)
+        cv.setContentsMargins(0, 2, 0, 0)
+        cv.setSpacing(3)
         head = QtWidgets.QLabel("Colours")
         head.setProperty("muted", True)
-        grid.addWidget(head, 0, 0, 1, 10)
+        cv.addWidget(head)
+        flow_box = QtWidgets.QWidget()
+        sp = QtWidgets.QSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Preferred)
+        sp.setHeightForWidth(True)
+        flow_box.setSizePolicy(sp)
+        flow = _FlowLayout(flow_box)
+        cv.addWidget(flow_box)
         group = QtWidgets.QButtonGroup(colours)
         group.setExclusive(False)  # none pressed while a texture paints
         self._ptx_swatches = []
@@ -105,15 +165,15 @@ class PaintTexturesPart:
             b.setStyleSheet(self._ptx_swatch_css(rgb))
             b.clicked.connect(lambda _=False, c=rgb: self.use_paint_colour(c))
             group.addButton(b)
-            grid.addWidget(b, 1 + i // 10, i % 10)
+            flow.addWidget(b)
             self._ptx_swatches.append((rgb, b))
         more = QtWidgets.QToolButton()
         more.setText("More…")
         more.setAutoRaise(True)
         more.setToolTip("Any other colour: pick it, then click faces to paint them")
+        more.setFixedHeight(SWATCH + 4)
         more.clicked.connect(lambda _=False: self._ptx_more_colours())
-        grid.addWidget(more, 1, 10, 2, 1)
-        grid.setColumnStretch(11, 1)
+        flow.addWidget(more)
         self._ptx_colours = colours
         row = QtWidgets.QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)

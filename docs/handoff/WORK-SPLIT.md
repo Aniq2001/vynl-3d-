@@ -41,6 +41,9 @@ Auto-sync commits every 5 minutes and live update ships each commit to installed
 - The tool bar's Sun (`gui.py`, sun_act) and the Large Tool Set's Make Component use their own `su-sun` and
   `su-make-component`; the side panel buttons (`ui/tray.py` PANELS and scene_act) use `panel-*` (73 icons in all).
   The old plain Tabler files (list-tree, palette, sun, components...) stay for the menus and other places using them.
+- Colours in the Textures box (owner's sketch, 18 Dec): `ui/paint_textures.py` COLOURS (20 plain colours) + More…
+  under the pictures, in a wrapping `_FlowLayout`; `use_paint_colour(rgb)` paints via `_set_colour_material`; the
+  colour painting stays pressed (`_ptx_sync_none` / `_ptx_colour_now`). Tests in `tests/test_paint_textures.py`.
 
 ## Done, 2026-12-17, by Claude (second session): IngeTrazo's tools first, and batch 5
 The owner finds the app hard to use because it shows too much. Keep the everyday tools short; new extras go under More.

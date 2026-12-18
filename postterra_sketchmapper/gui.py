@@ -3325,6 +3325,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             self.plotter.remove_actor(name, render=False)
         before = self.model_actors
         self.model_actors, self._model_meta, self._faded_names = [], [], []
+        self._model_mids = []  # the model each actor shows (None: a building): ground photos' layers (ui/photo_layers.py)
         prj = self.project
         out_b, out_m = self.outside_context()  # outside the open group: faded, not clickable
         split = self._facecam_split()  # copies that always face the camera: actors of their own
@@ -3419,6 +3420,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
                 full = actor.GetMapper().GetInput()
             self.model_actors.append(actor)
             self._model_meta.append((key, full, name, drawn))
+            self._model_mids.append(o.model_id)
             if owners[i] is not None:
                 self._facecam[_addr(actor)] = (actor, owners[i])
         kept_actors = {id(a) for a in self.model_actors}

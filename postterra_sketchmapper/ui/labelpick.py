@@ -814,9 +814,9 @@ class LabelPick:
         note.setProperty("muted", True)
         box.addWidget(note)
         row = QtWidgets.QHBoxLayout()
-        if kind == "text" and hasattr(self, "edit_annotation"):
+        if kind in ("text", "dimension") and hasattr(self, "edit_label_text"):  # (ui/inge_tools.py)
             edit_btn = QtWidgets.QPushButton("Edit Text…")
-            edit_btn.clicked.connect(lambda _=False, idx=i: self.edit_annotation(idx))
+            edit_btn.clicked.connect(lambda _=False, k=kind, idx=i: self.edit_label_text(k, idx))
             row.addWidget(edit_btn)
         delete = QtWidgets.QPushButton("Delete")
         delete.clicked.connect(lambda *_: self.delete_selected_label())

@@ -1,0 +1,191 @@
+"""Tools that act as IngeTrazo's (and SketchUp's) do, where SketchMapper's did something else (a part of the main
+window, in ui/more_tools.PARTS). Our own code: IngeTrazo is GPL, only what its tools do was looked at.
+
+* **Circle**: a tap of **Ctrl** (or Ctrl held at the second click) makes a **guide circle**: a grey ring to snap to,
+  no face. Edit › Delete Guides takes the guide circles away with the other guides.
+* **Rectangle**: a tap of **Ctrl** switches between drawing **from a corner** and **from the centre**, before the
+  first click or after it (Alt held at the first click still starts from the centre).
+* **Select**: a **double-click** on a dimension edits its text (``<>`` stands for the measured length), on a text label
+  its words; a double-click on a section plane switches its cut on or off.
+"""
+from __future__ import annotations
+
+import math
+import time
+
+import numpy as np
+from PySide6 import QtWidgets
+from PySide6.QtCore import Qt
+
+from .. import lines3d
+
+GUIDE_NAME = "Guide circle"
+GUIDE_RGB = (91, 100, 114)  # the Tape Measure guides' grey (sketchup_extras.GUIDE_COLOUR)
+DOUBLE_PX = 6.0  # two clicks this near each other, quickly, are a double-click
+
+
+class IngeTools:
+    _ig_guide = False  # Circle: the next circle is a guide
+    _ig_centre = False  # Rectangle: drawn from the centre
+    _ig_z = None  # the height the circle being drawn stands at
+    _ig_click = None  # (time, x, y, what) of the last Select click, for double-clicks
+
+    def _install_inge_tools(self) -> tuple:
+        return [], {}
+
+    # ------------------------------------------------------------------ keys
+    def _ig_ctrl_now(self) -> bool:
+        if QtWidgets.QApplication.keyboardModifiers() & Qt.ControlModifier:
+            return True
+        try:
+            return bool(self.plotter.iren.interactor.GetControlKey())
+        except AttributeError:
+            return False
+
+    def _ctrl_tapped(self):
+        if self._drag is None and self.click_mode == "circle":
+            self._ig_guide = not self._ig_guide
+            self._hint("Guide circle: the next circle is a guide to snap to · tap Ctrl for a face again"
+                       if self._ig_guide else "Circle: makes a face · Ctrl = guide")
+            self.statusBar().showMessage("Guide circle" if self._ig_guide else "Circle")
+            return True
+        if self._drag is None and self.click_mode == "rect":
+            on = not (self._rect_from_centre if self._draw_pts else self._ig_centre)
+            self._ig_centre = on
+            if self._draw_pts:
+                self._rect_from_centre = on
+                if getattr(self, "_last_mouse", None) is not None:
+                    self._sketch_mouse_move(*self._last_mouse)
+            self.statusBar().showMessage("Rectangle from the centre" if on else "Rectangle from a corner")
+            return True
+        return super()._ctrl_tapped()
+
+    def _su_tools_mode_changed(self, mode):
+        self._ig_guide = self._ig_centre = False  # a new tool starts as it always does
+        return super()._su_tools_mode_changed(mode)
+
+    # ------------------------------------------------------------------ Circle: guide circles
+    def _circle_click(self, x, y):
+        if self._circle_center is None:
+            p = self._ground_point(x, y)
+            self._ig_z = None if p is None else float(p[2])
+        return super()._circle_click(x, y)
+
+    def _circle_radius(self, radius):
+        if (self._circle_center is None or self.click_mode != "circle"
+                or not (self._ig_guide or self._ig_ctrl_now())):
+            return super()._circle_radius(radius)
+        if radius < 0.05:
+            self._hint("The radius is too small: click further out or type it")
+            return False
+        ring = np.asarray(self._round_outline(self._circle_center, radius).exterior.coords, float)[:-1, :2]
+        z = self.project.ground_z() if self._ig_z is None else self._ig_z
+        prj = self.project
+        prj.checkpoint()
+        lines3d.add_lines(prj, [(np.column_stack([ring, np.full(len(ring), z)]), True)], name=GUIDE_NAME,
+                          color=GUIDE_RGB)
+        self._circle_center = self._ig_z = None
+        self._cancel_drawing()
+        self._after_model_change(select=[])
+        self.statusBar().showMessage(f"Guide circle, radius {self._md_len(radius)} (Ctrl+Z to undo)")
+        return True
+
+    def guide_circle_ids(self) -> list:
+        return [m.id for m in lines3d.line_models(self.project) if m.name == GUIDE_NAME]
+
+    def delete_guides(self, render=True) -> int:
+        rings = self.guide_circle_ids()
+        if rings:
+            self.project.remove_models(rings)
+            self._after_model_change(select=[])
+        n = super().delete_guides(render=False) + len(rings)
+        if render:
+            self.plotter.render()
+            self.statusBar().showMessage(f"{n} guide(s) deleted" if n else "No guides to delete")
+        return n
+
+    # ------------------------------------------------------------------ Rectangle: from the centre
+    def _rect_started(self, xy) -> str:
+        hint = super()._rect_started(xy)
+        if (self._ig_centre or self._ig_ctrl_now()) and not self._rect_from_centre:
+            self._rect_from_centre = True
+            hint = hint.replace("Click the opposite corner, or type width,height (e.g. 12,8) or @12,8",
+                                "From the centre: click a corner, or type width,height (e.g. 12,8)")
+        return hint
+
+    # ------------------------------------------------------------------ Select: double-clicks
+    def _ig_double(self, x, y, what) -> bool:
+        """Whether this click on *what* is the second of a double-click (and remember it for the next one)."""
+        now, last = time.monotonic(), self._ig_click
+        self._ig_click = (now, float(x), float(y), what)
+        if (last is None or last[3] != what or now - last[0] > QtWidgets.QApplication.doubleClickInterval() / 1000.0
+                or math.hypot(x - last[1], y - last[2]) > DOUBLE_PX * self.plotter.interactor.devicePixelRatioF()):
+            return False
+        self._ig_click = None
+        return True
+
+    def select_label_at(self, x, y, toggle: bool = False) -> bool:
+        hit = None if toggle else self.label_at(x, y)
+        if hit is not None and hit[0] in ("dimension", "text") and self._ig_double(x, y, tuple(hit)):
+            return self.edit_label_text(*hit)
+        sid = None if hit is not None or toggle else self.section_plane_at(x, y)
+        if sid is not None:
+            if self._ig_double(x, y, ("section", sid)):
+                sp = next(s for s in self.project.section_planes if int(s["id"]) == sid)
+                self.set_section_plane_active(sid, not sp.get("active", True))
+                return True
+            return super().select_label_at(x, y, toggle=toggle)
+        if hit is None:
+            self._ig_click = None
+        return super().select_label_at(x, y, toggle=toggle)
+
+    def edit_label_text(self, kind, i, text=None) -> bool:
+        """A dimension's text (<> is the measured length; empty: just the length) or a text label's words."""
+        if kind == "text":
+            return self.edit_annotation(int(i), text)
+        dims = self.project.dimensions
+        if not 0 <= int(i) < len(dims):
+            return False
+        if text is None:
+            text, ok = QtWidgets.QInputDialog.getText(self, "Dimension text", "Dimension text (<> = measured value):",
+                                                      text=str(dims[int(i)].get("text") or "<>"))
+            if not ok:
+                return False
+        text = "" if text.strip() == "<>" else text
+        self.project.set_dimension_text(int(i), text)
+        self.render_dimensions()
+        self.statusBar().showMessage("Dimension text changed (Ctrl+Z to undo)")
+        return True
+
+    def section_plane_at(self, x, y):
+        """The id of the shown section plane under display point (x, y), the nearest first, else None: the mouse's
+        ray meets the plane inside its frame."""
+        if not getattr(self, "section_plane_shown", True):
+            return None
+        ren = self.plotter.renderer
+        ends = []
+        for depth in (0.0, 1.0):
+            ren.SetDisplayPoint(float(x), float(y), depth)
+            ren.DisplayToWorld()
+            w = np.asarray(ren.GetWorldPoint(), float)
+            ends.append(w[:3] / w[3])
+        start, ray = ends[0], ends[1] - ends[0]
+        best = None
+        for sp in getattr(self.project, "section_planes", []):
+            if not sp.get("visible", True):
+                continue
+            o, n, u, v, corners, _size = self._section_frame_geometry(sp)
+            across = float(np.dot(ray, n))
+            if abs(across) < 1e-12:
+                continue
+            t = float(np.dot(np.asarray(o, float) - start, n)) / across
+            if not 0.0 <= t <= 1.0:
+                continue
+            q = start + ray * t
+            c = np.mean(corners, axis=0)
+            half_u = max(abs(float(np.dot(k - c, u))) for k in corners)
+            half_v = max(abs(float(np.dot(k - c, v))) for k in corners)
+            if abs(float(np.dot(q - c, u))) <= half_u and abs(float(np.dot(q - c, v))) <= half_v:
+                if best is None or t < best[0]:
+                    best = (t, int(sp["id"]))
+        return None if best is None else best[1]

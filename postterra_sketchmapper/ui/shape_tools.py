@@ -372,6 +372,9 @@ class ShapeTools:
         base = d.get("base") if d is not None and d.get("kind") == "move" else None
         if isinstance(base, dict) and "glue" not in base:  # (the first move: it is still where it was)
             base["glue"] = opening_fit.glued_normal(self.project, d.get("ids", ()), d.get("mids", ()))
+        if isinstance(base, dict):  # Alt held: off the wall, anywhere (IngeTrazo); let go: on the wall again
+            base.setdefault("wall", base["glue"])
+            base["glue"] = None if base["wall"] is not None and self._alt_held() else base["wall"]
         done = self._st_usual_update(x, y)
         n = base.get("glue") if isinstance(base, dict) else None
         if n is not None and d.get("last") is not None:
@@ -379,7 +382,7 @@ class ShapeTools:
             last[:len(d["last"])] = d["last"]
             d["last"] = tuple(float(c) for c in opening_fit.along(last, n))  # (a typed distance goes the same way)
             self.statusBar().showMessage(f"Moved {self._md_len(float(np.linalg.norm(d['last'])))} along its wall · type "
-                                         "a distance to make it exact · Tools › Faces and Edges › Unglue lets it go")
+                                         "a distance to make it exact · hold Alt to move it freely")
         return done
 
     def _st_nudge(self, *args, **more):

@@ -36,11 +36,12 @@ from .inge_round import IngeRound
 from .inge_move import IngeMove
 from .inge_tape import IngeTape
 from .inge_eraser import IngeEraser
+from .inge_select import IngeSelect
 from .photo_layers import PhotoLayers
 
 log = logging.getLogger(__name__)
 
-PARTS: tuple = (TerrainPlatformPart, IngeTools, IngeLine, IngeRect, IngeRound, IngeMove, IngeTape, IngeEraser, IngePaint, PhotoLayers, SectionBoxPart, GuidePointPart, GeoPathPart, FilletPart, Batch5Part,
+PARTS: tuple = (TerrainPlatformPart, IngeTools, IngeLine, IngeRect, IngeRound, IngeMove, IngeTape, IngeEraser, IngeSelect, IngePaint, PhotoLayers, SectionBoxPart, GuidePointPart, GeoPathPart, FilletPart, Batch5Part,
                 ScaleManagerPart, SimpleTools, MoreFiles, ScanSettings, MeasureMakeTools, MoreMaterials, ScanTools, MoreSheets,
                 MoreRealism, FileExtras, PanelExtras)  # the window parts with an entry point, in menu order
 ENTRY_POINTS: tuple = (
@@ -49,7 +50,7 @@ ENTRY_POINTS: tuple = (
     "_install_more_scan", "_install_more_sheets", "_install_more_realism", "_install_file_extras", "_install_sketch_controls",
     "_install_face_editing", "_install_panel_extras", "_install_section_box", "_install_guide_point",
     "_install_geopath", "_install_fillet", "_install_batch5", "_install_scale_manager",
-    "_install_simple_tools", "_install_inge_tools", "_install_inge_line", "_install_inge_rect", "_install_inge_round", "_install_inge_move", "_install_inge_tape", "_install_inge_eraser", "_install_inge_paint", "_install_photo_layers", "_install_terrain_platform",
+    "_install_simple_tools", "_install_inge_tools", "_install_inge_line", "_install_inge_rect", "_install_inge_round", "_install_inge_move", "_install_inge_tape", "_install_inge_eraser", "_install_inge_select", "_install_inge_paint", "_install_photo_layers", "_install_terrain_platform",
     "_install_more_looks")  # looks last: Shortcut keys lists every menu entry
 
 

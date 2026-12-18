@@ -83,6 +83,45 @@ def ig_words(text: str) -> str:
     return text
 
 
+def plane_of(V, F):
+    """(origin, unit normal, outline points) when the triangles (V, F) all lie in one plane, else None."""
+    V, F = np.asarray(V, float).reshape(-1, 3), np.asarray(F, np.int64).reshape(-1, 3)
+    if not len(F):
+        return None
+    tri = V[F]
+    cr = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    k = int(np.argmax(np.linalg.norm(cr, axis=1)))
+    size = float(np.linalg.norm(cr[k]))
+    if size < 1e-12:
+        return None
+    n = cr[k] / size
+    d = V @ n
+    reach = float(np.ptp(V, axis=0).max()) if len(V) else 0.0
+    if np.abs(d - d[0]).max() > 1e-6 * max(1.0, reach):
+        return None
+    return V[0].copy(), n, V
+
+
+def crosses(V, origin, normal, outline) -> bool:
+    """Whether the plane's rectangle goes through the points V: they lie on both sides of the plane, and what of them
+    projects onto the plane overlaps the rectangle (boxes in the plane's own axes). IngeTrazo's cut_plane._crosses."""
+    V = np.asarray(V, float).reshape(-1, 3)
+    if not len(V):
+        return False
+    o, n = np.asarray(origin, float), np.asarray(normal, float)
+    side = (V - o) @ n
+    tol = 1e-9 * max(1.0, float(np.abs(V - o).max()) or 1.0)
+    if not (side.max() > tol and side.min() < -tol):
+        return False
+    helper = np.array((1.0, 0.0, 0.0)) if abs(n[0]) < 0.9 else np.array((0.0, 1.0, 0.0))
+    u = np.cross(n, helper)
+    u /= np.linalg.norm(u)
+    w = np.cross(n, u)
+    rect, obj = np.asarray(outline, float) - o, V - o
+    ru, rw, ou, ow = rect @ u, rect @ w, obj @ u, obj @ w
+    return bool(ou.min() <= ru.max() and ou.max() >= ru.min() and ow.min() <= rw.max() and ow.max() >= rw.min())
+
+
 _cursors: dict = {}
 
 
@@ -139,7 +178,16 @@ class IngeSolid:
     def _install_inge_solid(self) -> tuple:
         from .. import gui as _gui
 
+        from . import tray as _tray
+
         _gui.STEP_HINTS.update({mode: words[0] for mode, words in HINTS.items()})
+        _gui.STEP_HINTS[SPLIT_MODE] = "Select solids first: a cut plane goes through them."
+        _tray.INSTRUCTOR[SPLIT_MODE] = (
+            "Put a plane through the selected solids; place it, then split them in two along it.",
+            ["Select the solids to cut, then pick Split with Plane: a cut plane goes through them.",
+             "Place it with Move or Rotate.", f"Right-click it \u25b8 {SPLIT_WORD}, or press Enter."],
+            ["A model that is one flat face works as a cut plane too",
+             "Split at the Section Plane: cuts along the active section plane"])
         self._ig_sol = {}
         return [], {}
 
@@ -327,3 +375,145 @@ class IngeSolid:
     def _own_tool_cursor(self, mode):
         """ToolCursors asks this first: the Solid Tools' pointer shows the pick a click would be."""
         return solid_cursor(self._ig_sol_badge) if mode in MODES else None
+
+    # ---- Split with Plane
+    def _su_tools_mode_changed(self, mode):
+        super()._su_tools_mode_changed(mode)
+        if mode == SPLIT_MODE:  # the tool takes no clicks: it acts once set_mode is done, then Select or Move
+            QtCore.QTimer.singleShot(0, self, self._ig_split_go)
+
+    def _ig_split_go(self):
+        if getattr(self, "click_mode", None) == SPLIT_MODE:
+            self.split_plane_tool()
+
+    def _ig_points(self, item):
+        prj = self.project
+        kind, iid = item
+        if kind == "b":
+            return so.mesh_of_building(prj.building(iid))[0]
+        if kind == "m":
+            return so.mesh_of_model(prj.model(iid))[0]
+        bids, mids = prj.group_items(iid)
+        return np.vstack([self._ig_points(("b", i)) for i in bids] + [self._ig_points(("m", i)) for i in mids])
+
+    def _ig_plane_of(self, mid):
+        m = self.project.model(mid)
+        return None if m is None else plane_of(*so.mesh_of_model(m)[:2])
+
+    def _ig_selected_cut_plane(self):
+        """The model in the selection to split with: a cut plane this tool made, or the one thing selected when it is
+        a single flat face; else None."""
+        bids, mids = self._selection()
+        marked = [i for i in mids if getattr(self.project.model(i), "source", "") == CUT_SOURCE]
+        if marked:
+            return marked[0]
+        if not bids and len(mids) == 1 and self._ig_plane_of(mids[0]) is not None:
+            return mids[0]
+        return None
+
+    def split_plane_tool(self):
+        """Tools > Split with Plane: split along the selected cut plane, else put one through the selected solids."""
+        plane = self._ig_selected_cut_plane()
+        if plane is not None:
+            others = [it for it in self._solid_items() if it != ("m", plane) and self._ig_is_solid(it)]
+            self.set_mode("select")
+            return self.split_with_plane(plane, others or None)
+        picked = self._solid_items()
+        solid = [it for it in picked if self._ig_is_solid(it)]
+        if not solid:
+            self.set_mode("select")
+            self._ig_sol_flash(ERRORS["not a solid"] if picked else SELECT_FIRST, 5000)
+            return False
+        pts = np.vstack([self._ig_points(it) for it in solid])
+        lo, hi = pts.min(axis=0), pts.max(axis=0)
+        c = (lo + hi) / 2.0
+        half = np.maximum((hi - lo) / 2.0 * CUT_MARGIN, 0.05)
+        x0, x1, y0, y1, z = c[0] - half[0], c[0] + half[0], c[1] - half[1], c[1] + half[1], float(c[2])
+        from ..loaders import MeshPart
+
+        quad = np.array([[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]], float)
+        prj = self.project
+        prj.checkpoint()  # one undo step: the plane comes in
+        m = prj._add_geo_model(CUT_NAME, [MeshPart(vertices=quad, faces=np.array([[0, 1, 2], [0, 2, 3]], np.int64),
+                                                   color=CUT_COLOR, name=CUT_NAME)], CUT_SOURCE)
+        self.set_mode("movebld")
+        self._after_model_change()
+        self._set_selection(set(), {m.id})
+        self.plotter.render()
+        self._ig_sol_flash(PLACE, 8000)
+        return True
+
+    def split_with_plane(self, plane, targets=None) -> bool:
+        """Cut the solids the plane model *plane* goes through (or *targets*, Solid Tools items) in two along it, the
+        plane going away: one undo step. False, saying why, when it can't."""
+        from .. import batch5 as b5
+
+        prj = self.project
+        got = self._ig_plane_of(plane)
+        if got is None:
+            self._ig_sol_flash(NOT_PLANE, 5000)
+            return False
+        origin, normal, outline = got
+        if not targets:
+            lb, lm = prj.locked_items()
+            hid_b, hid_m = set(getattr(self, "hidden_ids", ())), set(getattr(self, "hidden_models", ()))
+            cands = [("b", b.id) for b in prj.buildings if b.id not in lb | hid_b]
+            cands += [("m", m.id) for m in prj.models if m.id != plane and m.id not in lm | hid_m]
+            targets = [it for it in cands if crosses(self._ig_points(it), origin, normal, outline)
+                       and self._ig_is_solid(it)]
+        if not targets:
+            self._ig_sol_flash(NO_CUT, 5000)
+            return False
+        bids, mids = set(), set()
+        for kind, iid in targets:
+            if kind == "g":
+                gb, gm = prj.group_items(iid)
+                bids |= set(gb)
+                mids |= set(gm)
+            else:
+                (bids if kind == "b" else mids).add(iid)
+        steps = len(prj._undo)
+        try:
+            with so._OneStep(prj):
+                out = b5.split_by_plane(prj, bids, mids, origin, normal)
+                prj.remove_models([plane])
+        except ValueError as e:
+            if len(prj._undo) > steps:  # nothing changed: no empty undo step
+                prj._undo.pop()
+            text = str(e)
+            self._ig_sol_flash(NO_CUT if "doesn't go through" in text else ig_words(text), 5000)
+            return False
+        self._after_model_change(select=list(out["buildings"]))
+        self._set_selection(set(out["buildings"]), set(out["models"]))
+        self.plotter.render()
+        self._ig_sol_flash(f"Split into {len(out['buildings']) + len(out['models'])} pieces (Ctrl+Z to undo)", 5000)
+        return True
+
+    def _ext_finish(self) -> bool:
+        if super()._ext_finish():
+            return True
+        if getattr(self, "click_mode", None) not in ("select", "movebld", "rotatebld") or self._tool_busy():
+            return False
+        plane = self._ig_selected_cut_plane()
+        if plane is None or getattr(self.project.model(plane), "source", "") != CUT_SOURCE:
+            return False  # Enter splits with a plane this tool made (a flat face of one's own: right-click)
+        others = [it for it in self._solid_items() if it != ("m", plane) and self._ig_is_solid(it)]
+        self.set_mode("select")
+        self.split_with_plane(plane, others or None)
+        return True
+
+    def _ext_context_items(self, menu):
+        super()._ext_context_items(menu)
+        plane = self._ig_selected_cut_plane()
+        if plane is not None:
+            others = [it for it in self._solid_items() if it != ("m", plane) and self._ig_is_solid(it)]
+            menu.addSeparator()
+            menu.addAction(SPLIT_WORD, lambda: self.split_with_plane(plane, others or None))
+
+    def _sketch_after_render(self):
+        super()._sketch_after_render()
+        planes = {m.id for m in self.project.models if getattr(m, "source", "") == CUT_SOURCE}
+        if planes:
+            for actor, mid in zip(self.model_actors, getattr(self, "_model_mids", ())):
+                if mid in planes:
+                    actor.GetProperty().SetOpacity(CUT_OPACITY)

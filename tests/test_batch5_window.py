@@ -101,17 +101,16 @@ def test_section_box_is_saved(win, house, tmp_path):
     assert Project.open(tmp_path / "a.ptsm").panel_data["section_box"] == win.section_box()
 
 
-def test_split_with_a_plane_on_a_wall(win, house):
+def test_split_with_plane_puts_a_cut_plane_through_the_selection(win, house, qapp):
+    """IngeTrazo's Split with Plane (ui/inge_solid.py): a cut plane to place with Move, then Enter splits."""
     prj = win.project
+    win._set_selection({house.id}, set())
     win._tool_chosen("splitplane")
-    at = px(win, (4, 0, 3))
-    move(win, at)
-    assert "split_plane" in win.plotter.actors and win._sp_cut["normal"] == pytest.approx([1, 0, 0])
-    assert win._su_draw_typed("2.5")
-    assert sorted(b.polygon.area for b in prj.buildings) == pytest.approx([20, 60])
-    assert "split_plane" not in win.plotter.actors
+    qapp.processEvents()
+    assert win.click_mode == "movebld" and [m.source for m in prj.models] == ["cutplane"]
+    assert win._ext_finish() and not prj.models and len(prj.buildings) + len(prj.models) >= 2
     win.undo()
-    assert len(prj.buildings) == 1
+    assert len(prj.buildings) == 1 and [m.source for m in prj.models] == ["cutplane"]
 
 
 def test_split_at_the_section_plane(win, house):

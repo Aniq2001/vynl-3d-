@@ -123,3 +123,49 @@ def test_real_clicks_pick_the_solids_under_the_mouse(win):
     assert win._ig_sol["first"] in (("b", b.id), ("b", _c.id))
     assert win._solid_click(*px(win, (0.5, 0, 1)))  # a: what it cuts
     assert len(win.project.buildings) == 2 and win.click_mode == "solid_subtract"
+
+
+def test_split_with_plane_makes_a_level_cut_plane_then_enter_splits(win, qapp):
+    from postterra_sketchmapper import solid_ops as so
+    from postterra_sketchmapper.ui import inge_solid
+
+    prj = win.project
+    a = prj.add_building(box(0, 0, 4, 2), 3.0, base_z=0.0)
+    win._after_model_change()
+    win._set_selection({a.id}, set())
+    win._tool_chosen("splitplane")
+    qapp.processEvents()
+    assert win.click_mode == "movebld" and win.statusBar().currentMessage() == inge_solid.PLACE
+    plane = [m for m in prj.models if m.source == "cutplane"]
+    assert len(plane) == 1 and win._selection() == ([], [plane[0].id])
+    V = so.mesh_of_model(plane[0])[0]
+    assert V[:, 2] == pytest.approx(1.5) and V[:, 0].min() == pytest.approx(-0.4)
+    assert any(abs(act.GetProperty().GetOpacity() - 0.35) < 1e-6 for act in win.model_actors)
+    menu = __import__("PySide6.QtWidgets", fromlist=["QMenu"]).QMenu()
+    win._ext_context_items(menu)
+    assert "Split with This Plane" in [x.text() for x in menu.actions()]
+    steps = len(prj._undo)
+    assert win._ext_finish()
+    assert not any(m.source == "cutplane" for m in prj.models) and len(prj._undo) == steps + 1
+    assert len(prj.buildings) + len(prj.models) == 2 and win.click_mode == "select"
+    win.undo()
+    assert len(prj.buildings) == 1 and [m.source for m in prj.models] == ["cutplane"]
+
+
+def test_a_flat_face_of_ones_own_splits_what_it_crosses_and_nothing_selected_says_so(win, qapp):
+    from postterra_sketchmapper.loaders import MeshPart
+    from postterra_sketchmapper.ui import inge_solid
+
+    prj = win.project
+    a = prj.add_building(box(0, 0, 4, 2), 3.0, base_z=0.0)
+    far = prj.add_building(box(10, 0, 12, 2), 3.0, base_z=0.0)
+    quad = np.array([[1, -1, -1], [1, 3, -1], [1, 3, 4], [1, -1, 4]], float)
+    m = prj._add_geo_model("Wall face", [MeshPart(vertices=quad, faces=np.array([[0, 1, 2], [0, 2, 3]]))], "test")
+    win._after_model_change()
+    win._set_selection(set(), set())
+    assert not win.split_plane_tool()
+    assert win.statusBar().currentMessage() == inge_solid.SELECT_FIRST and win.click_mode == "select"
+    win._set_selection(set(), {m.id})
+    assert win.split_plane_tool()
+    assert prj.model(m.id) is None and prj.building(far.id) is not None
+    assert sorted(round(b.polygon.area, 6) for b in prj.buildings if b.id != far.id) == [2.0, 6.0]

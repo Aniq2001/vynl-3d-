@@ -393,11 +393,11 @@ def test_drag_add_type_and_delete_corners_of_a_terrain_in_the_window(win):
     b = w.project.add_building(box(12, 12, 24, 20), 3.0, base_z=2.0)
     w._after_model_change()
     pid = w.make_platform(bid=b.id)
-    w.set_mode("select")
-    w._set_selection(set(), {t.id})
-    assert w._tp_sel is None or w.select_platform(pid) is True
-    w._tp_sel = None
-    w._tp_draw(force=True)
+    assert w._tp_sel == pid and "tp_rim" not in w.plotter.actors  # the platform's handles, not the outline's
+    w._model_hit = lambda x, y: {"bid": None, "mid": t.id, "pos": np.array([x / 10, y / 10, 0.0])}
+    w._photo_place_press(300, 50), w._photo_place_release(300, 50)  # a click on the terrain off the pad
+    del w._model_hit
+    assert w._tp_sel is None and "tp_rim" in w.plotter.actors and "tp_pad" not in w.plotter.actors
     steps = len(w.project._undo)
     w._photo_place_press(0, 0), w._photo_place_release(0, 0)
     w._cmd_submit("30,30")  # the terrain would no longer reach the pad's corner (12, 12)

@@ -349,7 +349,8 @@ def test_a_sweep_takes_the_edges_it_crosses_in_one_step(exploded):
     assert win._begin_eraser_drag(x, y)
     win._drag_update(x2, y2)
     assert prj.building(bid) is not None and len(prj.building(bid).solid.faces) == n  # not yet: lit up
-    assert win._fs_edges
+    marks = (win._drag or {}).get("ig_marks", {})  # the Eraser marks what it will take in red (ui/inge_eraser.py)
+    assert win._fs_edges or any(k[0] == "loose" for k in marks)
     win._end_drag()
     b = prj.building(bid)
     assert b is not None and b.solid.is_closed() and len(b.solid.faces) == n - 5

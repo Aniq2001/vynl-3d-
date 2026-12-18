@@ -106,6 +106,11 @@ class IngeEraser:
             d["ig_over"] = (None, 0.0)
             return out
         mhit = self._model_hit(x, y)
+        loose = self._er_loose_edge(x, y, mhit) if hasattr(self, "_er_loose_edge") else None
+        if loose is not None:  # an edge of an exploded building (Aniq's Explode): only that edge goes, on release
+            _bid, a, b = loose
+            d["ig_over"] = None
+            return [(("loose",) + tuple(loose), [np.vstack([np.asarray(a, float), np.asarray(b, float)])])]
         key = self._er_key(mhit)
         found = set()
         on = self._er_on_edge(x, y, mhit, outline=False)

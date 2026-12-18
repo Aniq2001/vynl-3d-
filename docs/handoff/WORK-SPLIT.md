@@ -3,11 +3,14 @@
 Read this first, and write your line here before you edit. One writer per file at a time.
 Auto-sync commits every 5 minutes and live update ships each commit to installed copies, so every save must leave the app working.
 
-## Being built now, 2026-12-18, by Claude (line pins session): every new line shows a start pin and a finish pin
+## Done, 2026-12-18, by Claude (line pins session): every new line shows a start pin and a finish pin
 - New `ui/line_pins.py` (mixin `LinePins`, in `ui/more_tools.PARTS`) and `tests/test_line_pins.py`. One-line hooks in
   `ui/inge_line.py` (`_il_add`, `_il_show`), `ui/more_drawing.py` (`_md_finish_line`, `_md_show_line`), `gui.py`
   (`_cancel_drawing` drops `preview_pins`) and `line_erase.erase_piece` (keeps the source). Lines the Line / 3D Line
-  tools make get `source = "lines:drawn"`; their corner points show as round dots inside the line's own actor.
+  tools make get `source = lines3d.DRAWN` ("lines:drawn"); their points show as round dots inside the line's own
+  actor (so they move, hide, fade and undo with it). A new tool that draws lines: set `m.source = lines3d.DRAWN` and
+  call `self._lp_preview(points)` while drawing. A command that remakes a drawn line with `swap_models` should pass
+  `source=m.source` to keep the pins. Lines from other commands (cuts, edges, DXF, curves) get no pins on purpose.
 
 ## Done, 2026-12-18, by Claude (map piece session): copy a piece of the map, paste it on faces, it stays when moved
 - `map_piece.py` (no Qt) and `ui/map_piece_tool.py` (tool Copy Map Piece, mode `mappiece`, MAPPIECE). Paint Bucket

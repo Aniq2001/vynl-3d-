@@ -317,8 +317,9 @@ def test_the_eraser_takes_the_pulled_out_rectangle_not_the_house(exploded):
     prj = win.project
     n, steps = len(prj.building(bid).solid.faces), len(prj._undo)
     win.set_mode("eraser")
-    assert not win.click_at(*px(win, (5, -0.22, 1.0)))  # the middle of a face: nothing
-    assert len(prj._undo) == steps and "Nothing erased" in said(win)
+    assert win.click_at(*px(win, (5, -0.22, 1.0)))  # the middle of a face: that face only (the owner, 18 Dec)
+    assert len(prj.building(bid).solid.faces) == n - 1 and len(prj._undo) == steps + 1
+    win.undo()
     aim(win, (9, -12, 3), (5, 0, 1.5))
     assert win.click_at(*px(win, (6, 0, 1.2)))  # where it meets the wall, on the side that is seen
     b = prj.building(bid)

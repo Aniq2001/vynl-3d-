@@ -121,7 +121,7 @@ def _roof_key(prj, b):
 
 def test_a_click_on_the_map_then_on_a_roof_gives_the_roof_its_own_place(win, tmp_path):
     """The owner's picture of 18 December: a block drawn on the photo shows the roofs under it, and keeps them when
-    it moves; a turned block too; a wall cannot take the map from above."""
+    it moves; a turned block too; a wall takes the photo of its building's place."""
     prj = win.project
     gm = _add_geotiff_ground_model(prj, tmp_path, img=_gradient(), lock_group=True)
     b = prj.add_building(Point(10, 6).buffer(4, 16), height=7.4, base_z=0.0)
@@ -161,6 +161,9 @@ def test_a_click_on_the_map_then_on_a_roof_gives_the_roof_its_own_place(win, tmp
     img = np.asarray(tex.image)[..., :3].astype(float)
     assert _where(img[img.shape[0] // 2, img.shape[1] // 2]) == pytest.approx((-10, -8), abs=0.6)
 
+    # a wall (the owner, 18 December: "paste the texture on the side faces") takes its building's place too
     walls = [k for k, kind in prj.building_face_keys(b2.id) if kind == "walls"]
-    with pytest.raises(ValueError, match="can't take the map from above"):
-        mp_.paste_on_face(prj, b2.id, walls[0], win._map_piece)
+    wtex = mp_.paste_on_face(prj, b2.id, walls[0], win._map_piece)
+    assert mp_.is_pinned(wtex)
+    wimg = np.asarray(wtex.image)[..., :3].astype(float)
+    assert _where(wimg[wimg.shape[0] // 2, wimg.shape[1] // 2]) == pytest.approx((-8, 8), abs=0.5)

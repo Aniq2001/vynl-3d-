@@ -288,16 +288,15 @@ def _sample_points(sample, wx: np.ndarray, wy: np.ndarray, outside) -> np.ndarra
 def piece_for_face(project, bid: int, keys, sample, *, max_px: int = MAX_PX) -> MapPiece:
     """The map *sample* of the place of roof faces *keys* of building *bid*, seen straight from above, cut to the
     faces' box in the building's own frame (as paste_on_face fits it), so pasted it shows what lies under the roof.
-    A wall cannot take the map from above: ValueError."""
+    A wall (the owner, 18 December: "paste the texture on the side faces") takes the photo of its building's place,
+    the same picture as its roof, stretched over the wall."""
     T = face_triangles(project, bid, keys)
     if not len(T):
         raise ValueError("That face isn't there any more: click it again.")
-    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
-    area = np.linalg.norm(n, axis=1)
-    nz = float(np.abs(n[:, 2]).sum() / max(float(area.sum()), 1e-12))
-    if nz < WALL_LIMIT:
-        raise ValueError("A wall can't take the map from above: click a roof (or copy a piece of the map with "
-                         "Copy Map Piece and paste that on the wall)")
+    if not _faces_up(T):
+        T = _place_triangles(project, bid)
+        if not len(T):
+            raise ValueError("That building has no roof to take the map's place from.")
     st = _local_st(project, T, np.full(len(T), int(bid)))
     s0, t0 = st.min(axis=0)
     s1, t1 = st.max(axis=0)
@@ -321,6 +320,27 @@ def piece_for_face(project, bid: int, keys, sample, *, max_px: int = MAX_PX) -> 
         raise ValueError("There is no map there to copy.")
     return MapPiece(img, (float(wx.min()), float(wy.min()), float(wx.max()), float(wy.max())),
                     f"{sample.label} of its place", sample.label)
+
+
+def _faces_up(T: np.ndarray) -> bool:
+    """Do the triangles *T* face up or down (a roof, a floor), rather than sideways (a wall)?"""
+    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    area = np.linalg.norm(n, axis=1)
+    return float(np.abs(n[:, 2]).sum() / max(float(area.sum()), 1e-12)) >= WALL_LIMIT
+
+
+def _place_triangles(project, bid: int) -> np.ndarray:
+    """The triangles that cover building *bid*'s place seen from above: its roof faces (else every face that is not
+    a wall)."""
+    keys = list(project.building_face_keys(int(bid)))
+    for want in (["roof"], ["roof", "floor"]):
+        T = face_triangles(project, bid, [fk for fk, kind in keys if kind in want])
+        if len(T):
+            n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+            up = np.abs(n[:, 2]) >= WALL_LIMIT * np.linalg.norm(n, axis=1)
+            if up.any():
+                return T[up]
+    return np.zeros((0, 3, 3))
 
 
 # --------------------------------------------------------------------------- paste on a face

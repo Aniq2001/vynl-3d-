@@ -73,8 +73,8 @@ class MapPiecePart:
             self._sync_copied_texture_ui()
         w, h = piece.size
         if piece.place is not None:
-            msg = (f"Copied the map {piece.source} · click a roof: it takes the photo of its own place, and keeps it "
-                   "when the building moves")
+            msg = (f"Copied the map {piece.source} · click a roof or a wall: it takes the photo of its own place, and "
+                   "keeps it when the building moves")
         else:
             msg = (f"Copied a {w:.1f} × {h:.1f} m piece of {piece.source or 'the map'} · click any wall or roof to "
                    "paste it · it stays on the face when the building moves")
@@ -112,6 +112,12 @@ class MapPiecePart:
     # ------------------------------------------------------------------ the Paint Bucket pastes it
     def _paint_map_piece(self, x, y) -> bool:
         """A Paint Bucket click while it holds a map piece: the face clicked takes it (True when handled)."""
+        if getattr(self, "_ig_default", False):  # No texture (the Textures box): it takes paint off buildings only
+            hit = self._model_hit(x, y)
+            if hit is not None and hit.get("mid") is not None:
+                self._hint("No texture takes the paint off a building's walls and roofs: click one of them")
+                return True
+            return False
         if not self.map_piece_active():
             return False
         hit = self._model_hit(x, y)

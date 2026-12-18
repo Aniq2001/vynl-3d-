@@ -1,6 +1,8 @@
 """The Textures box of the Scene panel (a part of the main window, in ui/more_tools.PARTS): with the Paint Bucket, every
 texture copied (a piece of the map, a whole map photo, a face's own texture) shows here as a picture, as SketchUp's
 Materials tray shows the model's materials. A click on a picture paints with it again; right-click › Remove drops it.
+The first picture is always No texture: faces clicked with it lose their paint and show the plain building again
+(IngeTrazo's Default material, ui/inge_paint.py).
 
 It sits under the Scene list and shows only while the Paint Bucket is the tool (the owner's sketch of 18 December).
 Our own code."""
@@ -11,6 +13,21 @@ from PySide6.QtCore import Qt
 
 MAX_TEXTURES = 24  # the oldest copy goes past this many
 THUMB = 56  # pixels a side for each picture
+
+
+def _no_texture_pixmap(size: int) -> QtGui.QPixmap:
+    """A plain light tile crossed by a red line: No texture."""
+    pm = QtGui.QPixmap(size, size)
+    pm.fill(QtGui.QColor(236, 236, 236))
+    p = QtGui.QPainter(pm)
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    p.setPen(QtGui.QPen(QtGui.QColor(150, 150, 150), 1))
+    p.drawRect(0, 0, size - 1, size - 1)
+    p.setPen(QtGui.QPen(QtGui.QColor(210, 40, 40), max(2, size // 14)))
+    m = size // 6
+    p.drawLine(size - m, m, m, size - m)
+    p.end()
+    return pm
 
 
 class PaintTexturesPart:
@@ -55,6 +72,7 @@ class PaintTexturesPart:
             lay.setStretchFactor(tree, 1)
         box.setVisible(False)
         self._ptx_box, self._ptx_list = box, lst
+        self._ptx_fill()  # No texture is there from the start
         return [], {}
 
     # ------------------------------------------------------------------ shown with the Paint Bucket
@@ -95,6 +113,10 @@ class PaintTexturesPart:
         lst = self._ptx_list
         lst.blockSignals(True)
         lst.clear()
+        none = QtWidgets.QListWidgetItem(QtGui.QIcon(_no_texture_pixmap(THUMB)), "")
+        none.setToolTip("No texture · click, then click faces to take their paint off (back to the plain building) · "
+                        "Ctrl / Shift for more faces")
+        lst.addItem(none)
         for sample, piece in self._ptx_entries:
             try:
                 icon = QtGui.QIcon(_rgb_swatch_pixmap(sample.preview_image(THUMB), THUMB))
@@ -108,20 +130,43 @@ class PaintTexturesPart:
         self._ptx_note.setVisible(not self._ptx_entries)
 
     def _ptx_mark(self, row: int):
+        """Mark texture *row* (of _ptx_entries; -1: No texture) as the one painting."""
         lst = self._ptx_list
         lst.blockSignals(True)
-        lst.setCurrentRow(row)
+        lst.setCurrentRow(row + 1)
         lst.blockSignals(False)
 
     # ------------------------------------------------------------------ a click paints with it again
     def _ptx_clicked(self, item):
-        row = self._ptx_list.row(item)
+        row = self._ptx_list.row(item) - 1  # the first picture is No texture
+        if row == -1:
+            self.use_no_texture()
+            return
         if not 0 <= row < len(self._ptx_entries):
             return
         self._ptx_use(row)
 
+    def use_no_texture(self) -> bool:
+        """The Paint Bucket takes paint off: each face clicked next shows the plain building again (Ctrl+click the
+        joined faces, Ctrl+Shift the building, Shift the whole model, as any paint)."""
+        if getattr(self, "click_mode", None) != "paint" and hasattr(self, "set_mode"):
+            self.set_mode("paint")
+        if getattr(self, "_sample_pick_mode", False) and hasattr(self, "set_sample_pick_mode"):
+            self.set_sample_pick_mode(False, quiet=True)  # the next click takes paint off, it does not copy
+        self._paint_projected_active = False
+        self._ig_default = True  # IngeTrazo's Default material (ui/inge_paint.py): painting with it takes paint off
+        if self._ptx_list is not None:
+            self._ptx_mark(-1)
+        msg = "No texture: click a wall or roof to take its paint off · Ctrl+click joined faces · Ctrl+Shift the building"
+        self.statusBar().showMessage(msg)
+        note = getattr(self, "mat_note", None)
+        if note is not None:
+            note.setText("Painting with No texture: faces clicked go back to the plain building.")
+        return True
+
     def _ptx_use(self, row: int) -> bool:
         sample, piece = self._ptx_entries[row]
+        self._ig_default = False  # not No texture any more
         if getattr(self, "_sample_pick_mode", False) and hasattr(self, "set_sample_pick_mode"):
             self.set_sample_pick_mode(False, quiet=True)  # the next click paints, it does not copy again
         if piece is not None and hasattr(self, "take_map_piece"):
@@ -147,7 +192,9 @@ class PaintTexturesPart:
         item = lst.itemAt(pos)
         if item is None:
             return
-        row = lst.row(item)
+        row = lst.row(item) - 1
+        if row < 0:
+            return  # No texture is always there
         menu = QtWidgets.QMenu(lst)
         use = menu.addAction("Paint with it")
         drop = menu.addAction("Remove")

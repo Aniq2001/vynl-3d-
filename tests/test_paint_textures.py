@@ -73,19 +73,19 @@ def test_the_textures_box_shows_with_the_paint_bucket_and_keeps_each_copy(win, t
     box, lst = win._ptx_box, win._ptx_list
     assert box is not None and not box.isVisibleTo(win)
     win.set_mode("paint")
-    assert box.isVisibleTo(win) and lst.count() == 0
+    assert box.isVisibleTo(win) and lst.count() == 1  # No texture, always first
     assert win.scene_tree.parentWidget() is box.parentWidget()  # under the Scene list, in the Scene panel
 
     assert win.sample_material(_photo_hit(gm, 10, 6))  # Copy from Map: the piece under the click
-    assert lst.count() == 1 and win.map_piece_active()
+    assert lst.count() == 2 and win.map_piece_active()
     first = win._ptx_entries[0][1]
     assert win.sample_material(_photo_hit(gm, -10, -10))
-    assert lst.count() == 2 and win._ptx_entries[0][1] is not first and lst.currentRow() == 0
+    assert lst.count() == 3 and win._ptx_entries[0][1] is not first and lst.currentRow() == 1
 
-    lst.itemClicked.emit(lst.item(1))  # the first copy again: the Paint Bucket holds it, ready to paint
+    lst.itemClicked.emit(lst.item(2))  # the first copy again: the Paint Bucket holds it, ready to paint
     assert win._map_piece is first and win.map_piece_active()
     assert not getattr(win, "_sample_pick_mode", False)
-    assert win._ptx_entries[0][1] is first and lst.count() == 2  # it comes first, no second copy of it
+    assert win._ptx_entries[0][1] is first and lst.count() == 3  # it comes first, no second copy of it
 
     c = b.polygon.centroid
     fk = prj.face_key_at(b.id, np.array([c.x, c.y, 7.4]), np.array([0.0, 0.0, 1.0]), roof_part=True)
@@ -94,7 +94,7 @@ def test_the_textures_box_shows_with_the_paint_bucket_and_keeps_each_copy(win, t
     assert _where(np.asarray(tex.image)[..., :3].reshape(-1, 3).mean(axis=0)) == pytest.approx((10, 6), abs=1.5)
 
     win._ptx_remove(1)
-    assert lst.count() == 1
+    assert lst.count() == 2
     win.set_mode("select")
     assert not box.isVisibleTo(win)
 
@@ -105,11 +105,11 @@ def test_a_whole_map_photo_kept_paints_as_a_map_again(win, tmp_path):
     win.set_mode("paint")
     win._activate_copied_sample(mtc.sample_from_ground_model(gm), sync_bucket=True)
     win._sync_copied_texture_ui()
-    assert win._ptx_list.count() == 1
+    assert win._ptx_list.count() == 2
     win._activate_copied_sample(mtc.MapTextureSample(kind="material", label="Brick", image=_gradient(),
                                                      tile=(2.0, 2.0)), sync_bucket=False)
     win._sync_copied_texture_ui()
-    assert win._ptx_list.count() == 2
+    assert win._ptx_list.count() == 3
     assert win._ptx_use(1)
     assert win.is_projected_map_paint_active() and win._copied_texture.is_projected
 
@@ -167,3 +167,51 @@ def test_a_click_on_the_map_then_on_a_roof_gives_the_roof_its_own_place(win, tmp
     assert mp_.is_pinned(wtex)
     wimg = np.asarray(wtex.image)[..., :3].astype(float)
     assert _where(wimg[wimg.shape[0] // 2, wimg.shape[1] // 2]) == pytest.approx((-8, 8), abs=0.5)
+
+
+def test_no_texture_takes_the_paint_off_and_the_building_is_plain_again(win, tmp_path):
+    """The owner, 18 December: the Textures box has No texture, to put a painted building back to no texture."""
+    prj = win.project
+    gm = _add_geotiff_ground_model(prj, tmp_path, img=_gradient(), lock_group=True)
+    b = prj.add_building(Point(10, 6).buffer(4, 4), height=7.4, base_z=0.0)
+    prj.build_3d()
+    win._after_model_change()
+    win.set_mode("paint")
+    assert win.sample_material(_photo_hit(gm, 10, 6))
+    fk = _roof_key(prj, b)
+    walls = [k for k, kind in prj.building_face_keys(b.id) if kind == "walls"]
+    for k in [fk, *walls]:
+        mp.paste_on_face(prj, b.id, k, win._map_piece)
+    assert len(prj.building_face_textures[b.id]) == 1 + len(walls)
+
+    lst = win._ptx_list
+    lst.itemClicked.emit(lst.item(0))  # No texture
+    assert win._ig_default and lst.currentRow() == 0
+    assert "No texture" in win.statusBar().currentMessage()
+    c = b.polygon.centroid
+    roof_hit = {"bid": b.id, "mid": None, "pos": np.array([c.x, c.y, 7.4]), "normal": np.array([0.0, 0.0, 1.0]),
+                "roof": True, "face_key": fk}
+    win._model_hit = lambda x, y: roof_hit
+    win._ground_map_hit_at = lambda x, y: None
+    win._sticker_at = lambda x, y: None
+    steps = len(prj._undo)
+    assert win._paint_click(5, 5)
+    assert fk not in prj.building_face_textures.get(b.id, {})  # the roof is plain again
+    assert len(prj.building_face_textures[b.id]) == len(walls)  # the walls keep theirs
+    assert len(prj._undo) == steps + 1
+
+    iren = win.plotter.iren.interactor  # Ctrl+Shift: every face of the building like the clicked wall
+    wall_hit = dict(roof_hit, face_key=walls[0], roof=False, normal=np.array([1.0, 0.0, 0.0]))
+    win._model_hit = lambda x, y: wall_hit
+    iren.GetControlKey, iren.GetShiftKey = (lambda: True), (lambda: True)
+    try:
+        assert win._paint_click(5, 5)
+    finally:
+        del iren.GetControlKey, iren.GetShiftKey
+    assert not prj.building_face_textures.get(b.id)  # the plain building again
+    assert win.project.face_texture_at(b.id, face_key=walls[0]) is None
+
+    win.undo()
+    assert len(prj.building_face_textures[b.id]) == len(walls)
+    lst.itemClicked.emit(lst.item(1))  # a texture again: it paints, it does not take paint off
+    assert not win._ig_default and win.map_piece_active()

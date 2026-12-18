@@ -313,6 +313,8 @@ def find_ground_map_models(project, *, include_hidden: bool = False) -> list:
             hidden = set(project.hidden_items()[1])
         except Exception:
             hidden = set()
+    if not include_hidden:  # hidden with its tick box in the Scene panel (the window's hidden_models)
+        hidden |= set(getattr(project, "view_hidden_models", ()) or ())
 
     found = []
     for m in models:

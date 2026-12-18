@@ -3310,6 +3310,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             self.plotter.render()
 
     def render_model(self):
+        # the maps hidden with the Scene's tick boxes: a roof never takes its photo from one (map_texture_copy)
+        self.project.view_hidden_models = frozenset(getattr(self, "hidden_models", ()) or ())
         # every piece is put in the view first and the view drawn once at the end: each add_mesh drew a whole frame
         # (and the glass read it back), so a big design's redraw (hide, undo, face style…) took seconds
         with one_redraw(self):

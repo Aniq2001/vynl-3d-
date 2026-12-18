@@ -250,7 +250,7 @@ def test_rotate_click_on_the_thing_is_the_centre(win):
     aim(win, (2, -4, 40), (2, 3, 0))
     win.set_mode("rotatebld")
     win._select_building(b.id)
-    click(win, px(win, (1.5, 2.5, 4)))  # on the roof, not a corner
-    assert win._spin is not None and np.allclose(win._spin["pivot"][:2], (1.5, 2.5), atol=0.2)
+    click(win, px(win, (3.3, 1.0, 4)))  # on the roof, not a corner (nor the size label in the middle)
+    assert win._spin is not None and np.allclose(win._spin["pivot"][:2], (3.3, 1.0), atol=0.2)
     win._cmd_submit("90")
     assert len(prj.buildings) == 1

@@ -159,6 +159,47 @@ def _chain(s: Solid, i: int, j: int, owner: dict, at: dict) -> dict:
     return {"chain": chain, "a": a, "b": b, "f1": f1, "f2": f2, "d": _unit(V[b] - V[a])}
 
 
+def _run(s: Solid, i: int, j: int, owner: dict) -> list:
+    """The edge i-j and the edges going on along its straight line between faces on the same two planes (a wall split
+    by a line drawn across it): [(a, b)], each along i-j's way."""
+    f1, f2 = owner.get((i, j)), owner.get((j, i))
+    if f1 is None or f2 is None:
+        return [(i, j)]
+    V, N = s.vertices, s.normals()
+    nbrs = {}
+    for a, b in s.edges():
+        nbrs.setdefault(a, []).append(b)
+        nbrs.setdefault(b, []).append(a)
+
+    def offset(f):
+        return float(N[f] @ V[s.faces[f][0][0]])
+
+    def same(f, g):
+        return float(N[f] @ N[g]) > 1 - 1e-9 and abs(offset(f) - offset(g)) < 1e-6
+
+    d = _unit(V[j] - V[i])
+    out, used = [(i, j)], {i, j}
+    for step in (d, -d):
+        v = j if step is d else i
+        while True:
+            found = None
+            for x in nbrs.get(v, []):
+                u = V[x] - V[v]
+                if x in used or float(u @ step) <= 0 or np.linalg.norm(np.cross(_unit(u), step)) > 1e-6:
+                    continue
+                pair = (v, x) if step is d else (x, v)
+                g1, g2 = owner.get(pair), owner.get(pair[::-1])
+                if g1 is not None and g2 is not None and same(g1, f1) and same(g2, f2):
+                    found = (x, pair)
+                    break
+            if found is None:
+                break
+            v, pair = found
+            used.add(v)
+            out.append(pair)
+    return out
+
+
 def _plan(s: Solid, edges, r: float, k: int) -> dict:
     """Where everything goes: the new points, faces and strips (not checked yet)."""
     if not (r > 0 and np.isfinite(r)):
@@ -173,13 +214,14 @@ def _plan(s: Solid, edges, r: float, k: int) -> dict:
         ij = find_edge(s, pa, pb)
         if ij is None:
             raise FaceError("That line isn't an edge of the building any more.")
-        e = _chain(s, *ij, owner, at)
-        key = frozenset(e["chain"])
-        if key in seen:
-            continue
-        seen.add(key)
-        e["Q"], e["t"] = section(N[e["f1"]], N[e["f2"]], e["d"], r, k)
-        rows.append(e)
+        for piece in _run(s, *ij, owner):
+            e = _chain(s, *piece, owner, at)
+            key = frozenset(e["chain"])
+            if key in seen:
+                continue
+            seen.add(key)
+            e["Q"], e["t"] = section(N[e["f1"]], N[e["f2"]], e["d"], r, k)
+            rows.append(e)
     if not rows:
         raise FaceError("Pick an edge of a building to round.")
     ends = {}
@@ -224,6 +266,12 @@ def _plan(s: Solid, edges, r: float, k: int) -> dict:
             ends_at[which[0], v] = (_onto(V[v] + e["Q"], e["d"], V[v], N[E]), E)
             continue
         e, g = rows[which[0]], rows[which[1]]
+        if float(np.linalg.norm(np.cross(e["d"], g["d"]))) < 1e-6:  # one straight run: both stop square across it
+            if set(faces_here) != {e["f1"], e["f2"], g["f1"], g["f2"]}:
+                raise FaceError("More faces meet on that edge's line: round its pieces one at a time.")
+            for n, h in zip(which, (e, g)):
+                ends_at[n, v] = (_onto(V[v] + h["Q"], h["d"], V[v], e["d"]), None)
+            continue
         common = {e["f1"], e["f2"]} & {g["f1"], g["f2"]}
         if len(common) != 1 or set(faces_here) != {e["f1"], e["f2"], g["f1"], g["f2"]}:
             raise FaceError("Two rounded edges meet at a corner with other faces there: round them one at a time.")
@@ -304,9 +352,7 @@ def preview_lines(s: Solid, edges, r: float, k: int = SEGMENTS) -> list:
         plan = _plan(s, edges, r, k)
     except FaceError:
         return []
-    out = []
-    for (Pa, _Ea), _w in zip(plan["ends"].values(), range(len(plan["ends"]))):
-        out.append(Pa)
+    out = [P for P, _E in plan["ends"].values()]
     for n, e in enumerate(plan["rows"]):
         Pa, Pb = plan["ends"][n, e["a"]][0], plan["ends"][n, e["b"]][0]
         out += [np.array([Pa[j], Pb[j]]) for j in range(len(Pa))]

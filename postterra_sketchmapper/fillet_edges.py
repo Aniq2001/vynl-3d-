@@ -68,11 +68,6 @@ def find_edge(s: Solid, a, b, tol: float = FIND_TOL):
     return None if best is None else best[1]
 
 
-def round_edges(s: Solid, angle_deg: float = 20.0) -> list:
-    """The edges where two faces meet at more than *angle_deg* (the ones worth rounding): [(a, b)]."""
-    return s.feature_edges(angle_deg)
-
-
 # ---------------------------------------------------------------------------------------------- the section
 def section(n1, n2, d, r: float, k: int) -> tuple:
     """The section of the round across an edge running along unit *d*, from a point on the edge: (k + 1 offsets from
@@ -144,14 +139,17 @@ def _chain(s: Solid, i: int, j: int, owner: dict, at: dict) -> dict:
     def through(v):
         return sorted(at.get(v, [])) == sorted((f1, f2))
 
+    def straight(p, q):
+        return float(np.linalg.norm(np.cross(_unit(V[q] - V[p]), d))) <= 1e-6
+
     while through(chain[-1]):  # forwards
         nxt = _after(s, f1, chain[-1], 1)
-        if nxt in chain or owner.get((nxt, chain[-1])) != f2 or np.linalg.norm(np.cross(_unit(V[nxt] - V[chain[-1]]), d)) > 1e-6:
+        if nxt in chain or owner.get((nxt, chain[-1])) != f2 or not straight(chain[-1], nxt):
             break
         chain.append(nxt)
     while through(chain[0]):  # backwards
         prv = _after(s, f1, chain[0], -1)
-        if prv in chain or owner.get((chain[0], prv)) != f2 or np.linalg.norm(np.cross(_unit(V[chain[0]] - V[prv]), d)) > 1e-6:
+        if prv in chain or owner.get((chain[0], prv)) != f2 or not straight(prv, chain[0]):
             break
         chain.insert(0, prv)
     a, b = chain[0], chain[-1]

@@ -182,13 +182,10 @@ def win(qapp, tmp_path, monkeypatch):
     from postterra_sketchmapper import gui
     from postterra_sketchmapper.ui.fillet_part import FilletPart
 
-    class Win(FilletPart, gui.MainWindow):
-        pass
-
-    w = Win()
+    w = gui.MainWindow()  # (ui/more_tools.py gives it the Fillet)
     w.synchronous = True
     w._may_close = lambda *a: True
-    w._fl_specs, w._fl_runs = w._install_fillet()
+    w._fl_specs, w._fl_runs = ([s for s in w._more_specs if s[0] in ('filletedges',)], {n: r for word, (n, r) in w._more_runners.items() if word == n and n in ('filletedges',)})
     yield w
     w._may_close = lambda *a: True
     w.close()

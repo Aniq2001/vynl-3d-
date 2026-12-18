@@ -13,6 +13,8 @@ The geometry and the record are in terrain_platform.py. The terrain's own outlin
 terrain_outline): reshaping the edge of a terrain would lay its grid again, which is not done here."""
 from __future__ import annotations
 
+import time
+
 import numpy as np
 import pyvista as pv
 from PySide6 import QtGui
@@ -46,6 +48,8 @@ class TerrainPlatformPart:
     _tp_skirt = tp.DEFAULT_SKIRT
     _tp_last = None  # (platform id, undo steps) right after the tool made one: a typed value changes it
     _tp_key = None
+    _tp_press = None  # (x, y, time) of the last press in Select: a click there may pick a platform
+    _tp_prj = None  # the design the record was read for
 
     def _install_terrain_platform(self) -> tuple:
         act = add_tool(self, MODE, LABEL, HINT, STEPS, "su-sandbox")
@@ -126,6 +130,15 @@ class TerrainPlatformPart:
         if not V:
             return np.zeros((0, 3)), np.zeros((0, 3), np.int64)
         return np.vstack(V), np.vstack(F)
+
+    def _tp_heights(self, m):
+        """f(plan points) -> the terrain's heights there (its own coordinates), kept while its parts stay the same
+        (a drag asks on every move)."""
+        key = (m.id, tuple(id(p) for p in m.parts))
+        kept = getattr(self, "_tp_hkept", None)
+        if kept is None or kept[0] != key:
+            kept = self._tp_hkept = (key, tp._height_fn(*self._tp_mesh(m)))
+        return kept[1]
 
     def platform_level(self, rec) -> float:
         """A platform's level in the design's heights (what is typed and shown)."""
@@ -339,15 +352,12 @@ class TerrainPlatformPart:
         a = plotter.add_mesh(pv.PolyData(ring, lines=np.array([n + 1, *range(n + 1)])), color=WHITE, line_width=3,
                              name="tp_pad", **look)
         pull(a)
-        for _ring in tp._rings(tp.reach(rec)):  # where the skirt meets the ground
-            V, F = self._tp_mesh(m)
-            h = tp._height_fn(V, F)(_ring)
-            h = np.where(np.isfinite(h), h, rec["level"])
-            pts = self._tp_world(m, np.column_stack([_ring, h])) + [0, 0, LIFT]
-            a = plotter.add_mesh(pv.PolyData(pts, lines=np.array([len(pts), *range(len(pts))])), color=ORANGE,
-                                 line_width=1.5, name="tp_skirt", **look)
-            pull(a)
-            break
+        edge = tp._rings(tp.reach(rec))[0]  # where the skirt meets the ground
+        h = self._tp_heights(m)(edge)
+        pts = self._tp_world(m, np.column_stack([edge, np.where(np.isfinite(h), h, rec["level"])])) + [0, 0, LIFT]
+        a = plotter.add_mesh(pv.PolyData(pts, lines=np.array([len(pts), *range(len(pts))])), color=ORANGE,
+                             line_width=1.5, name="tp_skirt", **look)
+        pull(a)
         a = plotter.add_mesh(pv.PolyData(np.array([foot, tip]), lines=np.array([2, 0, 1])), color=BLUE, line_width=3,
                              name="tp_stem", **look)
         pull(a)
@@ -448,19 +458,31 @@ class TerrainPlatformPart:
             self.plotter.render()
 
     # ------------------------------------------------------------------ the window's hooks
+    # Only hooks the window's own class leaves to its parts: what gui.MainWindow defines itself (click_at, undo,
+    # delete_selection, _project_opened, _after_model_change) a part in more_tools.PARTS never sees.
     def _photo_place_press(self, x, y) -> bool:
-        """The window asks this first on each press: a press on a platform's handle takes it (the view stays)."""
+        """The window asks this first on each press: a press on a platform's handle takes it (the view stays). In
+        Select a press on the selected terrain picks the platform there; a click elsewhere on it waits for the
+        selection (_model_selection_changed)."""
         if self._tp_drag is None and self._tp_shown():
             h = self._tp_handle_at(x, y)
             if h is not None:
                 self._tp_take(h[0], h[1], x, y)
                 return True
+        if getattr(self, "click_mode", None) == "select" and getattr(self, "project", None) is not None:
+            self._tp_press = (x, y, time.monotonic())
+            one = self._tp_one_terrain()
+            if one is not None:
+                self._tp_pick(one, x, y)
         return super()._photo_place_press(x, y)
 
     def _photo_place_move(self, x, y) -> bool:
         if self._tp_drag is not None:
             self._tp_to(x, y)
             return True
+        pr = self._tp_press
+        if pr is not None and abs(x - pr[0]) + abs(y - pr[1]) > 4:
+            self._tp_press = None  # the view turns: no click
         return super()._photo_place_move(x, y)
 
     def _photo_place_release(self, x, y) -> bool:
@@ -519,24 +541,24 @@ class TerrainPlatformPart:
             self._tp_back()
         return self._tp_change_typed(typed)
 
-    def click_at(self, x, y, ctrl=False, shift=None, keys=True):
-        """Select: a click on a terrain where a platform stands picks that platform (its handles show)."""
-        done = super().click_at(x, y, ctrl, shift, keys)
-        if self.click_mode != "select":
-            return done
-        pid = None
-        bids, mids = self._selection()
-        if not bids and len(mids) == 1 and self.terrain_platforms(mids[0]):
-            hit = self._model_hit(x, y)
-            if hit is not None and hit.get("mid") == mids[0]:
-                pid = self._tp_platform_at(mids[0], hit["pos"])
+    def _tp_one_terrain(self):
+        """The id of the one thing selected when it is a terrain with platforms, else None."""
+        mids = getattr(self, "selected_models", None) or set()
+        if len(mids) != 1 or self._selected_building_ids():
+            return None
+        (mid,) = mids
+        return mid if self.terrain_platforms(mid) else None
+
+    def _tp_pick(self, mid, x, y):
+        """Select: the platform of terrain *mid* under display point (x, y) shows its handles (none: off a pad)."""
+        hit = self._model_hit(x, y)
+        pid = self._tp_platform_at(mid, hit["pos"]) if hit is not None and hit.get("mid") == mid else None
         if pid != self._tp_sel:
             self._tp_sel = pid
             self._tp_draw()
             self.plotter.render()
         if pid is not None:
             self._hint(SELECTED_HINT)
-        return done
 
     def _tp_platform_at(self, mid, pos):
         """The platform of terrain *mid* at world point *pos* (on its pad first, else in its skirt), or None."""
@@ -556,45 +578,60 @@ class TerrainPlatformPart:
         rec = self._tp_record(pid)
         if rec is None:
             return False
+        self._tp_press = None
         self._set_selection(set(), {rec["terrain"]})
         self._tp_sel = rec["id"]
         self._tp_draw(force=True)
         return True
 
     def _model_selection_changed(self):
+        """After each selection, change, undo and redo: the file's copy of the record follows, a click on a terrain
+        picks the platform there, and the handles show for the selected platform only."""
         super()._model_selection_changed()
+        prj = getattr(self, "project", None)
+        if prj is None:
+            return
+        tp.sync_saved(prj)
+        d = self._tp_drag
+        if d is not None and tp.find(tp.get(prj), d["rec"]["id"]) != d["rec"]:
+            self._tp_drag = None  # undone under the mouse
+        pr = self._tp_press
+        if pr is not None and time.monotonic() - pr[2] > 2.0:
+            pr = self._tp_press = None
+        if pr is not None and getattr(self, "click_mode", None) == "select":
+            one = self._tp_one_terrain()
+            if one is not None:  # a click on a terrain with platforms: the one there, if any
+                self._tp_press = None
+                self._tp_pick(one, pr[0], pr[1])
         if self._tp_sel is not None:
             rec = self._tp_record()
-            if (rec is None or rec["terrain"] not in getattr(self, "selected_models", set())
-                    or self._selected_building_ids()):
+            if rec is None or self._tp_one_terrain() != rec["terrain"]:
                 self._tp_sel = None
         if hasattr(self, "_tp_remove_act"):
             self._tp_remove_act.setEnabled(self._tp_sel is not None)
         self._tp_draw()
 
-    def _after_model_change(self, select=None):
-        tp.sync_saved(self.project)
-        super()._after_model_change(select)
+    def _sync_model_box(self):
+        """The window comes by here when a design opens (or a new one starts): the platforms its file holds are read
+        before anything takes an undo step."""
+        super()._sync_model_box()
+        prj = getattr(self, "project", None)
+        if prj is not None and prj is not self._tp_prj:
+            self._tp_prj = prj
+            tp.adopt(prj)
+            self._tp_sel = self._tp_drag = self._tp_last = self._tp_press = None
+            self._tp_draw(force=True)
 
-    def undo(self):
-        self._tp_back()
-        super().undo()
-        tp.sync_saved(self.project)
-        self._tp_draw(force=True)
-
-    def redo(self):
-        self._tp_back()
-        super().redo()
-        tp.sync_saved(self.project)
-        self._tp_draw(force=True)
-
-    def delete_selection(self):
-        """Delete: with a platform selected (its terrain alone), the platform goes and the ground comes back."""
-        bids, mids = self._selection()
-        rec = self._tp_record()
-        if rec is not None and not bids and mids == [rec["terrain"]]:
-            return self.remove_platform()
-        return super().delete_selection()
+    def delete_selected_label(self, *args, **kwargs):
+        """The Delete key comes by here first (gui.delete_selection): a selected label goes; else, with a platform
+        selected (its terrain alone), the platform goes and the ground comes back."""
+        if super().delete_selected_label(*args, **kwargs):
+            return True
+        rec = self._tp_record() if self._tp_sel is not None else None
+        if rec is None or self._tp_one_terrain() != rec["terrain"]:
+            return False
+        self.remove_platform()
+        return True  # the terrain itself stays, whatever happened
 
     def delete_items(self, bids, mids):
         done = super().delete_items(bids, mids)
@@ -604,9 +641,3 @@ class TerrainPlatformPart:
         if left != st:  # a terrain went: its platforms go with it, in the same undo step
             tp.put(prj, left, checkpoint=False)
         return done
-
-    def _project_opened(self, prj, path=None):
-        tp.adopt(prj)  # before anything takes an undo step: the platforms the file holds
-        self._tp_sel = self._tp_drag = self._tp_last = None
-        super()._project_opened(prj, path)
-        self._tp_draw(force=True)

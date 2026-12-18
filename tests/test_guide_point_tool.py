@@ -13,13 +13,10 @@ def win(qapp, tmp_path, monkeypatch):
     monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path / "home"))
     from postterra_sketchmapper import gui
 
-    class W(gpp.GuidePointPart, gui.MainWindow):
-        pass
-
-    w = W()
+    w = gui.MainWindow()  # (ui/more_tools.py gives it the Guide Point tool)
     w.synchronous = True
     w._may_close = lambda *a: True
-    w._gp_specs, w._gp_runs = w._install_guide_point()
+    w._gp_specs, w._gp_runs = ([s for s in w._more_specs if s[0] in ('guidepoint',)], {n: r for word, (n, r) in w._more_runners.items() if word == n and n in ('guidepoint',)})
     yield w
     w._may_close = lambda *a: True
     w.close()

@@ -12,6 +12,10 @@ import logging
 
 from .. import cad
 from .batch5_part import Batch5Part
+from .fillet_part import FilletPart
+from .geopath_part import GeoPathPart
+from .guide_point_part import GuidePointPart
+from .scale_manager_part import ScaleManagerPart
 from .file_extras import FileExtras
 from .measure_make import MeasureMakeTools
 from .more_files import MoreFiles
@@ -29,13 +33,15 @@ from .photo_layers import PhotoLayers
 
 log = logging.getLogger(__name__)
 
-PARTS: tuple = (IngeTools, IngePaint, PhotoLayers, SectionBoxPart, Batch5Part, SimpleTools, MoreFiles, ScanSettings, MeasureMakeTools, MoreMaterials, ScanTools, MoreSheets,
+PARTS: tuple = (IngeTools, IngePaint, PhotoLayers, SectionBoxPart, GuidePointPart, GeoPathPart, FilletPart, Batch5Part,
+                ScaleManagerPart, SimpleTools, MoreFiles, ScanSettings, MeasureMakeTools, MoreMaterials, ScanTools, MoreSheets,
                 MoreRealism, FileExtras, PanelExtras)  # the window parts with an entry point, in menu order
 ENTRY_POINTS: tuple = (
     "_install_more_files", "_install_scan_settings", "_install_more_measuring", "_install_more_editing", "_install_more_drawing",
     "_install_more_materials",
     "_install_more_scan", "_install_more_sheets", "_install_more_realism", "_install_file_extras", "_install_sketch_controls",
-    "_install_face_editing", "_install_panel_extras", "_install_section_box", "_install_batch5",
+    "_install_face_editing", "_install_panel_extras", "_install_section_box", "_install_guide_point",
+    "_install_geopath", "_install_fillet", "_install_batch5", "_install_scale_manager",
     "_install_simple_tools", "_install_inge_tools", "_install_inge_paint", "_install_photo_layers", "_install_more_looks")  # looks last: Shortcut keys lists every menu entry
 
 

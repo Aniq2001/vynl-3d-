@@ -79,13 +79,10 @@ def win(qapp, monkeypatch):
 
     monkeypatch.setattr(osm, "fetch_tile", no_tiles)
 
-    class W(GeoPathPart, gui.MainWindow):
-        pass
-
-    w = W()
+    w = gui.MainWindow()  # (ui/more_tools.py gives it GeoPath)
     w.synchronous = True
     w._may_close = lambda *a: True
-    w.gp_installed = w._install_geopath()
+    w.gp_installed = ([s for s in w._more_specs if s[0] in ('geopath',)], {n: r for word, (n, r) in w._more_runners.items() if word == n and n in ('geopath',)})
     w._snap_step = lambda: 0.0
     w.osnap_on = False
     _aim(w, (10, -25, 45), (10, 8, 0))

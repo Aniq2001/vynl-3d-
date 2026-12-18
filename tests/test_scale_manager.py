@@ -63,13 +63,10 @@ def win(qapp, tmp_path, monkeypatch):
     monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path / "home"))
     from postterra_sketchmapper import gui
 
-    class W(smp.ScaleManagerPart, gui.MainWindow):
-        pass
-
-    w = W()
+    w = gui.MainWindow()  # (ui/more_tools.py gives it the Scale Manager)
     w.synchronous = True
     w._may_close = lambda *a: True
-    w._sm_specs = w._install_scale_manager()
+    w._sm_specs = ([s for s in w._more_specs if s[0] in ('scalemanager',)], {n: r for word, (n, r) in w._more_runners.items() if word == n and n in ('scalemanager',)})
     yield w
     if w._sm_window is not None:
         w._sm_end_pick(None, show=False)

@@ -180,10 +180,21 @@ def test_make_drag_type_and_remove_a_platform_in_the_window(win, tmp_path):
     V, F = w.project.model(t.id).world_mesh()
     assert np.allclose(_h(V, F, (13, 13), (23, 19)), 2.0)
     assert np.allclose(_h(V, F, (3, 3), (37, 4)), _h(V0, F0, (3, 3), (37, 4)))
+    # Select: a click on the terrain off the pad shows no handles, a click on the pad shows them
     w.set_mode("select")
-    w._set_selection(set(), {t.id})
-    w.select_platform(pid)
-    assert {"tp_pad", "tp_corners", "tp_tip"} <= set(w.plotter.actors)
+    w._set_selection(set(), set())
+    assert w._tp_sel is None and "tp_pad" not in w.plotter.actors
+    w._model_hit = lambda x, y: {"bid": None, "mid": t.id, "pos": np.array([x, y, 0.0])}
+    w._photo_place_press(3, 3)
+    w._select_model(t.id)  # what the click does
+    assert w._tp_sel is None
+    w._photo_place_press(18, 16)
+    assert w._tp_sel == pid  # the terrain was selected already: the press picks the platform
+    w._set_selection(set(), set())
+    w._photo_place_press(15, 13)
+    w._select_model(t.id)
+    assert w._tp_sel == pid and {"tp_pad", "tp_corners", "tp_tip"} <= set(w.plotter.actors)
+    del w._model_hit
     steps = len(w.project._undo)
 
     # a typed level, then a typed skirt: one undo step each

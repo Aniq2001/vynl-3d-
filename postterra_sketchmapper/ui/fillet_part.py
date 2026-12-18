@@ -257,7 +257,8 @@ class FilletPart:
         edges = {bid: [(a, b)]}
 
         def same(e):
-            return min(np.abs(np.array(e) - np.array([a, b])).max(), np.abs(np.array(e) - np.array([b, a])).max()) < 1e-6
+            e = np.array(e)
+            return min(np.abs(e - np.array([a, b])).max(), np.abs(e - np.array([b, a])).max()) < 1e-6
 
         if any(same(e) for e in chosen.get(bid, ())):
             edges = chosen  # a click on a chosen edge takes them all

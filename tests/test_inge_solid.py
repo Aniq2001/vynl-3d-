@@ -110,3 +110,16 @@ def test_outer_shell_has_clicks_too(win):
     assert win.click_mode == "solid_shell"
     assert win.solid_pick(("b", a.id)) and win.solid_pick(("b", b.id))
     assert len(win.project.buildings) == 2 and win._ig_sol["first"] is not None
+
+
+def test_real_clicks_pick_the_solids_under_the_mouse(win):
+    from test_erase_edges import aim, px
+
+    a, b, _c = _three(win)
+    aim(win, (2, -12, 6), (2, 1, 1))
+    win.run_solid_op("subtract")
+    assert not win._solid_click(5, 5)  # empty sky: nothing, silently
+    assert win._solid_click(*px(win, (2.5, 0, 1)))  # b (in front of c there), the cutter
+    assert win._ig_sol["first"] in (("b", b.id), ("b", _c.id))
+    assert win._solid_click(*px(win, (0.5, 0, 1)))  # a: what it cuts
+    assert len(win.project.buildings) == 2 and win.click_mode == "solid_subtract"

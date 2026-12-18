@@ -134,9 +134,13 @@ def box_hits(screen_pts, front, rect, crossing: bool) -> bool:
     return bool(b.intersects(MultiPoint(seen).convex_hull))
 
 
+WINDOW_INK = (51, 102, 199)  # a window box / clockwise lasso: solid blue
+CROSS_INK = (40, 158, 92)  # a crossing box / anticlockwise lasso: dashed green
+
+
 def loop_is_anticlockwise(pts) -> bool:
-    """Is a Lasso's loop (display pixels, y up) drawn anticlockwise on screen? Then it takes only what is wholly inside
-    it; drawn clockwise it takes whatever it touches (loop_takes_touched)."""
+    """Is a Lasso's loop (display pixels, y up) drawn anticlockwise on screen? Then it takes whatever it touches;
+    drawn clockwise only what is wholly inside it (loop_takes_touched), as IngeTrazo's."""
     p = np.asarray(pts, float)
     if len(p) < 3:
         return False
@@ -145,13 +149,13 @@ def loop_is_anticlockwise(pts) -> bool:
 
 
 def loop_takes_touched(pts) -> bool:
-    """A Lasso's loop drawn clockwise takes what it touches (as SketchUp's), anticlockwise only what is inside."""
-    return len(pts) >= 3 and loop_is_anticlockwise(np.asarray(pts, float)[::-1])
+    """A Lasso's loop drawn anticlockwise takes what it touches, clockwise only what is wholly inside (IngeTrazo's)."""
+    return len(pts) >= 3 and loop_is_anticlockwise(np.asarray(pts, float))
 
 
 class _LassoPath(QtWidgets.QWidget):
-    """The Lasso's loop over the 3D view (Qt pixels): solid while it takes what is wholly inside, dashed while it
-    goes round clockwise and takes what it touches."""
+    """The Lasso's loop over the 3D view (Qt pixels): solid blue while it takes what is wholly inside, dashed green
+    while it goes round anticlockwise and takes what it touches (IngeTrazo's)."""
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -165,17 +169,17 @@ class _LassoPath(QtWidgets.QWidget):
             return
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
-        colour = QtGui.QColor(30, 110, 230)
+        colour = QtGui.QColor(*(CROSS_INK if self.crossing else WINDOW_INK))
         p.setPen(QtGui.QPen(colour, 1.5, Qt.DashLine if self.crossing else Qt.SolidLine))
         fill = QtGui.QColor(colour)
-        fill.setAlpha(28 if self.crossing else 40)
+        fill.setAlpha(28)
         p.setBrush(fill)
         p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(q) for q in self.points]))
         p.end()
 
 
 class _SelectBox(QtWidgets.QWidget):
-    """The selection box over the 3D view: solid for a window, dashed for a crossing."""
+    """The selection box over the 3D view: solid blue for a window, dashed green for a crossing (IngeTrazo's)."""
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -185,11 +189,11 @@ class _SelectBox(QtWidgets.QWidget):
 
     def paintEvent(self, _e):
         p = QtGui.QPainter(self)
-        colour = QtGui.QColor(30, 110, 230)
+        colour = QtGui.QColor(*(CROSS_INK if self.crossing else WINDOW_INK))
         pen = QtGui.QPen(colour, 1.5, Qt.DashLine if self.crossing else Qt.SolidLine)
         p.setPen(pen)
         fill = QtGui.QColor(colour)
-        fill.setAlpha(28 if self.crossing else 40)
+        fill.setAlpha(28)
         p.setBrush(fill)
         p.drawRect(QtCore.QRectF(self.rect()).adjusted(0.75, 0.75, -0.75, -0.75))
         p.end()
@@ -394,8 +398,8 @@ class SketchUpExtras:
         band.show()
         band.update()
         d["end"] = (x, y)
-        self.statusBar().showMessage("Lasso, drawn clockwise: what the loop touches" if crossing
-                                     else "Lasso, drawn anticlockwise: only what is wholly inside the loop")
+        self.statusBar().showMessage("Lasso, drawn anticlockwise: what the loop touches" if crossing
+                                     else "Lasso, drawn clockwise: only what is wholly inside the loop")
 
     def _box_drag_to(self, x, y):
         d = self._drag

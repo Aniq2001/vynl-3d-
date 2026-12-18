@@ -112,4 +112,5 @@ def test_a_clockwise_loop_takes_what_it_touches():
     square = [(0, 0), (10, 0), (10, 10), (0, 10)]  # display y points up: this goes round anticlockwise
     assert loop_is_anticlockwise(np.array(square, float))
     assert not loop_is_anticlockwise(np.array(square[::-1], float))
-    assert loop_takes_touched(square[::-1]) and not loop_takes_touched(square) and not loop_takes_touched(square[:2])
+    # IngeTrazo's: anticlockwise takes what it touches, clockwise only what is wholly inside
+    assert loop_takes_touched(square) and not loop_takes_touched(square[::-1]) and not loop_takes_touched(square[:2])

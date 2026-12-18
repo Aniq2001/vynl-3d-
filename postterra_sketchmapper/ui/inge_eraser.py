@@ -133,10 +133,9 @@ class IngeEraser:
         found = {k for k in found if k is not None and not self._er_is_line_thing(k)}
         for k in found:
             bids, mids, roofs = self._er_things({k})
-            box = self._items_bounds(set(bids) | set(roofs), set(mids)) if hasattr(self, "_items_bounds") else None
-            if box is None:
-                continue
-            out.append((("thing",) + tuple(k), self._ig_er_box(*box)))
+            lo, hi = self._selection_bounds(set(bids) | set(roofs), set(mids))
+            if np.all(np.isfinite(lo)) and np.all(np.isfinite(hi)):
+                out.append((("thing",) + tuple(k), self._ig_er_box(lo, hi)))
         return out
 
     def _ig_er_lines(self, mid) -> bool:

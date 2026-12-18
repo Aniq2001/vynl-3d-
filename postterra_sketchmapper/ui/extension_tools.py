@@ -49,7 +49,7 @@ LATTICE_COLOUR = (150, 112, 74)
 PIPE_COLOUR = (150, 155, 160)
 PIPE_RADIUS = 0.05  # m, until a radius is typed
 EXT_HINTS: dict = {  # mode -> the status bar hint while it is on
-    "lasso": "Draw a loop round things to select them · drawn clockwise: what it touches · anticlockwise: only "
+    "lasso": "Draw a loop round things to select them · drawn anticlockwise: what it touches · clockwise: only "
              "what is wholly inside · Ctrl or Alt adds, Shift adds or takes out, Ctrl+Shift or Shift+Alt takes out · a click "
              "selects as Select does",
     "tagtool": "Click a building, model or group to put it on the current tag (Tags panel) · Alt+click takes "

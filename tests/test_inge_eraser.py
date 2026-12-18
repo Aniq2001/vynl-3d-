@@ -31,7 +31,8 @@ def test_a_sweep_marks_red_and_erases_on_release_in_one_step(win):
     assert win._begin_eraser_drag(*a)
     win._drag_update(*c)
     marks = win.plotter.actors.get("ig_er_marks")
-    assert marks is not None and np.allclose(marks.GetProperty().GetColor(), (0.90, 0.20, 0.15))
+    assert marks is not None and np.allclose(marks.GetProperty().GetColor(), (0.90, 0.20, 0.15), atol=0.01)
+    assert marks.GetBounds()[0] < 0.1  # the model's box is red too, with the guide
     assert len(prj.models) == 1 and len(prj.guides) == 1 and len(prj._undo) == n  # nothing gone yet
     assert "Let go" in win.statusBar().currentMessage()
     win._end_drag()

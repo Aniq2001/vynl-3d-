@@ -408,3 +408,57 @@ def test_drag_add_type_and_delete_corners_of_a_terrain_in_the_window(win):
     V, F = w.project.model(t.id).world_mesh()
     assert has((-4, -4)) and np.allclose(_h(V, F, (13, 13), (23, 19)), 2.0)
     assert [p["id"] for p in w.terrain_platforms(t.id)] == [pid]
+
+
+def test_right_click_on_a_corner_offers_to_remove_it(win):
+    w = win
+    t = w.terrain_from_scratch((0, 0), (40, 40), z=0.0, spacing=1.0)
+    w._after_model_change()
+    _top_view(w)
+    w.set_mode("select")
+    w._set_selection(set(), {t.id})
+    w._model_hit = lambda x, y: None  # the right-click lands on the handle, not on a model
+
+    def first(x, y):
+        return w.view_menu_at(x, y).actions()[0]
+
+    def outline():
+        return w.terrain_outline(t.id)
+
+    assert first(200, 200).text() != "Remove corner"  # elsewhere: the menu as it was
+    assert first(200, 0).text() != "Remove corner"  # a green square is no corner
+    steps = len(w.project._undo)
+    act = first(400, 400)
+    assert act.text() == "Remove corner"
+    act.trigger()
+    assert len(outline()) == 3 and len(w.project._undo) == steps + 1
+    assert np.linalg.norm(outline() - (40, 40), axis=1).min() > 1
+    first(0, 400).trigger()  # three corners: refused
+    assert len(outline()) == 3 and "three corners" in w.statusBar().currentMessage()
+    w.undo()
+    assert len(outline()) == 4
+
+    # a platform's corner (a pad of five corners), and a terrain corner a platform needs: refused
+    w._set_selection(set(), {t.id})
+    pad = w.project.add_building(box(12, 12, 24, 20).union(box(20, 20, 24, 24)), 1.0, base_z=0.0)
+    w._after_model_change()
+    pid = w.make_platform(bid=pad.id, skirt=1.0)
+    w.set_mode("select")
+    w.select_platform(pid)
+    assert len(tp.corners(w._tp_record(pid))) == 6
+    act = first(240, 240)
+    assert act.text() == "Remove corner"
+    act.trigger()
+    assert len(tp.corners(w._tp_record(pid))) == 5 and w._tp_sel == pid
+    w._tp_sel = None
+    w._tp_draw(force=True)
+    steps = len(w.project._undo)
+    w.reshape_terrain(t.id, [[0, 0], [30, -5], [40, 40], [0, 40], [-5, 20]])  # five corners
+    assert len(outline()) == 5 and len(w.project._undo) == steps + 1
+    w._tp_sel = None
+    w._tp_draw(force=True)
+    steps = len(w.project._undo)
+    first(400, 400).trigger()  # (40, 40) away: the side (30, -5)-(0, 40) would cut across the pad
+    assert len(outline()) == 5 and len(w.project._undo) == steps
+    assert "platform" in w.statusBar().currentMessage().lower()
+    del w._model_hit

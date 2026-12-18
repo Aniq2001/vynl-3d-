@@ -7,12 +7,18 @@ material, an inside edge (an inside corner of an L) gains it. Where a strip ends
 * at a corner with one more face (the floor or the roof under an upright corner, the side wall at the end of an eaves
   edge) the strip stops on that face's plane, and that face gets the round in place of its corner;
 * where two rounded edges meet on a face they share (two eaves edges at a roof corner) both strips stop on the plane
-  through the corner that halves them (a mitre).
+  through the corner that halves them (a mitre);
+* where three rounded edges meet (a box corner) each strip stops square across its edge at the centre of the ball
+  that touches all three faces, and k x k triangles on that ball fill the corner (any angles: the ball touches the
+  three faces whatever they are).
 
-Anything else (three rounded edges at one corner, more faces at a corner, a radius that runs past a face's other
-edges) is refused with a sentence for the user, and the solid is left as it was. Straight runs of an edge split by
-points that belong to its two faces only are rounded as one edge. The seams of the strip are softened, so the round
-reads as one surface. Everything is one new Solid (solid.py); fillet_building puts it on a building as one undo step.
+Rounding in two goes with the same radius and pieces gives what one go gives: the shapes made here are remembered
+with the shape and edges they came from, and the next edges are rounded together with those on the shape before.
+Anything else (four rounded edges at one corner, more faces at a corner, edges standing out and going in at one
+corner, a radius that runs past a face's other edges) is refused with a sentence for the user, and the solid is left
+as it was. Straight runs of an edge split by points that belong to its two faces only are rounded as one edge. The
+seams of the strip and of a ball corner are softened, so the round reads as one surface. Everything is one new
+Solid (solid.py); fillet_building puts it on a building as one undo step.
 """
 from __future__ import annotations
 

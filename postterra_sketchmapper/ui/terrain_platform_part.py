@@ -13,7 +13,7 @@ terrain, with a sloping skirt back to the ground round it. Stamp flattens the gr
   each side (IngeTrazo's terrain outline). Drag a corner to reshape the terrain's edge; press a green square to add a
   corner there and drag it. A click on a corner (or a green square) picks it up: it follows the mouse until the next
   click, or type where it goes (``12,8``, or ``@2,0`` from where it was); Delete then takes the corner away; Esc puts
-  it back. When the mouse lets go the grid is laid again inside the new outline at the terrain's spacing, keeping the
+  it back. A right-click on a corner (a terrain's or a platform's) offers "Remove corner" first in the menu. When the mouse lets go the grid is laid again inside the new outline at the terrain's spacing, keeping the
   heights of the ground (off the old ground: the nearest old point's), and its platforms are pressed in again. An
   outline that would cross itself, or leave a platform outside the terrain, is refused (the status line says why).
 
@@ -918,6 +918,58 @@ class TerrainPlatformPart:
             return False
         self.remove_platform()
         return True  # the terrain itself stays, whatever happened
+
+    def view_menu_at(self, x, y):
+        """The right-click menu: on a corner handle of the selected terrain's outline (or of the selected platform),
+        "Remove corner" comes first; anywhere else the menu is as it was."""
+        self._tp_back()  # a corner picked up goes back first
+        got = self._tp_corner_at(x, y)
+        menu = super().view_menu_at(x, y)
+        if got is not None:
+            act = QtGui.QAction("Remove corner", menu)
+            act.setToolTip("Take this corner away (a terrain or a platform keeps three at least)")
+            act.triggered.connect(lambda *_: self._tp_remove_corner(*got))
+            first = next(iter(menu.actions()), None)
+            menu.insertAction(first, act)
+            if first is not None:
+                menu.insertSeparator(first)
+        return menu
+
+    def _tp_corner_at(self, x, y):
+        """("platform", id, corner) or ("terrain", id, corner) of the corner handle under display point (x, y), the
+        corner as the plan point it is (its number may change before the menu entry is chosen); None elsewhere."""
+        if getattr(self, "project", None) is None:
+            return None
+        h = self._tp_handle_at(x, y) if self._tp_shown() else None
+        if h is not None:
+            return ("platform", self._tp_sel, tp.corners(self._tp_record())[h[1]]) if h[0] == "corner" else None
+        m = self._tp_selected_terrain()
+        h = None if m is None else self._tp_rim_handle_at(m, x, y)
+        return ("terrain", m.id, self._tp_rim(m)[h[1]]) if h is not None and h[0] == "corner" else None
+
+    def _tp_remove_corner(self, kind, ident, corner) -> bool:
+        """Take a corner away from a terrain's outline or a platform's (one undo step); refusals on the status line."""
+        what = "Terrain outline" if kind == "terrain" else "Platform"
+        if kind == "terrain":
+            m = self.project.model(ident)
+            C = None if m is None else self._tp_rim(m)
+        else:
+            rec = self._tp_record(ident)
+            C = None if rec is None else tp.corners(rec)
+        at = None if C is None else np.flatnonzero(np.linalg.norm(C - np.asarray(corner, float), axis=1) < 1e-6)
+        if at is None or not len(at):
+            self._tp_say(f"{what}: that corner is not there any more")
+            return False
+        if len(C) <= 3:
+            self._tp_say(f"{what}: it needs three corners at least")
+            return False
+        C = np.delete(C, int(at[0]), axis=0)
+        if kind == "terrain":
+            return self._tp_reshape(m, C)
+        if tp.changed(rec, outline=C) is None:
+            self._tp_say("Platform: without that corner the outline would cross itself; nothing changed")
+            return False
+        return self.change_platform(ident, outline=C)
 
     def delete_items(self, bids, mids):
         done = super().delete_items(bids, mids)

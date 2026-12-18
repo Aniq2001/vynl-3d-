@@ -20,6 +20,13 @@ def lost(r, k):
     return r * r * (1 - k / 2 * math.sin(math.pi / (2 * k)))
 
 
+@pytest.fixture(autouse=True)
+def _fresh_history():
+    fe._HISTORY.clear()  # each test starts from shapes not rounded here before
+    yield
+    fe._HISTORY.clear()
+
+
 def block():
     return Solid.from_prism(box(0, 0, W, D), 0.0, H)
 
@@ -114,11 +121,106 @@ def test_seams_are_soft_and_old_marks_kept():
     ([((0, 0, H), (W, 0, H))], 7.0, "too big"),
     ([((W, 0, 0), (W, 0, H))], 0.0, "bigger than 0"),
     ([((1, 1, 1), (2, 2, 2))], 1.0, "isn't an edge"),
-    ([((0, 0, H), (W, 0, H)), ((W, 0, H), (W, D, H)), ((W, 0, 0), (W, 0, H))], 1.0, "Three or more"),
 ])
 def test_what_cant_be_rounded_says_why(edges, r, says):
     with pytest.raises(FaceError, match=says):
         fe.fillet_solid(block(), edges, r, 6)
+
+
+def box_edges(a=W, b=D, c=H):
+    """All twelve edges of the block."""
+    out = [((x, y, 0), (x, y, c)) for x, y in [(0, 0), (a, 0), (a, b), (0, b)]]
+    for z in (0, c):
+        out += [((0, 0, z), (a, 0, z)), ((a, 0, z), (a, b, z)), ((a, b, z), (0, b, z)), ((0, b, z), (0, 0, z))]
+    return out
+
+
+def ball_octant(r, k):
+    """The volume a faceted ball corner (k x k triangles) holds over its centre: the cone of each triangle."""
+    def slerp(u, v, s):
+        t = math.acos(float(np.clip(u @ v, -1, 1)))
+        return u if t < 1e-12 else (math.sin((1 - s) * t) * u + math.sin(s * t) * v) / math.sin(t)
+
+    e = np.eye(3)
+    rows = []
+    for row in range(k + 1):
+        left, right, m = slerp(e[0], e[2], row / k), slerp(e[1], e[2], row / k), k - row
+        rows.append([r * (left if m == 0 else slerp(left, right, j / m)) for j in range(m + 1)])
+    vol = 0.0
+    for row in range(k):
+        a, b = rows[row], rows[row + 1]
+        tris = [(a[j], a[j + 1], b[j]) for j in range(len(a) - 1)] + [(a[j + 1], b[j + 1], b[j])
+                                                                        for j in range(len(b) - 1)]
+        vol += sum(abs(float(np.linalg.det(np.array(t)))) / 6 for t in tris)
+    return vol
+
+
+def rounded_box(r, k, a=W, b=D, c=H, corner=None):
+    """The exact volume of the block with all twelve edges rounded by *r* in *k* pieces: the core, a slab on each face,
+    a faceted quarter round along each edge and a ball corner at each corner."""
+    A, B, C = a - 2 * r, b - 2 * r, c - 2 * r
+    quarter = k / 2 * r * r * math.sin(math.pi / (2 * k))  # the k-piece section of a quarter round
+    corner = ball_octant(r, k) if corner is None else corner
+    return A * B * C + 2 * r * (A * B + B * C + A * C) + 4 * quarter * (A + B + C) + 8 * corner
+
+
+@pytest.mark.parametrize("k", [1, 2, 6])
+def test_all_twelve_edges_of_a_box(k):
+    out = sound(fe.fillet_solid(block(), box_edges(), 1.0, k))
+    assert out.volume() == pytest.approx(rounded_box(1.0, k), rel=1e-12)
+    assert len(out.faces) == 6 + 12 * k + 8 * k * k
+    assert out.bounds[0] == pytest.approx([0, 0, 0]) and out.bounds[1] == pytest.approx([W, D, H])
+
+
+def test_box_corners_chamfered_and_nearly_smooth():
+    flat = fe.fillet_solid(block(), box_edges(), 1.5, 1)
+    assert flat.volume() == pytest.approx(rounded_box(1.5, 1, corner=1.5 ** 3 / 6))  # a chamfered corner: r³/6
+    fine = sound(fe.fillet_solid(block(), box_edges(), 1.0, 32))
+    A, B, C = W - 2, D - 2, H - 2
+    smooth = A * B * C + 2 * (A * B + B * C + A * C) + math.pi * (A + B + C) + 4 / 3 * math.pi
+    assert fine.volume() == pytest.approx(smooth, rel=2e-4)
+    assert np.allclose(np.linalg.norm(fine.vertices[(fine.vertices > 0.5).all(axis=1) & (fine.vertices < 0.5 + 0.5)
+                                                    .all(axis=1)] - 1.0, axis=1), 1.0)  # the corner is on the ball
+
+
+def test_three_edges_at_one_corner_and_in_two_goes():
+    three = [((0, 0, H), (W, 0, H)), ((W, 0, H), (W, D, H)), ((W, 0, 0), (W, 0, H))]
+    one_go = sound(fe.fillet_solid(block(), three, 1.0, 6))
+    # three strips up to the ball's centre, and the 1 m cube at the corner less the ball corner kept in it
+    assert one_go.volume() == pytest.approx(BLOCK - (W + D + H - 3) * lost(1, 6) - (1 - ball_octant(1, 6)), rel=1e-12)
+    fe._HISTORY.clear()
+    eaves = fe.fillet_solid(block(), three[:2], 1.0, 6)  # the eaves first, then the corner under them
+    later = sound(fe.fillet_solid(eaves, [((W, 0, 0), (W, 0, H - 1.0))], 1.0, 6))
+    assert later.volume() == pytest.approx(one_go.volume(), rel=1e-12)
+    fe._HISTORY.clear()
+    upright = fe.fillet_solid(block(), three[2:], 1.0, 6)  # the corner first, then one eave and the other
+    eave = sound(fe.fillet_solid(upright, [((0, 0, H), (W - 1.0, 0, H))], 1.0, 6))
+    assert eave.volume() == pytest.approx(fe.fillet_solid(block(), [three[0], three[2]], 1.0, 6).volume())
+    last = sound(fe.fillet_solid(eave, [((W, 1.0, H), (W, D, H))], 1.0, 6))
+    assert last.volume() == pytest.approx(one_go.volume(), rel=1e-12)
+    assert sorted(map(tuple, np.round(last.vertices, 6))) == sorted(map(tuple, np.round(one_go.vertices, 6)))
+
+
+def test_two_goes_with_another_radius_round_what_is_there():
+    upright = fe.fillet_solid(block(), [((W, 0, 0), (W, 0, H))], 1.0, 6)
+    eave = sound(fe.fillet_solid(upright, [((0, 0, H), (W - 1.0, 0, H))], 0.5, 6))  # runs on round the corner
+    assert upright.volume() - eave.volume() > (W - 1 + D) * lost(0.5, 6)
+
+
+def test_a_slanting_corner_and_corners_that_cant_be_balled():
+    t = Solid.from_prism(Polygon([(0, 0), (10, 0), (2, 6)]), 0.0, 4.0)
+    out = sound(fe.fillet_solid(t, [((10, 0, 0), (10, 0, 4)), ((0, 0, 4), (10, 0, 4)), ((10, 0, 4), (2, 6, 4))],
+                                0.5, 6))
+    assert 0.5 < t.volume() - out.volume() < 4.0
+    assert (out.vertices >= t.bounds[0] - 1e-9).all() and (out.vertices <= t.bounds[1] + 1e-9).all()
+    L = Solid.from_prism(Polygon([(0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10)]), 0.0, H)
+    with pytest.raises(FaceError, match="stand out and others go in"):
+        fe.fillet_solid(L, [((4, 4, 0), (4, 4, H)), ((10, 4, H), (4, 4, H)), ((4, 4, H), (4, 10, H))], 1.0, 6)
+    V = [(0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0), (2, 2, 3)]
+    pyramid = Solid(V, [[[0, 3, 2, 1]], [[0, 1, 4]], [[1, 2, 4]], [[2, 3, 4]], [[3, 0, 4]]])
+    assert pyramid.is_closed() and pyramid.volume() > 0
+    with pytest.raises(FaceError, match="Four or more"):
+        fe.fillet_solid(pyramid, [((x, y, 0), (2, 2, 3)) for x, y, _z in V[:4]], 0.2, 6)
 
 
 def test_a_line_on_a_flat_face_and_too_many_pieces():
@@ -318,3 +420,17 @@ def test_command_starts_the_tool(win, house):
     win.set_mode("select")
     assert [s[0] for s in win._fl_specs] == ["filletedges"]
     assert win._fl_runs["filletedges"]("") and win.click_mode == "fillet"
+
+
+def test_tool_box_corner_in_three_goes_is_the_one_go_corner(win, house):
+    prj = win.project
+    steps = len(prj._undo)
+    for at in ((W, 0, 3), (5, 0, H), (W, 4, H)):  # the upright corner, the front eaves, the side eaves
+        assert win._cad_click(*px(win, at)) and win._fl_pick is not None, at
+        assert win._su_draw_typed("1")
+    assert len(prj._undo) == steps + 3
+    three = [((0, 0, H), (W, 0, H)), ((W, 0, H), (W, D, H)), ((W, 0, 0), (W, 0, H))]
+    assert volume(win, house.id) == pytest.approx(fe.fillet_solid(block(), three, 1.0, fe.SEGMENTS).volume())
+    win.undo()
+    assert volume(win, house.id) == pytest.approx(
+        fe.fillet_solid(block(), [three[0], three[2]], 1.0, fe.SEGMENTS).volume())

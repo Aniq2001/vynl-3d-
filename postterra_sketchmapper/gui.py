@@ -95,6 +95,7 @@ from .ui.freerect import SHAPE_KINDS, FreeRectangles
 from .ui.clipboard_tools import ClipboardTools
 from .ui.model_texture_tools import ModelTextureTools
 from .ui.protractor_gizmo import ProtractorGizmoTools
+from .ui.tool_cursors import ToolCursors
 from .ui.texture_position import TexturePositionTools
 from .ui.image_place_tools import ImagePlaceTools
 from .ui.escalator_anim_tools import EscalatorAnimTools
@@ -502,7 +503,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== main window
-class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, FaceEditing, SketchControls, MoreTools, ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, LevelSnapTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
+class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, FaceEditing, SketchControls, MoreTools, ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, LevelSnapTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
                  WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SafeSave, SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
@@ -5243,6 +5244,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         self._freemove_mode_changed(mode)  # Free 3D Move & Tilt bar (ui/freemove_tools.py)
         self._imgplace_mode_changed(mode)  # Interactive 2-click On-Face Image Import (ui/image_place_tools.py)
         self._pg_mode_changed(mode)  # Live 3D On-Face Protractor gizmo (ui/protractor_gizmo.py)
+        self._tool_cursor_apply(mode)  # the tool's own mouse pointer over the 3D view (ui/tool_cursors.py)
         if hasattr(self, "_pp_clear"):
             self._pp_clear()
         if hasattr(self, "_clear_label_hover"):

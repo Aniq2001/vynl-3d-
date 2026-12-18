@@ -5,6 +5,8 @@ window, in ui/more_tools.PARTS). Our own code: IngeTrazo is GPL, only what its t
   no face. Edit › Delete Guides takes the guide circles away with the other guides.
 * **Rectangle**: a tap of **Ctrl** switches between drawing **from a corner** and **from the centre**, before the
   first click or after it (Alt held at the first click still starts from the centre).
+* **Follow Me**: select the path first (3D lines that join end to end), then click the face that is the shape: it runs
+  along the path at once, whichever profile the tool had.
 * **Select**: a **double-click** on a dimension edits its text (``<>`` stands for the measured length), on a text label
   its words; a double-click on a section plane switches its cut on or off.
 """
@@ -17,6 +19,7 @@ import numpy as np
 from PySide6 import QtWidgets
 from PySide6.QtCore import Qt
 
+from .. import followme as fm
 from .. import lines3d
 
 GUIDE_NAME = "Guide circle"
@@ -112,6 +115,40 @@ class IngeTools:
             hint = hint.replace("Click the opposite corner, or type width,height (e.g. 12,8) or @12,8",
                                 "From the centre: click a corner, or type width,height (e.g. 12,8)")
         return hint
+
+    # ------------------------------------------------------------------ Follow Me: the path first
+    def _ig_path(self):
+        """The selected 3D lines as one run (points, closed); a message when they don't make one; None when no line is
+        selected."""
+        mids = sorted(self._selection()[1])
+        if not lines3d.line_models(self.project, mids):
+            return None
+        runs = lines3d.weld_runs(lines3d.picked_runs(self.project, mids))
+        if len(runs) != 1:
+            return "Follow Me: the selected edges must form one simple path"
+        return np.asarray(runs[0][0], float), bool(runs[0][1])
+
+    def _followme_click(self, x, y):
+        path = self._ig_path() if self._own_state() is None else None
+        if path is None:
+            return super()._followme_click(x, y)
+        if isinstance(path, str):
+            self._hint(path)
+            return False
+        face = self._face_under(x, y)
+        if face is None:
+            self._hint("Follow Me: the path is selected; now click the face that is the shape")
+            return False
+        if not self.own_take_shape(*face["solid"].polygon2d(face["face"]), face["normal"], face["pos"]):
+            return False
+        st, (P, closed) = self._own_state(), path
+        if not self._own_make(lambda **k: fm.follow(st["shape"], P, closed, **k)):
+            self._own_reset()
+            self._hint("Follow Me: could not sweep along that path")
+            return False
+        if self.fm_profile != "own":
+            self._own_reset()  # back to the tool's profile for the next click (a size typed now still works)
+        return True
 
     # ------------------------------------------------------------------ Select: double-clicks
     def _ig_double(self, x, y, what) -> bool:

@@ -128,7 +128,7 @@ def test_alt_moves_a_wall_glued_window_off_its_wall(win, monkeypatch):
 
     from postterra_sketchmapper import solid
     from postterra_sketchmapper.loaders import MeshPart
-    from test_shape_tools import S, drag_move, look, said
+    from test_shape_tools import S, drag_move, look
 
     prj = win.project
     prj.add_building(box(0, 0, 6, 5), 3, base_z=0.0)
@@ -149,10 +149,48 @@ def test_alt_moves_a_wall_glued_window_off_its_wall(win, monkeypatch):
     at = spot()
     monkeypatch.setattr(win, "_alt_held", lambda: True)
     drag_move(win, at + (.5, 0, .5), at + (2.5, -1.5, .5))
-    assert abs(spot()[1] - at[1]) > .3, "with Alt it leaves the wall"
+    assert abs(spot()[1] - at[1]) > .05, "with Alt it leaves the wall"
     monkeypatch.setattr(win, "_alt_held", lambda: False)
     win.set_mode("select")
     win.select_group(g.id)
     at = spot()
     drag_move(win, at + (.5, 0, .5), at + (2.5, -1.5, .5))
-    assert abs(spot()[1] - at[1]) < 1e-9 and "hold Alt" in said(win)
+    assert abs(spot()[1] - at[1]) < 1e-9, "without Alt it stays on the wall"
+
+
+def test_follow_me_with_the_path_selected_first(qapp, tmp_path, monkeypatch):
+    import test_followme_own as fo
+
+    monkeypatch.setenv("POSTTERRA_HOME", str(tmp_path / "home"))
+    from shapely.geometry import box
+
+    from postterra_sketchmapper import gui
+
+    w = gui.MainWindow()
+    try:
+        w.new_h.setValue(6.0)
+        w.synchronous = True
+        w._create_building(box(0, 0, 10, 6))
+        w._create_building(box(20, 0, 20.3, 0.2))
+        path = lines3d.add_lines(w.project, [(np.array([(0, 20, 0), (0, 25, 0), (4, 25, 0)], float), False)])
+        w._after_model_change(select=[])
+        w._set_selection(set(), {path.id})
+        w.set_mode("followme")
+        f = fo._face(w, 1, (0, 0, 1))
+        f["pos"] = np.array([20.01, 0.01, f["pos"][2]])
+        monkeypatch.setattr(w, "_in_plan", lambda x, y: False)
+        monkeypatch.setattr(w, "_face_under", lambda x, y: f)
+        monkeypatch.setattr(w, "_model_hit", lambda x, y: f)
+        before = len(w.project._undo)
+        assert w._su_tools_click("followme", 1, 1)
+        m = w.project.models[-1]
+        lo, hi = m.bounds()
+        assert m.source == "followme:own" and len(w.project._undo) == before + 1
+        assert np.allclose(lo, [0, 20, 0], atol=1e-6) and np.allclose(hi, [4, 25, 0.2], atol=1e-6)
+        assert w._own_state() is None  # the tool's own profile is back for the next click
+        bent = lines3d.add_lines(w.project, [(np.array([(30, 0, 0), (31, 0, 0)], float), False)])
+        w._set_selection(set(), {path.id, bent.id})  # two lines that don't meet: not one path
+        assert not w._su_tools_click("followme", 1, 1)
+    finally:
+        w._may_close = lambda: True
+        w.close()

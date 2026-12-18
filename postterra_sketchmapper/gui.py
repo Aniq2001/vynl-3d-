@@ -4738,6 +4738,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                 tree.addTopLevelItem(rit)
                 rit.setSelected(row["id"] == sel_roof_id)
         self._add_model_tree_items(tree, out)
+        if hasattr(self, "_add_map_tree_item"):  # the satellite map under the design: a tick to show or hide it
+            self._add_map_tree_item(tree)
         if out["other_stickers"]:
             g = QtWidgets.QTreeWidgetItem(["Other stickers", ""])
             g.setData(0, Qt.UserRole, ("group", None))
@@ -4825,6 +4827,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
 
     def _tree_item_changed(self, item, _column):
         kind, bid = self._tree_key(item)
+        if kind == "map":
+            return self._map_tree_item_changed(item)
         if kind == "model":
             return self._model_tree_item_changed(item, bid)
         if kind == "grp":

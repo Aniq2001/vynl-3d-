@@ -41,6 +41,7 @@ NO_MAP = "Couldn't reach the satellite map, and no map of this place is saved ye
 NO_HEIGHTS = "Couldn't get the heights of this place: the map stays flat."
 OLD_TILES = "Couldn't reach the satellite map: showing the map pieces saved earlier."
 SHOW_AROUND = "Show the satellite map around it"
+MAP_ROW = "Satellite map"  # its row in the Scene list
 PHOTO_IS_MAP = ("Your photo is the map here, so the satellite map is hidden. To see it around the photo, right-click "
                 f"the photo > {SHOW_AROUND}.")
 
@@ -147,6 +148,7 @@ class MapLayer:
             self.map_act.blockSignals(True)
             self.map_act.setChecked(on)
             self.map_act.blockSignals(False)
+        self._sync_map_tree_item()
         if not on:
             self._map_timer.stop()
             self._stop_map_on_its_way()
@@ -158,11 +160,70 @@ class MapLayer:
             return
         self.map_follow(now=True)
 
+    # ------------------------------------------------------------------ its row in the Scene list
+    def _map_tree_shown(self) -> bool:
+        """The map's row is in the Scene list once the design has a place on Earth (the map can show then)."""
+        return bool(self.project.location.is_set)
+
+    def _map_tree_ticked(self) -> bool:
+        return bool(getattr(self, "map_wanted", False)) and not self._own_photo_map() and not self._map_plate_here()
+
+    def _add_map_tree_item(self, tree) -> None:
+        """'Satellite map' at the foot of the Scene list (the owner, 18 December): tick shows the map under the
+        design, untick hides it, like Show > Map under the design."""
+        if not self._map_tree_shown():
+            return
+        it = QtWidgets.QTreeWidgetItem([MAP_ROW, "Map under the design"])
+        it.setData(0, QtCore.Qt.UserRole, ("map", None))
+        it.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsUserCheckable)
+        it.setCheckState(0, QtCore.Qt.Checked if self._map_tree_ticked() else QtCore.Qt.Unchecked)
+        it.setToolTip(0, "The satellite map under the design · untick to hide it, tick to show it")
+        tree.addTopLevelItem(it)
+
+    def _map_tree_item(self):
+        tree = getattr(self, "scene_tree", None)
+        if tree is None:
+            return None
+        for i in range(tree.topLevelItemCount()):
+            it = tree.topLevelItem(i)
+            data = it.data(0, QtCore.Qt.UserRole)
+            if data and tuple(data)[0] == "map":
+                return it
+        return None
+
+    def _sync_map_tree_item(self) -> None:
+        """The row's tick follows the map after Show > Map under the design or a photo taking its place."""
+        it = self._map_tree_item()
+        if it is None:
+            return
+        want = QtCore.Qt.Checked if self._map_tree_ticked() else QtCore.Qt.Unchecked
+        if it.checkState(0) != want:
+            tree = self.scene_tree
+            was = tree.blockSignals(True)
+            it.setCheckState(0, want)
+            tree.blockSignals(was)
+
+    def _map_tree_item_changed(self, item) -> None:
+        on = item.checkState(0) == QtCore.Qt.Checked
+        if on == self._map_tree_ticked():
+            return
+        if not on:
+            self.set_map_wanted(False)
+        else:
+            if not self.map_wanted:
+                self.set_map_wanted(True)
+            if self._own_photo_map():  # a locked photo is the map: show the satellite map round it too
+                self.set_map_round_photo(True)
+        self.statusBar().showMessage("Satellite map shown" if on else "Satellite map hidden · tick it in the Scene "
+                                     "list to bring it back", 5000)
+        self._sync_map_tree_item()
+
     def set_map_round_photo(self, on: bool):
         """Right-click a photo locked in its place > Show the satellite map around it (kept with the design). Off:
         the photo is the map and the satellite map steps aside. On turns the map on if it was switched off."""
         on = bool(on)
         self.project.map_round_photo = on
+        self._sync_map_tree_item()
         if on and not self.map_wanted:
             return self.set_map_wanted(True)
         self.map_follow(now=True)

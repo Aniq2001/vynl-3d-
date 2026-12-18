@@ -437,12 +437,22 @@ def _texts(menu):
     return [a.text().replace("&", "") for a in menu.actions() if not a.isSeparator()]
 
 
+# tools added next to their SketchUp/IngeTrazo relatives by later window parts (Batch 5, Section Box, the IngeTrazo five)
+ADDED_TOOLS = {"Scale Manager…", "Fillet", "Split with Plane", "Split at the Section Plane", "Guide Point", "North",
+               "Section Box", "GeoPath"}
+
+
 def test_tools_menu_follows_sketchups_order(win):
-    assert _texts(_menu(win, "Tools"))[:21] == [
+    texts = _texts(_menu(win, "Tools"))
+    assert texts.index("Scale Manager…") == texts.index("Scale") + 1
+    assert texts.index("Guide Point") == texts.index("Measure") + 1
+    assert texts.index("Fillet") == texts.index("Offset") + 1
+    texts = [t for t in texts if t not in ADDED_TOOLS]
+    assert texts[:21] == [
         "Select", "Lasso", "Eraser", "Paint", "Tag", "Move", "Rotate", "Scale", "Flip Along", "Push/Pull",
         "Follow Me", "Offset", "Outer Shell", "Solid Tools", "Measure", "Protractor", "Axes", "Dimension", "Text",
         "3D Text…", "Section"]
-    rest = _texts(_menu(win, "Tools"))[21:]
+    rest = texts[21:]
     assert rest.pop(6) == "2 Point Arc"
     assert rest[:14] == ["Rectangle", "Rotated Rectangle", "Polygon", "Equal-sided Polygon", "Circle",
                         "3 Point Arc", "Arc", "Pie", "Curve", "Line", "Freehand", "Cut", "Roof", "Room"]

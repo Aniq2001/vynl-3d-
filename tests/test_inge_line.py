@@ -142,7 +142,11 @@ def test_right_arrow_holds_the_red_axis(win):
 
 
 def test_line_on_a_building_face_still_splits_the_face(win):
-    win._model_hit = lambda x, y: {"bid": 1, "mid": None, "pos": np.zeros(3), "normal": np.array([0, 0, 1.0])}
+    from shapely.geometry import box
+
+    b = win.project.add_building(box(0, 0, 10, 8), 4.0)
+    win._after_model_change()
+    win._model_hit = lambda x, y: {"bid": b.id, "mid": None, "pos": np.zeros(3), "normal": np.array([0, 0, 1.0])}
     win._is_ground_model_hit = lambda hit: False
     assert win._cad_click(40, 40) is False  # left to the face line (ui/facetools.py)
     assert win._il is None

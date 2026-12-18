@@ -33,6 +33,7 @@ from . import warehouse as wh
 from .cad import OutlineCorners  # the snap grid's corners, kept until an outline changes
 from .line_align import LineAlignment, classify_line_alignment
 from .loaders import POINT_EXTS, SUPPORTED_EXTS, OutlineFile, PointCloud, load_file
+from .loose_faces import can_explode
 from .modeling import (edge_geometry, edge_runs, hard_corners, line_ray_param, nearest_edge, ray_plane_z, rectangle,
                        shadow_polygon, snap_point, sun_direction)
 from .outlines import ROOF, WALL, OutlineParams, triangulate_polygon
@@ -1046,7 +1047,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
         idle = self._drag is None
         self.undo_act.setEnabled(idle and self.project.can_undo)
         self.redo_act.setEnabled(idle and self.project.can_redo)
-        self.delete_act.setEnabled(not self.is_presenting and (self._has_selection()
+        self.delete_act.setEnabled(not self.is_presenting and (self._has_selection() or self._fs_chosen()
                                                                or self.current_sticker() is not None
                                                                or self.selected_label_now() is not None
                                                                or bool(self.selected_measurements_now())
@@ -4910,6 +4911,13 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
                            lambda: (self.set_building_hidden(bid, bid not in self.hidden_ids), self._tree_timer.start()))
             if kind == "building":
                 menu.addAction("Rename", lambda: self.scene_tree.editItem(item, 0))
+                b = self.project.building(bid)
+                if self._loose(bid) and bid not in self.project.locked_items()[0]:
+                    if can_explode(b):
+                        menu.addAction("Explode", lambda: (self._set_selection({bid}, set()), self.explode_selected()))
+                    if b is not None and b.exploded:
+                        menu.addAction("Make Whole",
+                                       lambda: (self._set_selection({bid}, set()), self.make_whole_selected()))
             menu.addSeparator()
             menu.addAction("Delete building", lambda: (self._select_building(bid), self.delete_buildings()))
         elif kind == "roof":

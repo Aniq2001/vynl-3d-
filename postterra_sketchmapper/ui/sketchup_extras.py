@@ -1099,7 +1099,7 @@ class SketchUpExtras:
             if mids and not bids and hasattr(self, "_model_lock_action"):  # Lock / Unlock (ui/cadtools.py)
                 self._model_lock_action(menu, mids)
             menu.addSeparator()
-            for name in ("make_group_act", "make_component_act", "explode_act", "merge_act"):
+            for name in ("make_group_act", "make_component_act", "explode_act", "whole_act", "merge_act"):
                 act = getattr(self, name, None)
                 if act is not None and act.isEnabled():
                     menu.addAction(act)

@@ -2,8 +2,9 @@
 
 A click in the middle of a face deletes nothing: it says how to delete the whole thing. A click right on a line of a
 building or its roof takes that line, never the block: two blocks that meet flush there become one, any other line is
-hidden (line_erase.py). A side of a drawn flat face opens the face, its other sides stay. Only a model or a closed group
-goes as a whole, as a component does in SketchUp. A line drawn on a face goes as before (sketchtools._coplanar_edge_at).
+hidden (line_erase.py). Of an exploded building (loose_faces.py) an edge goes with the faces it bounds (face_pick.without).
+A side of a drawn flat face opens the face, its other sides stay. Only a model or a closed group goes as a whole, as a
+component does in SketchUp. A line drawn on a face goes as before (sketchtools._coplanar_edge_at).
 
 A drag sweeps: guides, labels, dimensions, stickers and lines go as the mouse crosses them; models and groups whose edge
 it crosses light up, and go when the button is let go (Esc puts all back). With Ctrl it softens the edges it crosses,
@@ -18,7 +19,7 @@ from PySide6.QtCore import Qt
 from .. import line_erase
 from ..lines3d import is_lines, runs_of, segments
 from ..solid import mark_key
-from .facetools import solid_edge_lines
+from .facetools import drawn_edges, solid_edge_lines
 from .more_drawing import _addr
 from .sketchup_extras import project_to_display
 
@@ -150,6 +151,72 @@ class EraseEdges:
         here = float((np.asarray(hit["pos"], float) - o) @ ray)
         return key if here <= depth else other
 
+    # ------------------------------------------------------------------ one edge of an exploded building
+    def _er_apart(self, key) -> bool:
+        b = self.project.building(key[1]) if key is not None and key[0] == "building" else None
+        return b is not None and b.exploded and self._loose(b.id)
+
+    def _er_loose_edge(self, x, y, hit, outline=True):
+        """(building, end, end) of the edge under the mouse on an exploded building, or None: an edge of the face that
+        is hit, or (*outline*) one where a nearer face of it ends in the view."""
+        from ..project import _solid_of
+
+        if not any(b.exploded for b in self.project.buildings) or self._in_plan(x, y):
+            return None
+
+        def on(h):
+            key = self._er_key(h)
+            if not self._er_apart(key):
+                return None
+            s = _solid_of(self.project.building(key[1]))
+            pairs = np.array(drawn_edges(s, float(getattr(self, "soften_angle", 20.0))), int).reshape(-1, 2)
+            A, B = s.vertices[pairs[:, 0]], s.vertices[pairs[:, 1]]
+            i = self._er_near(x, y, A, B, h)
+            return None if i is None else (key[1], tuple(A[i].tolist()), tuple(B[i].tolist()))
+
+        got = on(hit)
+        if got is not None or not outline:
+            return got
+        o, ray = self._display_ray(x, y)
+        here = math.inf if self._er_key(hit) is None else float((np.asarray(hit["pos"], float) - o) @ ray)
+        best = None
+        for k in range(8):
+            t, r = math.pi * k / 4, self._er_px()
+            h = self._model_hit(x + r * math.cos(t), y + r * math.sin(t))
+            got = on(h)
+            if got is not None:
+                depth = float((np.asarray(h["pos"], float) - o) @ ray)
+                if depth < here + 0.01 and (best is None or depth < best[0]):
+                    best = depth, got
+        return None if best is None else best[1]
+
+    def _er_choose(self, rows) -> bool:
+        """The edges *rows* lit up (the faces and edges that are chosen, ui/face_select.py)."""
+        from .. import face_pick as fp
+
+        edges = set()
+        for bid, a, b in rows:
+            part = ("b", bid, "walls")
+            s = self._fs_solid(part)
+            e = None if s is None else fp.find_edge(s, a, b)
+            if e is not None:
+                edges.add((part, e))
+        self._fs_set((), edges, say=False)
+        return bool(edges)
+
+    def _er_delete_edges(self, rows) -> bool:
+        """Erase edges of exploded buildings (one undo step)."""
+        if not self._er_choose(rows):
+            return False
+        try:
+            self._fs_delete()
+        except ValueError as e:
+            self._fs_clear()
+            self.plotter.render()
+            self.statusBar().showMessage(str(e))
+            return False
+        return True
+
     def _er_plan_edge(self, x, y):
         from ..walls import nearest_wall
 
@@ -243,14 +310,19 @@ class EraseEdges:
             return False
         self._items_after_change([i for i in chosen[0] if prj.building(i) is not None],
                                  {i for i in chosen[1] if prj.model(i) is not None}, "Erased a line")
-        self.statusBar().showMessage(LINE_GONE[what] + " (Ctrl+Z to undo)")
+        self.statusBar().showMessage(LINE_GONE[what] + " (Ctrl+Z to undo)" + (
+            " · to take its faces away too, Explode the block first (Ctrl+Shift+G)"
+            if what == "hidden" and key[0] == "building" else ""))
         return True
 
     # ------------------------------------------------------------------ a click
     def _er_click(self, x, y, hit) -> bool:
         """sketchtools._erase_at, once labels, stickers and lines on faces are ruled out."""
+        edge = self._er_loose_edge(x, y, hit)
+        if edge is not None:
+            return self._er_delete_edges([edge])
         key = self._er_on_edge(x, y, hit)
-        if key is None:
+        if key is None or self._er_apart(key):
             self._hint(HOW_TO_DELETE if hit is not None and self._er_key(hit) is not None else
                        "Click an edge, a line, a sticker or a label to erase it")
             if hit is not None:
@@ -315,7 +387,7 @@ class EraseEdges:
         undo = self.project._undo
         d["sweep"] = ("hard" if alt or (ctrl and shift) else "soft" if ctrl else "hidden" if shift else None)
         d["mark"] = undo[-1] if undo else None
-        d.update(things=set(), stickers=[], lines=set(), over=None)
+        d.update(things=set(), stickers=[], lines=set(), over=None, edges=set())
 
     def _er_sweep_at(self, d, x, y):
         """One place along the sweep."""
@@ -336,9 +408,14 @@ class EraseEdges:
             d["over"] = (None, 0.0)
             return
         key = self._er_key(hit)
+        edge = self._er_loose_edge(x, y, hit, outline=False)
+        if edge is not None and edge not in d["edges"]:
+            d["edges"].add(edge)
+            self._er_choose(d["edges"])
+            self._er_lit(d)
         found = set()
         on = self._er_on_edge(x, y, hit, outline=False)
-        if on is not None and self._coplanar_edge_at(x, y, hit=hit) is None:
+        if on is not None and not self._er_apart(on) and self._coplanar_edge_at(x, y, hit=hit) is None:
             if not self._er_is_line_thing(on):
                 found.add(on)
             elif self._er_take_line(on, x, y, hit):
@@ -354,12 +431,18 @@ class EraseEdges:
                 found.add(was[0] if was[1] < here else key)
                 found = {k for k in found if k is not None and not self._er_is_line_thing(k)}
         d["over"] = (key, here)
-        found.discard(None)
+        found = {k for k in found if k is not None and not self._er_apart(k)}
         if not found <= d["things"]:
             d["things"] |= found
-            bids, mids, roofs = self._er_things(d["things"])
-            self._set_selection(bids | roofs, mids)  # what will go lights up
-            self.statusBar().showMessage("Let go to erase what is lit up · Esc keeps it")
+            self._er_lit(d)
+
+    def _er_lit(self, d):
+        """What will go lights up."""
+        bids, mids, roofs = self._er_things(d["things"])
+        if bids or mids or roofs:
+            self._set_selection(bids | roofs, mids)
+        self.plotter.render()
+        self.statusBar().showMessage("Let go to erase what is lit up · Esc keeps it")
 
     def _er_sweep_mark(self, d, x, y, hit):
         """A sweep with Ctrl, Shift or Alt: the edge of a building under the mouse is softened, hidden or shown."""
@@ -392,9 +475,9 @@ class EraseEdges:
     def _er_sweep_end(self, d) -> bool:
         """The button is let go: what was lit up goes, all in one undo step. True when it said what it did."""
         prj = self.project
-        said = False
+        said = bool(d["edges"]) and self._er_delete_edges(d["edges"])
         if d["things"] or d["stickers"]:
-            said = self._er_delete(d["things"], d["stickers"])
+            said = self._er_delete(d["things"], d["stickers"]) or said
         undo = prj._undo
         at = next((i + 1 for i, u in enumerate(undo) if u is d["mark"]), 0 if d["mark"] is None else None)
         if at is not None and len(undo) > at + 1:
@@ -423,7 +506,8 @@ class EraseEdges:
         if hasattr(self, "_ig_er_clear"):
             self._ig_er_clear()  # the red marks of a sweep (ui/inge_eraser.py): nothing of them is erased
             d.pop("ig_path", None)
-        d["things"], d["stickers"] = set(), []
+        d["things"], d["stickers"], d["edges"] = set(), [], set()
+        self._fs_clear()
         before = self.project._undo[-1] if self.project._undo else None
         self._set_selection(set(), set())
         self._er_sweep_end(d)  # its small steps are one now

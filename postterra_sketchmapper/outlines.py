@@ -53,6 +53,7 @@ class Building:
     # 16 floats (a 4x4, row by row): where the building's own frame is now, after every move, turn and copy since it
     # was drawn. Pictures glued to it (SurfaceTexture.pinned, map_piece.py) are laid in that frame. None: not moved.
     tex_frame: tuple | None = None
+    exploded: bool = False  # taken apart (loose_faces.py): a click takes one face or edge of it, not all of it
 
     @property
     def height(self) -> float:

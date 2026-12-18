@@ -272,7 +272,7 @@ On a short screen (1366 x 768, or a laptop scaled to 125 % or more) the rail's b
 | **Move** | M | Drag the selected buildings and models together. Their stickers come along. Grab an edge of a building instead (of a plain block: one that is not selected) and it moves that edge, up, down or sideways (arrow keys lock it; a shape that would cross itself is refused): a line across a flat roof raised 2 m makes a gable roof; grab a point (a corner, or where lines meet on the roof) and just that point goes. What stands on the ground stays on it. |
 | **Rotate** | Q | Drag around them to turn them (15° steps while Snap is on). Everything turns: press **→** or **←** to tilt models round the red or green axis (↑, ↓ or the same arrow again: back to blue; buildings stay upright); press a dimension, a guide line, the selected sticker or the section plane's edge to turn just that. Text labels put on a building or model turn with it. To turn round a point, click it (a corner, or a place beside the things), click the direction to start from, then click again or type the angle. |
 | **Scale** | S | Drag away from or towards the middle to resize (0.1 steps while Snap is on). |
-| **Eraser** | E | Click an edge, a line, a sticker or a text label to erase it, or drag over several (one undo step). Only the line goes, never the block: two blocks that meet flush at the line become one, any other line of a block is just not drawn any more. A side of a flat face opens the face and its other sides stay as lines; a side two faces share makes them one. An edge of an imported model or a closed group takes all of it. The middle of a face erases nothing: select the thing and press Delete. |
+| **Eraser** | E | Click an edge, a line, a sticker or a text label to erase it, or drag over several (one undo step). Only the line goes, never the block: two blocks that meet flush at the line become one, any other line of a block is just not drawn any more. A side of a flat face opens the face and its other sides stay as lines; a side two faces share makes them one. Of an **exploded** building (Ctrl+Shift+G) the line goes with the faces it bounds, as in SketchUp. An edge of an imported model or a closed group takes all of it. The middle of a face erases nothing: select the thing and press Delete. |
 | **Measure** | T | Click two points for the distance (Show ▾ → *Clear measurements*). |
 | **Text** | X | Click a wall, roof or the ground and type a label; it stays in the project. |
 | **Section** | Y | Click a wall or roof to cut the model open there (the cut faces into the building); drag to move the cut. ☰ View → *Section plane* shows or hides the cut and the plane, or removes it. |
@@ -558,7 +558,7 @@ and press Enter.
 | AUTO | AUTO3D | the scan → a 3D model in one click (below) |
 | FACADE | FAC | a real facade from photos onto the selected building's walls (below) |
 | BLOCK | BLK | turn the selected shaped buildings back into plain blocks (footprint and height) |
-| GROUP / COMPONENT / EXPLODE | GRP / COMP / XP | name and group the selection / the Create Component box / take groups apart |
+| GROUP / COMPONENT / EXPLODE | GRP / COMP / XP | name and group the selection / the Create Component box / take groups, buildings and many-part models apart |
 | COMPACT | CPT | make the model smaller to save and lighter to open, textures locked (below) |
 | HEIGHT | H | give the selected buildings an exact height |
 | ERASE | E | delete the selection |
@@ -694,6 +694,12 @@ Drawn and automatic buildings can be reshaped face by face. A building gets its 
 * **Copies of a component are the same component**: change one (inside its edit context) and every copy changes. Make
   Unique gives a copy its own definition. Explode (Ctrl+Shift+G or `XP`) takes a group apart; Lock stops it being
   moved, edited or exploded; Select Instances selects every copy.
+* **Explode a building** (select it, then Ctrl+Shift+G, right-click › Explode, or the button in Entity Info): its walls
+  and roof become one shape of loose faces and edges, as raw geometry in SketchUp. Nothing moves and the paint stays.
+  Now **one click takes one face or edge**, a double click the face with its edges, three clicks the whole building;
+  Delete takes just what is chosen, and the Eraser takes an edge with the faces it bounds. Erase the line where a pulled
+  out or pushed in shape meets its wall and the shape goes and the wall closes. Push/Pull, Move and Paint work as
+  before. **Make Whole** (same places) makes it one thing to click again; so does a group round it (Ctrl+G).
 * **Glue**: a component glued to vertical faces is placed on walls with its green axis into the wall; one glued to
   horizontal faces sits on floors and roofs. **Cut opening** cuts a hole the shape of the component in the wall it
   sits on (windows, doors). **Always face camera** turns the copy (e.g. a person or a tree) towards the view as it

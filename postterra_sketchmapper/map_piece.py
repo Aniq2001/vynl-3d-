@@ -61,10 +61,11 @@ def frame_of(b) -> np.ndarray:
 
 
 def composed(a, frame) -> tuple | None:
-    """The frame after transform *a* (4x4) on top of *frame* (Building.tex_frame): 16 floats, or None for none."""
-    m = np.asarray(a, float) @ (_EYE if frame is None else np.asarray(frame, float).reshape(4, 4))
-    if np.allclose(m, _EYE, atol=1e-12):
+    """The frame after transform *a* (4x4) on top of *frame* (Building.tex_frame): 16 floats. A building without
+    a frame (no picture glued to it: paste_on_face starts one) stays without, so its file is as before."""
+    if frame is None:
         return None
+    m = np.asarray(a, float) @ np.asarray(frame, float).reshape(4, 4)
     return tuple(float(v) for v in m.ravel())
 
 
@@ -284,6 +285,8 @@ def paste_on_face(project, bid: int, face_key: str, piece, name: str | None = No
     tex = project.set_face_texture(bid, str(face_key), image, w, h, label, checkpoint=checkpoint,
                                    include_merged=include_merged)
     glued = replace(tex, pinned=pinned)
+    if getattr(b, "tex_frame", None) is None:  # from now on its moves are kept: the picture goes with it
+        b.tex_frame = tuple(float(v) for v in _EYE.ravel())  # no shape change, so set on the building itself
     slot = project.building_face_textures.setdefault(bid, {})
     for k in keys:
         if slot.get(k) is tex:

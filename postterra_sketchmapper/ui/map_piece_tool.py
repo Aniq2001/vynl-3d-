@@ -7,6 +7,9 @@
 * Then the Paint Bucket holds the piece: each face clicked takes it, fitted to that face, glued to its building
   (map_piece.py). Moving, turning or copying the building keeps the same picture; Save and Open keep it too.
   A 3D model clicked takes it stretched over the part, as any whole photo.
+* As IngeTrazo's Paint (ui/inge_paint.py): copying a face that has a piece takes that piece; Ctrl+click pastes it on
+  the joined faces wearing the same material, Ctrl+Shift on every such face of the object, Shift on every such face
+  in the model; a closed group takes it on each face with no material of its own. Each is one undo step.
 """
 from __future__ import annotations
 
@@ -115,7 +118,83 @@ class MapPiecePart:
                 self._hint("This is the map: click a wall or roof to paste the piece (Alt+click copies another piece)")
                 return True
             return False  # a 3D model: painted with the whole picture, as any photo (the Paint Bucket's own way)
+        ctrl, shift = self._mpc_keys()
+        if ctrl or shift:  # IngeTrazo's Ctrl (joined), Ctrl+Shift (this object), Shift (the whole model)
+            return self._mpc_paste_matching(hit, "connected" if ctrl and not shift else ("object" if ctrl else "model"))
+        if hasattr(self, "_ig_closed_target") and self._ig_closed_target(hit):  # a closed group as a whole
+            prj = self.project
+            hb, _hm = self._hit_items(hit.get("bid"), None)
+            faces = {int(b): [fk for fk, _k in prj.building_face_keys(int(b))
+                              if fk not in prj.building_face_textures.get(int(b), {})] for b in hb}
+            n = self.paste_map_piece_on({b: f for b, f in faces.items() if f})
+            if not n:
+                self.statusBar().showMessage("Every face of the group has its own material, so nothing changed — open "
+                                             "it and paste on the faces", 10000)
+            return True
         return self.paste_map_piece(hit)
+
+    def _mpc_keys(self) -> tuple:
+        """(Ctrl, Shift) held with the click."""
+        try:
+            iren = self.plotter.iren.interactor
+            return bool(iren.GetControlKey()), bool(iren.GetShiftKey())
+        except Exception:  # noqa: BLE001 - no view: a plain click
+            return False, False
+
+    def _mpc_paste_matching(self, hit, mode: str) -> bool:
+        prj = self.project
+        bid = int(hit["bid"])
+        fk0 = hit.get("face_key") or prj.face_key_at(bid, hit["pos"], hit["normal"],
+                                                      roof_part=bool(hit.get("roof", False)))
+        if not fk0 or not hasattr(self, "_ig_matching_faces"):
+            return self.paste_map_piece(hit)
+        key = self._face_mat_key(bid, fk0, prj._face_key_kind(bid, fk0))
+        self.paste_map_piece_on(self._ig_matching_faces(bid, fk0, key, mode))
+        return True
+
+    def paste_map_piece_on(self, faces: dict) -> int:
+        """Lay the held piece over each of the faces {building id: [face keys]}, each fitted to its face and glued
+        to its building: one undo step. Returns how many faces took it."""
+        piece = self._map_piece
+        prj = self.project
+        if piece is None or not any(faces.values()):
+            return 0
+        before_st = len(prj.stickers)
+        prj.checkpoint()
+        n = 0
+        for bid, fks in faces.items():
+            done = set()
+            for fk in fks:
+                if fk in done:
+                    continue
+                try:
+                    mp.paste_on_face(prj, int(bid), fk, piece, checkpoint=False)
+                except ValueError:
+                    continue
+                keys = prj.merged_face_keys(int(bid), fk)
+                done.update(keys)
+                n += len(keys)
+        if hasattr(self, "_ig_after_paint"):
+            self._ig_after_paint(before_st)
+        else:
+            self.render_model()
+        self.statusBar().showMessage(f"Pasted {piece.name} on {n} face{'s' if n != 1 else ''} · it stays there when "
+                                     "the buildings move (Ctrl+Z to undo)")
+        return n
+
+    def sample_material(self, hit) -> bool:
+        """Copying a face that wears a map piece takes that piece (fitted and glued where it is pasted next)."""
+        if hit is not None and hit.get("mid") is None and hit.get("bid") is not None:
+            prj = self.project
+            bid = int(hit["bid"])
+            fk = hit.get("face_key") or prj.face_key_at(bid, hit["pos"], hit["normal"],
+                                                        roof_part=bool(hit.get("roof", False)))
+            tex = prj.face_texture_at(bid, face_key=fk) if fk else None
+            if mp.is_pinned(tex):
+                return self.take_map_piece(mp.MapPiece(np.asarray(tex.image), (0.0, 0.0, float(tex.tile_w),
+                                                                                float(tex.tile_h)),
+                                                       tex.name or mp.NAME, "the face"))
+        return super().sample_material(hit)
 
     def paste_map_piece(self, hit) -> bool:
         """Lay the held piece over the face of building *hit* (a _model_hit result): one undo step."""

@@ -76,6 +76,15 @@ class IngeFollowMe:
                 seg = self._er_piece(on[1], x, y)
             else:
                 seg = self._er_segment(on, x, y, hit)
+        if seg is None and hasattr(self, "_md_line_at"):  # a drawn 3D line (it has no face to hit)
+            found = self._md_line_at(x, y)
+            if found is not None:
+                from .more_drawing import _addr
+
+                mid = next((int(o.model_id) for act, o in zip(self.model_actors, self.model_objs)
+                            if _addr(act) == _addr(found[0])), None)
+                if mid is not None:
+                    seg = self._er_piece(mid, x, y)
         if seg is None:
             edge = self._coplanar_edge_at(x, y)
             if edge is None:
@@ -162,13 +171,19 @@ class IngeFollowMe:
         ok = self._own_make(lambda **k: fm.follow(shape, P, closed, **k))
         self._ig_fm_path_off()
         now = self._own_state()
-        if now is not None:
-            now.pop("ig_edges", None)
+        if ok and now is not None:
+            now.pop("ig_edges", None)  # the shape stays in hand for another path
             now.pop("ig_closed", None)
         if not ok:
             self.statusBar().showMessage("Follow Me: could not sweep along that path (reversal or degenerate segment)")
         self.plotter.render()
         return ok
+
+    def _own_preview(self, q=None):
+        super()._own_preview(q)
+        st = self._own_state()
+        if st is None or len(st["pts"]) < 2:
+            self._ig_fm_path_off()
 
     def _own_reset(self):
         self._ig_fm_path_off()

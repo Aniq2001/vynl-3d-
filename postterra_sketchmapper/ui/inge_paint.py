@@ -263,6 +263,8 @@ class IngePaint:
     def _ig_tex_key(tex, kind):
         if tex is None:
             return ("plain", kind)
+        if getattr(tex, "pinned", None) is not None:  # a map piece is fitted to each face: its name alone says which
+            return ("piece", tex.name or id(tex.image))
         size = (round(float(tex.tile_w), 3), round(float(tex.tile_h), 3))
         return ("named", tex.name, size) if tex.name else ("picture", id(tex.image), size)
 

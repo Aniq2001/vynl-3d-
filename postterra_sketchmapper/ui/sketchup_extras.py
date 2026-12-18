@@ -498,7 +498,7 @@ class SketchUpExtras:
                              np.column_stack([ring, np.full(len(ring), top)])])
             flags[("building", bld.id)] = box_hits(*project_to_display(ren, pts), rect, crossing)
         for m in prj.models:
-            if m.id in hm:
+            if m.id in hm or m.locked:  # a model locked on its own (an orthophoto) is not picked by a box
                 continue
             lo, hi = m.bounds()
             corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
@@ -1096,6 +1096,8 @@ class SketchUpExtras:
             menu.addAction("Erase", lambda: self.delete_items(*self._selection()))
             menu.addAction(self.hide_act)
             menu.addAction(self.hide_others_act)
+            if mids and not bids and hasattr(self, "_model_lock_action"):  # Lock / Unlock (ui/cadtools.py)
+                self._model_lock_action(menu, mids)
             menu.addSeparator()
             for name in ("make_group_act", "make_component_act", "explode_act", "merge_act"):
                 act = getattr(self, name, None)

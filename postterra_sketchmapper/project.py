@@ -129,6 +129,7 @@ class ModelObject:
     layer: str = DEFAULT_LAYER
     source: str = ""  # file it came from
     color: tuple | None = None  # paint override (rgb) for all its parts, None = the file's own colours
+    locked: bool = False  # Lock in its right-click menu: not moved, turned, scaled, painted or erased (saved)
     _bounds_cache: tuple | None = field(default=None, init=False, repr=False)
     # what the reader said about the file as it came in ("65 items of the file could not be read"), for the import's
     # status line; not saved
@@ -228,6 +229,10 @@ class SurfaceTexture:
     tile_w: float
     tile_h: float
     name: str = ""
+    # A picture glued to its building (map_piece.py): (a, b, c, d, e, f) gives uv = (a*s + b*t + c, d*s + e*t + f)
+    # from the face's metres (s, t) in the building's own frame (Building.tex_frame), so moving, turning or copying
+    # the building keeps the same picture. None: tiled in world metres, as before.
+    pinned: tuple | None = None
 
 
 def _subset(V, F, mask):
@@ -4403,7 +4408,22 @@ class Project(GroupOps):
         if any(g.locked for g in self.groups):
             gb, gm = self.locked_group_items()
             lb, lm = lb | gb, lm | gm
+        own = {m.id for m in self.models if m.locked}  # a model locked on its own (an orthophoto, say)
+        if own:
+            lm = lm | own
         return lb, lm
+
+    def set_model_locked(self, mids, locked: bool = True, checkpoint: bool = True) -> int:
+        """Lock (or unlock) models *mids* on their own: one undo step. Returns how many changed."""
+        want = {int(i) for i in (mids or ())}
+        todo = [m for m in self.models if m.id in want and m.locked != bool(locked)]
+        if not todo:
+            return 0
+        if checkpoint:
+            self.checkpoint()
+        for m in todo:
+            m.locked = bool(locked)
+        return len(todo)
 
     # ------------------------------------------------------------------ move / rotate / scale / mirror / copy
     def _selection(self, bids, mids) -> tuple:
@@ -6076,7 +6096,7 @@ class Project(GroupOps):
                               if st.building_id == b.id]}
                 for b in self.buildings]
         models = [{"id": m.id, "name": m.name, "label": f"{m.name}  (model)", "layer": m.layer,
-                   "triangles": m.triangles,
+                   "triangles": m.triangles, "locked": bool(m.locked),
                    "stickers": [{"index": i, "name": st.name} for i, st in enumerate(self.stickers)
                                 if st.model_id == m.id]}
                   for m in self.models]

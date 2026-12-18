@@ -2602,7 +2602,8 @@ class CadTools:
     def _add_model_tree_items(self, tree, outline):
         for row in outline.get("models", []):
             layer = f" · {row['layer']}" if row.get("layer", "0") != "0" else ""
-            it = QtWidgets.QTreeWidgetItem([row["name"], f"{row['triangles']:,} triangles{layer}"])
+            lock = " · locked" if row.get("locked") else ""
+            it = QtWidgets.QTreeWidgetItem([row["name"], f"{row['triangles']:,} triangles{layer}{lock}"])
             it.setData(0, Qt.UserRole, ("model", row["id"]))
             it.setFlags(it.flags() | Qt.ItemIsEditable | Qt.ItemIsUserCheckable)
             it.setCheckState(0, Qt.Unchecked if row["id"] in self.hidden_models else Qt.Checked)
@@ -2614,6 +2615,26 @@ class CadTools:
                 it.addChild(c)
             tree.addTopLevelItem(it)
             it.setSelected(row["id"] in self.selected_models)
+
+    def set_models_locked(self, mids, locked: bool = True) -> int:
+        """Lock or Unlock models (an orthophoto, say) from a right-click menu: one undo step."""
+        n = self.project.set_model_locked(mids, locked)
+        if n:
+            self._tree_timer.start()
+            if hasattr(self, "_refresh_tray"):
+                self._refresh_tray()
+            word = "locked: it can't be moved, painted or erased" if locked else "unlocked"
+            self.statusBar().showMessage(f"{n} model{'s' if n > 1 else ''} {word} (Ctrl+Z to undo)")
+        return n
+
+    def _model_lock_action(self, menu, mids) -> None:
+        """'Lock' / 'Unlock' for models *mids* in a right-click menu (Unlock when all of them are locked)."""
+        models = [m for m in (self.project.model(int(i)) for i in mids) if m is not None]
+        if not models:
+            return
+        locked = all(m.locked for m in models)
+        menu.addAction("Unlock" if locked else "Lock", lambda: self.set_models_locked([m.id for m in models],
+                                                                                      not locked))
 
     def _model_tree_item_changed(self, item, mid) -> None:
         m = self.project.model(mid)

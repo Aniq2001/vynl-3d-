@@ -142,7 +142,7 @@ class SelectMove:
         locked = self.project.locked_items() if hasattr(self.project, "locked_items") else (set(), set())
         if set(bids) & set(locked[0]) or set(mids) & set(locked[1]):
             self._drag = None
-            self.statusBar().showMessage("Part of the selection is on a locked layer: unlock it to move it")
+            self.statusBar().showMessage("Part of the selection is locked (or on a locked layer): unlock it to move it")
             return
         self.project.checkpoint()
         from .photo_grips import is_only_photo_grounds

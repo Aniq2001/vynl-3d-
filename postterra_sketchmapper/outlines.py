@@ -50,6 +50,9 @@ class Building:
     # roofs.RoofPiece: a roof of its own sitting on the walls (polygon, solid, roof_z stay the walls; roof_z its eaves)
     roof: object = None
     storey_id: int | None = None  # optional Storey.id this building belongs to (storeys.py)
+    # 16 floats (a 4x4, row by row): where the building's own frame is now, after every move, turn and copy since it
+    # was drawn. Pictures glued to it (SurfaceTexture.pinned, map_piece.py) are laid in that frame. None: not moved.
+    tex_frame: tuple | None = None
 
     @property
     def height(self) -> float:

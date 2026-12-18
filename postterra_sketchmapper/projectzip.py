@@ -130,7 +130,8 @@ class ZipWriter:
         fn, parts = self._geometry[key]
         return {"id": m.id, "name": m.name, "layer": m.layer, "source": m.source,
                 "color": None if m.color is None else list(m.color),
-                "matrix": np.asarray(m.matrix, float).tolist(), "file": fn, "parts": parts}
+                "matrix": np.asarray(m.matrix, float).tolist(), "file": fn, "parts": parts,
+                **({"locked": True} if m.locked else {})}
 
     def definition(self, d: ComponentDef) -> dict:
         c = d.content
@@ -214,7 +215,8 @@ class ZipReader:
             models.append(ModelObject(id=int(r["id"]), name=str(r.get("name", "Model")), parts=list(arrays[fn]),
                                       matrix=np.asarray(r["matrix"], float), layer=str(r.get("layer", DEFAULT_LAYER)),
                                       source=str(r.get("source", "")),
-                                      color=None if r.get("color") is None else tuple(r["color"])))
+                                      color=None if r.get("color") is None else tuple(r["color"]),
+                                      locked=bool(r.get("locked", False))))
         return models
 
     def definition(self, d: dict) -> ComponentDef:

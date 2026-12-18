@@ -4929,6 +4929,7 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             menu.addAction("Show" if mid in self.hidden_models else "Hide",
                            lambda: (self.set_model_hidden(mid, mid not in self.hidden_models), self._tree_timer.start()))
             menu.addAction("Rename", lambda: self.scene_tree.editItem(item, 0))
+            self._model_lock_action(menu, [mid])  # Lock / Unlock (ui/cadtools.py)
             m = self.project.model(mid)
             if (m is not None and sum(1 for p in m.parts if len(p.faces)) > 1
                     and self.project.owner_of("model", mid) == self.edit_context):

@@ -50,7 +50,7 @@ def test_locked_model_does_not_move_turn_scale_or_erase():
             pass
         assert np.allclose(prj.model(m.id).matrix, before)
     try:
-        prj.delete_models([m.id])
+        prj.remove_models([m.id])
     except ValueError:
         pass
     assert prj.model(m.id) is not None
@@ -167,3 +167,28 @@ def test_select_box_skips_a_locked_model(win):
     win.project.set_model_locked([m.id], True)
     assert m.id not in win.items_in_box(win.plotter.renderer, whole, True)[1]
     assert project_to_display  # imported for the screen helper's side effects only
+
+
+def test_line_still_draws_on_a_locked_orthophoto(win, tmp_path):
+    """Drawing on top of a locked orthophoto still works (as in tests/test_bug8_line_on_tif.py for a locked group)."""
+    from PIL import Image
+
+    px = 20.0
+    tif = tmp_path / "ortho.tif"
+    Image.fromarray(np.full((32, 32, 3), (150, 170, 140), np.uint8)).save(tif, format="TIFF")
+    photo = win.project.add_photo_ground(tif, local_corners=[[-5.0, 30.0], [30.0, 30.0], [30.0, -5.0], [-5.0, -5.0]])
+    win.project.set_model_locked([photo.id], True)
+    win._after_model_change()
+    win.new_h.setValue(6.0)
+    win.snap.setCurrentIndex(max(0, win.snap.findData(0.0)))
+    z = float(photo.bounds()[1][2])
+    win._in_plan = lambda x, y: False
+    win._ground_point = lambda x, y: np.array([x / px, y / px, float(win.project.ground_z())])
+    win._model_hit = lambda x, y: {"bid": None, "mid": photo.id, "pos": np.array([x / px, y / px, z]),
+                                   "normal": np.array([0.0, 0.0, 1.0]), "obj": None, "cell": 0, "part": 0,
+                                   "roof": False}
+    win.set_mode("line")
+    for x, y in ((40, 40), (200, 40), (200, 160), (40, 160), (40, 40)):
+        assert win.click_at(x, y)
+    assert len(win.project.buildings) == 1
+    assert np.allclose(win.project.model(photo.id).matrix, photo.matrix) and win.project.model(photo.id).locked

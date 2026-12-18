@@ -3,6 +3,11 @@
 Read this first, and write your line here before you edit. One writer per file at a time.
 Auto-sync commits every 5 minutes and live update ships each commit to installed copies, so every save must leave the app working.
 
+## Being built now, 2026-12-18, by Claude (map piece session): copy a piece of the map, paste it on faces, it stays when moved
+- New: `map_piece.py`, `ui/map_piece_tool.py`, `tests/test_map_piece.py`. Small anchored edits in `project.py`
+  (SurfaceTexture, `_surface_object`, `_transform_building`, `_apply_pose`, save/open), `outlines.py` (Building),
+  `projectzip.py`, `ui/mappaint.py` (Alt+click on the map), `gui.py` (`_paint_click`), `tools/draw_tool_icons.py`.
+
 ## Done, 2026-12-18, by Claude (icon styles session): the tool icons redrawn to look like SketchUp's
 - The owner chose full SketchUp colour (option C of three): blue-grey faces, red for what moves, yellow pencil, pink
   eraser, red/green/blue axes; outlines stay the theme colour (currentColor) so light and dark both read.

@@ -30,6 +30,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from .. import sketchup_shapes as ss
+from .. import stretch
 from .followme_own import OWN, OWN_LABEL, FollowMeOwn
 from .protractor_gizmo import plane_basis, ray_plane_intersect, rotate_in_plane, signed_angle_in_plane
 from .sandbox_tools import SANDBOX_HINTS, SANDBOX_INSTRUCTOR, SANDBOX_LABELS, SandboxTools
@@ -1282,14 +1283,20 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
         return self._rrect_finish(side * abs(w))
 
     # ------------------------------------------------------------------ Scale grips (SketchUp's corners and Ctrl)
-    def _scale_origin(self, lo, hi, pos, ctr):
+    def _scale_origin(self, lo, hi, pos, ctr, base=None):
         """Where Scale holds still: pressed near a corner of the selection's plan box, the opposite corner (as when
-        SketchUp's corner grip is dragged); elsewhere, or with Ctrl, the middle."""
+        SketchUp's corner grip is dragged); elsewhere, or with Ctrl, the middle. With *base* (Project.item_pose or
+        roof_pose) the box is the one the grips are on, turned with the building (stretch.pose_angle)."""
         lo, hi = np.asarray(lo, float)[:2], np.asarray(hi, float)[:2]
         if self.plotter.iren.interactor.GetControlKey():
             self._hint("Scale about the middle (Ctrl) · type a factor like 2 to make it exact")
             return np.asarray(ctr, float)
+        turn = stretch.pose_angle(self.project, base) if base is not None else 0.0
+        if turn and (bounds := self.project._pose_bounds(base, turn)) is not None:
+            lo, hi = (np.asarray(p, float)[:2] for p in bounds)
         corners = np.array([[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]])
+        if turn:
+            corners = corners @ stretch.turned(turn)[:2, :2].T
         d = np.linalg.norm(corners - np.asarray(pos, float)[:2], axis=1)
         k = int(np.argmin(d))
         reach = max(SCALE_GRIP * float(np.min(hi - lo)), 0.3)

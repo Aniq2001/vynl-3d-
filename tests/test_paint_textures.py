@@ -112,3 +112,55 @@ def test_a_whole_map_photo_kept_paints_as_a_map_again(win, tmp_path):
     assert win._ptx_list.count() == 2
     assert win._ptx_use(1)
     assert win.is_projected_map_paint_active() and win._copied_texture.is_projected
+
+
+def _roof_key(prj, b):
+    c = b.polygon.centroid
+    return prj.face_key_at(b.id, np.array([c.x, c.y, b.roof_z]), np.array([0.0, 0.0, 1.0]), roof_part=True)
+
+
+def test_a_click_on_the_map_then_on_a_roof_gives_the_roof_its_own_place(win, tmp_path):
+    """The owner's picture of 18 December: a block drawn on the photo shows the roofs under it, and keeps them when
+    it moves; a turned block too; a wall cannot take the map from above."""
+    prj = win.project
+    gm = _add_geotiff_ground_model(prj, tmp_path, img=_gradient(), lock_group=True)
+    b = prj.add_building(Point(10, 6).buffer(4, 16), height=7.4, base_z=0.0)
+    prj.build_3d()
+    win._after_model_change()
+    win.set_mode("paint")
+    assert win.sample_material(_photo_hit(gm, -15, 12))  # anywhere on the map: the map itself is copied
+    assert win._map_piece.place is not None
+    fk = _roof_key(prj, b)
+    c = b.polygon.centroid
+    assert win.paste_map_piece({"bid": b.id, "mid": None, "pos": np.array([c.x, c.y, 7.4]),
+                                "normal": np.array([0.0, 0.0, 1.0]), "roof": True, "face_key": fk})
+    img = np.asarray(prj.building_face_textures[b.id][fk].image)[..., :3].astype(float)
+    h, w = img.shape[:2]
+    assert _where(img[h // 2, w // 2]) == pytest.approx((10, 6), abs=0.5)  # the middle: the place under it
+    assert _where(img[0, -1]) == pytest.approx((14, 10), abs=0.5)  # the north-east corner of its box
+    assert _where(img[-1, 0]) == pytest.approx((6, 2), abs=0.5)
+
+    prj.rotate_items([b.id], [], 30.0, origin=(10.0, 6.0))  # turned: the picture goes with it
+    prj.move_items([b.id], [], -20.0, -14.0)
+    win._after_model_change()
+    assert np.array_equal(np.asarray(prj.building_face_textures[b.id][fk].image)[..., :3], img.astype(np.uint8))
+
+    b2 = prj.add_building(Point(-8, 8).buffer(3, 4), height=5.0, base_z=0.0)  # a turned square (a diamond)
+    prj.build_3d()
+    prj.rotate_items([b2.id], [], 0.0, origin=(-8.0, 8.0))
+    fk2 = _roof_key(prj, b2)
+    from postterra_sketchmapper import map_piece as mp_
+
+    tex2 = mp_.paste_on_face(prj, b2.id, fk2, win._map_piece)
+    img2 = np.asarray(tex2.image)[..., :3].astype(float)
+    assert _where(img2[img2.shape[0] // 2, img2.shape[1] // 2]) == pytest.approx((-8, 8), abs=0.5)
+    # the moved, turned round block takes its new place when pasted again
+    prj.build_3d()
+    fk = _roof_key(prj, prj.building(b.id))
+    tex = mp_.paste_on_face(prj, b.id, fk, win._map_piece)
+    img = np.asarray(tex.image)[..., :3].astype(float)
+    assert _where(img[img.shape[0] // 2, img.shape[1] // 2]) == pytest.approx((-10, -8), abs=0.6)
+
+    walls = [k for k, kind in prj.building_face_keys(b2.id) if kind == "walls"]
+    with pytest.raises(ValueError, match="can't take the map from above"):
+        mp_.paste_on_face(prj, b2.id, walls[0], win._map_piece)

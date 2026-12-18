@@ -373,11 +373,11 @@ def test_mainwindow_locked_geotiff_sample_paint_shortcuts_and_maptex_cmd(qapp, t
             "part": 0,
             "roof": False,
         }
-        # Alt+click on the map copies the piece clicked, as a picture of its own (map_piece.py, the owner's
-        # 2026-12-18 wish): not the whole map projected
+        # a click on the map copies the map itself: each roof clicked takes the photo of its own place, glued to
+        # it (map_piece.copy_whole, the owner's picture of 2026-12-18)
         assert win.sample_material(hit_map) is True
         assert win.map_piece_active() and not win.is_projected_map_paint_active()
-        assert "piece of" in win.statusBar().currentMessage()
+        assert "photo of its own place" in win.statusBar().currentMessage()
         # the whole map projected from above is still there: select the map, Ctrl+Shift+C
         win._select_model(gm.id)
         assert win.copy_texture_from_selection() is True

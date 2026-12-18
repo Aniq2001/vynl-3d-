@@ -72,8 +72,12 @@ class MapPiecePart:
         if hasattr(self, "_sync_copied_texture_ui"):
             self._sync_copied_texture_ui()
         w, h = piece.size
-        msg = (f"Copied a {w:.1f} × {h:.1f} m piece of {piece.source or 'the map'} · click any wall or roof to paste "
-               "it · it stays on the face when the building moves")
+        if piece.place is not None:
+            msg = (f"Copied the map {piece.source} · click a roof: it takes the photo of its own place, and keeps it "
+                   "when the building moves")
+        else:
+            msg = (f"Copied a {w:.1f} × {h:.1f} m piece of {piece.source or 'the map'} · click any wall or roof to "
+                   "paste it · it stays on the face when the building moves")
         self.statusBar().showMessage(msg)
         if hasattr(self, "cmd_bar"):
             self.cmd_bar.log(msg)
@@ -94,6 +98,10 @@ class MapPiecePart:
         """Copy the patch of one colour round *pos* (x, y[, z]) on the map."""
         p = np.asarray(pos, float)
         return self.take_map_piece(mp.copy_piece_at(self.project, float(p[0]), float(p[1]), model))
+
+    def copy_map_whole(self, model=None) -> bool:
+        """Copy the map itself: each roof pasted on takes the photo of its own place (map_piece.copy_whole)."""
+        return self.take_map_piece(mp.copy_whole(self.project, model))
 
     def copy_map_piece(self, a, b, model=None) -> bool:
         """Copy the rectangle of the map with opposite corners *a* and *b* ((x, y[, z]))."""

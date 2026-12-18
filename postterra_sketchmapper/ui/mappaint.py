@@ -764,8 +764,9 @@ class MapPaintTools:
             if m is None:
                 return False
             if mtc.is_ground_map_model(m):
-                # the piece of the map clicked, as a picture of its own: pasted on faces it stays when they move
-                if hasattr(self, "copy_map_piece_at") and self.copy_map_piece_at(hit["pos"], m):
+                # the map itself: each roof clicked next takes the photo of its own place, glued so it stays when
+                # the building moves (the owner's picture of 18 December); Copy Map Piece copies a chosen piece
+                if hasattr(self, "copy_map_whole") and self.copy_map_whole(m):
                     return True
                 sample = mtc.sample_from_ground_model(m)
                 if sample is not None:

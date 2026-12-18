@@ -266,22 +266,26 @@ def window(qapp, tmp_path):
 def test_window_alt_click_on_the_map_then_click_a_roof(window):
     win, gm, b = window
     win.set_mode("paint")
-    assert win.sample_material(_map_hit(gm, 10.0, 10.0)) is True  # Alt+click in the green quarter
-    assert win.map_piece_active()
+    assert win.sample_material(_map_hit(gm, 10.0, 10.0)) is True  # a click on the map copies the map itself
+    assert win.map_piece_active() and win._map_piece.place is not None
     assert win.click_mode == "paint"
-    _assert_close_rgb(win._map_piece.image.reshape(-1, 3).mean(axis=0), GREEN, tol=20.0, label="copied")
+    assert "photo of its own place" in win.statusBar().currentMessage()
     steps = len(win.project._undo)
     assert win.paste_map_piece(_roof_hit(b)) is True
     assert len(win.project._undo) == steps + 1
     fk = _roof_key(win.project, b.id)
     tex = win.project.building_face_textures[b.id][fk]
     assert mp.is_pinned(tex)
+    img = np.asarray(tex.image)[..., :3]  # the roof shows what lies under it (the owner's picture of 18 December)
+    h, w = img.shape[:2]
+    _assert_close_rgb(img[: h // 3, -w // 3:].reshape(-1, 3).mean(axis=0), GREEN, tol=20.0, label="north-east")
+    _assert_close_rgb(img[-h // 3:, : w // 3].reshape(-1, 3).mean(axis=0), BLUE, tol=20.0, label="south-west")
+    assert tex.tile_w == pytest.approx(16.0) and tex.tile_h == pytest.approx(10.0)
     before = _sorted_uv(win.project, b.id)
     win.project.move_items([b.id], [], 25.0, 30.0)
     win._after_model_change()
     assert np.allclose(_sorted_uv(win.project, b.id), before, atol=1e-6)
-    _assert_close_rgb(_drawn(win.project, b.id)[0][2].reshape(-1, 3).mean(axis=0), GREEN, tol=20.0,
-                      label="after the move")
+    assert np.array_equal(np.asarray(win.project.building_face_textures[b.id][fk].image)[..., :3], img)
     win.undo()
     win.undo()
     assert fk not in win.project.building_face_textures.get(b.id, {})

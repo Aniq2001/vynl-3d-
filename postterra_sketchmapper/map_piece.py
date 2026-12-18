@@ -43,6 +43,9 @@ class MapPiece:
     bounds: tuple  # (x0, y0, x1, y1): where on the map it was copied, in metres
     name: str = NAME
     source: str = ""  # the map it came from (its label)
+    # the map itself (a MapTextureSample), not a piece of it: each roof it is pasted on takes the map of its own
+    # place, straight from above, and keeps it when the building moves (copy_whole, piece_for_face)
+    place: object = None
 
     @property
     def size(self) -> tuple:
@@ -241,6 +244,85 @@ def copy_piece_at(project, x, y, model=None, *, max_px: int = MAX_PX) -> MapPiec
     return copy_piece(sample, region_at(sample, x, y), max_px=max_px)
 
 
+def copy_whole(project, model=None, *, max_px: int = 1024) -> MapPiece | None:
+    """The whole map *model* (else the one in the design) to paste as the map of each roof's own place: a click on
+    the map with the Paint Bucket takes this (the owner's picture of 18 December: a block drawn on the photo shows
+    the roofs under it)."""
+    sample = map_sample(project, model)
+    if sample is None or sample.image is None or sample.bounds is None:
+        return None
+    img = mtc.project_crop_for_bounds(sample, sample.bounds, max_px=max_px)
+    if img is None:
+        return None
+    return MapPiece(np.ascontiguousarray(img, np.uint8), tuple(float(v) for v in sample.bounds),
+                    f"{sample.label} (each roof its own place)", sample.label, sample)
+
+
+def _sample_points(sample, wx: np.ndarray, wy: np.ndarray, outside) -> np.ndarray | None:
+    """(H, W, 3) colours of map *sample* at world points (wx, wy) (both (H, W)), bilinear; past the map's edge
+    *outside*."""
+    M = sample.world_to_uv
+    if M is None and sample.bounds is not None:
+        M = mtc._bounds_to_world_to_uv(sample.bounds)
+    if M is None:
+        return None
+    M = np.asarray(M, float)
+    src = mtc._to_rgb_uint8(sample.image, bg=mtc.NO_DATA)
+    h, w = src.shape[:2]
+    u = M[0, 0] * wx + M[0, 1] * wy + M[0, 2]
+    v = M[1, 0] * wx + M[1, 1] * wy + M[1, 2]
+    sc = np.clip(u * w - 0.5, 0.0, float(w - 1))
+    sr = np.clip((1.0 - v) * h - 0.5, 0.0, float(h - 1))
+    c0, r0 = np.floor(sc).astype(np.intp), np.floor(sr).astype(np.intp)
+    c1, r1 = np.minimum(c0 + 1, w - 1), np.minimum(r0 + 1, h - 1)
+    fc, fr = (sc - c0)[..., None], (sr - r0)[..., None]
+    s = src.astype(np.float32)
+    top = s[r0, c0] * (1 - fc) + s[r0, c1] * fc
+    bot = s[r1, c0] * (1 - fc) + s[r1, c1] * fc
+    out = np.clip(np.rint(top * (1 - fr) + bot * fr), 0, 255).astype(np.uint8)
+    off = (u < -0.5 / w) | (u > 1 + 0.5 / w) | (v < -0.5 / h) | (v > 1 + 0.5 / h)
+    out[off] = np.asarray(outside, np.uint8)[:3]
+    return np.ascontiguousarray(out)
+
+
+def piece_for_face(project, bid: int, keys, sample, *, max_px: int = MAX_PX) -> MapPiece:
+    """The map *sample* of the place of roof faces *keys* of building *bid*, seen straight from above, cut to the
+    faces' box in the building's own frame (as paste_on_face fits it), so pasted it shows what lies under the roof.
+    A wall cannot take the map from above: ValueError."""
+    T = face_triangles(project, bid, keys)
+    if not len(T):
+        raise ValueError("That face isn't there any more: click it again.")
+    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    area = np.linalg.norm(n, axis=1)
+    nz = float(np.abs(n[:, 2]).sum() / max(float(area.sum()), 1e-12))
+    if nz < WALL_LIMIT:
+        raise ValueError("A wall can't take the map from above: click a roof (or copy a piece of the map with "
+                         "Copy Map Piece and paste that on the wall)")
+    st = _local_st(project, T, np.full(len(T), int(bid)))
+    s0, t0 = st.min(axis=0)
+    s1, t1 = st.max(axis=0)
+    w, h = max(float(s1 - s0), 1e-3), max(float(t1 - t0), 1e-3)
+    M = np.asarray(sample.world_to_uv if sample.world_to_uv is not None
+                   else mtc._bounds_to_world_to_uv(sample.bounds), float)
+    src_h, src_w = np.asarray(sample.image).shape[:2]
+    ppm = max(math.hypot(M[0, 0] * src_w, M[1, 0] * src_h), math.hypot(M[0, 1] * src_w, M[1, 1] * src_h), 1e-6)
+    W, H = max(2, int(math.ceil(w * ppm))), max(2, int(math.ceil(h * ppm)))
+    if max(W, H) > max_px:
+        k = max_px / float(max(W, H))
+        W, H = max(2, int(round(W * k))), max(2, int(round(H * k)))
+    s = s0 + (np.arange(W) + 0.5) * (w / W)
+    t = t1 - (np.arange(H) + 0.5) * (h / H)  # row 0 at the far (north) edge, as every map picture
+    S, Tt = np.meshgrid(s, t)
+    fr = frame_of(project.building(int(bid)))  # the roof's own frame back to the world: where it stands now
+    wx = fr[0, 0] * S + fr[0, 1] * Tt + fr[0, 3]
+    wy = fr[1, 0] * S + fr[1, 1] * Tt + fr[1, 3]
+    img = _sample_points(sample, wx, wy, mtc.plain_colour(project, "roof"))
+    if img is None:
+        raise ValueError("There is no map there to copy.")
+    return MapPiece(img, (float(wx.min()), float(wy.min()), float(wx.max()), float(wy.max())),
+                    f"{sample.label} of its place", sample.label)
+
+
 # --------------------------------------------------------------------------- paste on a face
 def face_triangles(project, bid: int, keys) -> np.ndarray:
     """(n, 3, 3) triangles of the faces *keys* of building *bid* as the model draws them now."""
@@ -293,9 +375,11 @@ def paste_on_face(project, bid: int, face_key: str, piece, name: str | None = No
         raise ValueError(f"There is no building #{bid}.")
     if hasattr(project, "locked_items") and bid in project.locked_items()[0]:
         raise ValueError("That building is locked: unlock it to paste on it.")
+    keys = project.merged_face_keys(bid, str(face_key)) if include_merged else [str(face_key)]
+    if isinstance(piece, MapPiece) and piece.place is not None:  # the map itself: this roof's own place
+        piece = piece_for_face(project, bid, keys, piece.place)
     image = piece.image if isinstance(piece, MapPiece) else np.asarray(piece)
     label = name or (piece.name if isinstance(piece, MapPiece) else NAME)
-    keys = project.merged_face_keys(bid, str(face_key)) if include_merged else [str(face_key)]
     fit = fit_on(project, bid, keys)
     if fit is None:
         raise ValueError("That face isn't there any more: click it again.")

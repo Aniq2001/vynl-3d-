@@ -480,3 +480,33 @@ def test_push_pull_raises_a_loop_with_its_hole(win):
     assert len(prj._undo) == n + 1 and prj.model(road["face"]) is None and len(prj.buildings) == 1
     b = prj.buildings[0]
     assert b.area == pytest.approx(14 * 12 - 10 * 8, rel=0.01) and len(b.polygon.interiors) == 1
+
+
+@pytest.mark.parametrize("where", [(15, 0), (30, 0)])  # the middle of a side, a corner
+def test_the_click_that_selects_a_road_never_takes_a_handle(win, where):
+    prj = win.project
+    road = _road(win, [(0, 0), (30, 0), (30, 20), (0, 20)], closed=True)
+    win._set_selection(set(), set())
+    win._after_model_change()
+    assert "gp_nodes" not in win.plotter.actors
+    n = len(prj._undo)
+    xy = _handle(win, road, where)
+    _event(win, "move", xy)
+    _event(win, "press", xy)
+    _event(win, "release", xy)
+    QtWidgets.QApplication.processEvents()
+    assert win.selected_models & {road["face"], road["line"]}, win.statusBar().currentMessage()  # selected ...
+    assert win._gpn is None and not win._tool_busy() and len(prj._undo) == n  # ... and nothing picked up
+    assert "gp_nodes" in win.plotter.actors
+    # even when the selection comes during the press itself, before the handles are asked
+    win._set_selection(set(), set())
+    win._press_pos = tuple(int(round(v)) for v in xy)
+    win._set_selection(set(), {road["face"]})
+    assert not win._photo_place_press(*xy) or win._gpn is None
+    assert win._gpn is None
+    win._press_pos = None
+    # the next press, the road selected before it: the handle works
+    _event(win, "press", xy)
+    assert win._gpn is not None
+    _event(win, "release", _px(win, (where[0], where[1] - 4, 0)))
+    assert win._gpn is None and len(prj._undo) == n + 1

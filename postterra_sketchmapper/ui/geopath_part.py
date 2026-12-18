@@ -89,6 +89,7 @@ class GeoPathPart:
     _gp_keys = None
     _gpn = None  # a point of a selected road being moved: {"road", "base", "now", "i", "added", "press", "held", ...}
     _gpn_key = None  # what the handles show now
+    _gpn_shown = None  # (the road's key, the press under way when its handles first showed)
 
     def _install_geopath(self) -> tuple:
         act = self._gp_tool = add_tool(self, MODE, LABEL, HINT, STEPS, ICON)
@@ -411,6 +412,11 @@ class GeoPathPart:
         hot = None if d is None else d["i"]
         key = None if road is None else (tuple(np.round(np.asarray(P, float).ravel(), 6)), road["closed"],
                                          road["width"], hot, d is not None)
+        if road is None:
+            self._gpn_shown = None
+        elif self._gpn_shown is None or self._gpn_shown[0] != road["key"]:
+            # a press under way now is the click that selects the road: it must not take a handle too
+            self._gpn_shown = (road["key"], getattr(self, "_press_pos", None))
         if key == self._gpn_key and not force and (key is None or "gp_nodes" in plotter.actors):
             return
         self._gpn_key = key
@@ -598,6 +604,8 @@ class GeoPathPart:
             return True
         if d is None and getattr(self, "click_mode", None) == "select":
             road = self._gpn_road()
+            if road is not None and not self._gpn_ready(road):
+                road = None  # selected by this very press: the handles work from the next one
             h = None if road is None else self._gpn_handle_at(road, x, y)
             if h is not None:
                 self._gpn_take(road, h, x, y)
@@ -623,6 +631,14 @@ class GeoPathPart:
         self._gpn_to(x, y)
         self._gpn_drop()
         return True
+
+    def _gpn_ready(self, road) -> bool:
+        """Were the road's handles showing before this press began (SketchUp: the click that selects never takes a
+        handle)?"""
+        shown = self._gpn_shown
+        if shown is None or shown[0] != road["key"]:
+            return False
+        return shown[1] is None or shown[1] is not getattr(self, "_press_pos", None)
 
     def delete_selected_label(self, *args, **kwargs):
         """The Delete key comes by here (gui.delete_selection): a picked-up point of a road goes."""

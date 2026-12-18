@@ -462,3 +462,55 @@ def test_right_click_on_a_corner_offers_to_remove_it(win):
     assert len(outline()) == 5 and len(w.project._undo) == steps
     assert "platform" in w.statusBar().currentMessage().lower()
     del w._model_hit
+
+
+def _event(w, name, xy):
+    iren = w.plotter.iren.interactor
+    iren.SetEventInformation(int(round(xy[0])), int(round(xy[1])), 0, 0)
+    {"press": w._on_left_press, "move": w._on_mouse_move, "release": w._on_left_release}[name](iren, name)
+
+
+def test_the_click_that_selects_never_grabs_a_handle(win, qapp):
+    """SketchUp: a click on a corner (or a green square) of a terrain or a platform not selected yet only selects
+    it; its handles work from the next press on."""
+    w = win
+    t = w.terrain_from_scratch((0, 0), (40, 40), z=0.0, spacing=1.0)
+    b = w.project.add_building(box(12, 12, 24, 20), 1.0, base_z=0.0)
+    w._after_model_change()
+    pid = w.make_platform(bid=b.id)
+    _top_view(w)
+    w._model_hit = lambda x, y: {"bid": None, "mid": t.id, "pos": np.array([x / 10, y / 10, 0.0]),
+                                 "normal": np.array([0.0, 0, 1])}
+    w.set_mode("select")
+    before, steps = w.terrain_outline(t.id).copy(), len(w.project._undo)
+
+    def click(xy):
+        _event(w, "press", xy)
+        _event(w, "release", xy)
+        qapp.processEvents()
+        if not w.selected_models:  # (the click's own selecting, as the window does it)
+            w._select_model(t.id)
+
+    for xy in ((400, 400), (200, 0)):  # a corner, a green square: the terrain not selected
+        w._set_selection(set(), set())
+        assert w._tp_drag is None
+        click(xy)
+        assert w.selected_models == {t.id} and w._tp_sel is None
+        assert w._tp_drag is None and not w._tool_busy()  # selected only: nothing picked up, no corner added
+        assert np.allclose(w.terrain_outline(t.id), before) and len(w.project._undo) == steps
+    _event(w, "press", (400, 400))  # selected before the press: now the corner is taken
+    assert w._tp_drag is not None and w._tp_drag["kind"] == "tcorner"
+    w.escape_pressed()
+    assert w._tp_drag is None and np.allclose(w.terrain_outline(t.id), before)
+
+    # a platform: the click on its corner picks the platform, and does not take the corner
+    w._set_selection(set(), {t.id})
+    assert w._tp_sel is None
+    click((120, 120))
+    assert w._tp_sel == pid and w._tp_drag is None and not w._tool_busy()
+    assert len(w.project._undo) == steps
+    _event(w, "press", (120, 120))  # picked before the press: the corner is taken
+    assert w._tp_drag is not None and w._tp_drag["kind"] == "corner"
+    _event(w, "release", (120, 120))
+    assert w._tp_drag is None and len(w.project._undo) == steps  # a click on it: nothing changed
+    del w._model_hit

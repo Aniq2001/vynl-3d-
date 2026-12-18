@@ -40,7 +40,7 @@ def test_offset_outwards_on_the_wall_round_a_window(win):
     no_snap(win)
     faces = len(prj.building(b.id).solid.faces)
     n = len(prj._undo)
-    click(win, px(win, (5, 0, 2)))
+    click(win, px(win, (5.9, 0, 2)))  # by the window's right edge: the edge the distance is from (IngeTrazo's)
     move(win, px(win, (6.5, 0, 2)))
     click(win, px(win, (6.5, 0, 2)))
     s = prj.building(b.id).solid
@@ -49,7 +49,7 @@ def test_offset_outwards_on_the_wall_round_a_window(win):
     areas = sorted(s.polygon2d(f)[0].area for f in range(len(s.faces)) if s.normal(f)[1] < -0.9)
     assert areas[0] == pytest.approx(4, abs=0.01) and areas[1] == pytest.approx(5, abs=0.15)  # 3 x 3 less 2 x 2
     win.undo()
-    click(win, px(win, (5, 0, 2)))
+    click(win, px(win, (5.9, 0, 2)))
     move(win, px(win, (6.5, 0, 2)))
     win._cmd_submit("0.25")  # outside: the typed distance goes that way
     s = prj.building(b.id).solid
@@ -63,7 +63,7 @@ def test_offset_round_a_roof_makes_a_flat_face(win):
     aim(win, (5, -18, 22), (5, 2, 2))
     win.set_mode("offset")
     no_snap(win)
-    click(win, px(win, (5, 3, 4)))
+    click(win, px(win, (5, 0.3, 4)))  # by the front edge of the roof
     move(win, px(win, (5, -1, 4)))
     click(win, px(win, (5, -1, 4)))
     (m,) = prj.models

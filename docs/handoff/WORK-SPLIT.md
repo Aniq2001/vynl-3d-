@@ -3,10 +3,13 @@
 Read this first, and write your line here before you edit. One writer per file at a time.
 Auto-sync commits every 5 minutes and live update ships each commit to installed copies, so every save must leave the app working.
 
-## Being built now, 2026-12-18, by Claude (map piece session): copy a piece of the map, paste it on faces, it stays when moved
-- New: `map_piece.py`, `ui/map_piece_tool.py`, `tests/test_map_piece.py`. Small anchored edits in `project.py`
-  (SurfaceTexture, `_surface_object`, `_transform_building`, `_apply_pose`, save/open), `outlines.py` (Building),
-  `projectzip.py`, `ui/mappaint.py` (Alt+click on the map), `gui.py` (`_paint_click`), `tools/draw_tool_icons.py`.
+## Done, 2026-12-18, by Claude (map piece session): copy a piece of the map, paste it on faces, it stays when moved
+- `map_piece.py` (no Qt) and `ui/map_piece_tool.py` (tool Copy Map Piece, mode `mappiece`, MAPPIECE). Paint Bucket
+  Alt+click on the map now copies the piece clicked (a roof: the patch of one colour); clicking a face pastes it.
+- A pasted piece is `SurfaceTexture.pinned`; `Building.tex_frame` follows the building's moves, turns, scales, mirrors
+  and copies (`_transform_building`, `_apply_pose`). Only buildings given a piece get a frame. Both are saved.
+- A function that moves a building some new way must compose its frame (`map_piece.composed`), or a pasted piece slides.
+- Known: Position Texture (4 pins) on a pasted piece makes it an ordinary texture again. Tests: `tests/test_map_piece.py`.
 
 ## Done, 2026-12-18, by Claude (icon styles session): the tool icons redrawn to look like SketchUp's
 - The owner chose full SketchUp colour (option C of three): blue-grey faces, red for what moves, yellow pencil, pink

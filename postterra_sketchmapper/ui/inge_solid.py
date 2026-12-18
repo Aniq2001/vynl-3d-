@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Marco Sumari Tellez and IngeTrazo contributors.
-# Changed for PostTerra SketchMapper, 2026-12-18: IngeTrazo's tools/solid_tools.py (SolidTool), views/icons.py
-# (solid_cursor) and views/status_hints.py ported to SketchMapper's buildings, models and groups and its window parts.
+# Changed for PostTerra SketchMapper, 2026-12-18: IngeTrazo's tools/solid_tools.py (SolidTool, SplitPlaneTool),
+# core/cut_plane.py, views/icons.py (solid_cursor) and views/status_hints.py ported to SketchMapper's buildings, models
+# and groups and its window parts.
 """Solid Tools as IngeTrazo has them: Outer Shell, Union, Subtract, Trim, Intersect, Split (a part of the main
 window, in ui/more_tools.PARTS; the operations are solid_ops.py, the menus ui/extension_tools.py).
 
@@ -17,9 +18,17 @@ A solid is a building (always closed), a model closed all round, or a group whos
 says what a click would do: a grey cross badge over anything that is not a solid, a 1 or 2 over a solid. The first
 pick is selected; clicking it again or empty space does nothing; Esc drops it and clears the selection. A refusal is
 flashed for 5 s in IngeTrazo's words and the selection cleared.
+
+**Split with Plane** takes no clicks of its own. Picked with solids selected, it puts a *cut plane* through the middle
+of them (a model holding one level rectangle, a fifth wider than them each way, orange and see-through) and hands over
+to Move to place it. Picked with a cut plane selected (or one model that is a single flat face), it cuts in two every
+solid the plane's rectangle goes through (or the other solids selected), all the way across, and the plane goes away:
+one undo step; then Select. Right-click the plane > Split with This Plane, or Enter while it is selected, does the
+same. Split at the Section Plane (ui/batch5_part.py) stays as an extra.
 """
 from __future__ import annotations
 
+import numpy as np
 from PySide6 import QtCore, QtGui
 from PySide6.QtCore import Qt
 
@@ -37,6 +46,17 @@ ERRORS = {  # how the user is told why an operation did not run (IngeTrazo's wor
     "two solids": "Pick two solids",
 }
 ORDER = "Click the solid that cuts, then the one it cuts"
+SPLIT_MODE = "splitplane"  # the Split with Plane tool (ui/batch5_part.py makes its button and menu item)
+CUT_SOURCE = "cutplane"  # a cut plane is a model with this source (it stays so when saved, copied or moved)
+CUT_NAME = "Cut plane"
+CUT_COLOR = (217, 89, 48)  # IngeTrazo's plane: its accent orange, see-through
+CUT_OPACITY = 0.35
+CUT_MARGIN = 1.2  # how much wider than the solids the plane is
+NOT_PLANE = "That is not a plane \u2014 a group holding one flat face"
+NO_CUT = "The plane does not cut any solid"
+SELECT_FIRST = "Select the solids to cut, then pick Split with Plane"
+PLACE = "Place the plane with Move or Rotate, then right-click it \u25b8 Split with This Plane (or Enter)"
+SPLIT_WORD = "Split with This Plane"
 HINTS = {  # mode -> (before the first pick, after it)
     "solid_shell": ("Click a solid group or component (1).", "Click another solid (2) — and more to add them."),
     "solid_union": ("Click a solid group or component (1).", "Click another solid (2) — and more to add them."),

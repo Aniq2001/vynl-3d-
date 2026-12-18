@@ -65,7 +65,11 @@ class IngeTools:
 
     def _su_tools_mode_changed(self, mode):
         self._ig_guide = self._ig_centre = False  # a new tool starts as it always does
-        return super()._su_tools_mode_changed(mode)
+        done = super()._su_tools_mode_changed(mode)
+        n = len(getattr(self, "_fs_faces", ()) or ())
+        if mode == "pushpull" and n > 1:
+            self._hint(f"{n} faces selected — push or pull one of them to move them all")
+        return done
 
     # ------------------------------------------------------------------ Circle: guide circles
     def _circle_click(self, x, y):

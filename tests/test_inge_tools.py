@@ -194,3 +194,12 @@ def test_follow_me_with_the_path_selected_first(qapp, tmp_path, monkeypatch):
     finally:
         w._may_close = lambda: True
         w.close()
+
+
+def test_push_pull_says_when_several_faces_go_together(ground):
+    win = ground
+    said = []
+    win._hint = lambda text, *a, **k: said.append(text)
+    win._fs_faces = {(1, 0), (1, 2)}
+    win.set_mode("pushpull")
+    assert any("2 faces selected" in t for t in said)

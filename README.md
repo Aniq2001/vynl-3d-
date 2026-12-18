@@ -233,6 +233,12 @@ the long tool bar described below. A tool bar you arranged yourself stays as you
 * **Split into Pieces** (`PIECES`): every loose part of the selection becomes a thing of its own.
 * **Edit 3D Text…** (`EDITTEXT`): change the words, font or size of 3D Text you placed, where it stands now.
 * **North** (`NORTH`, `NORTH 30`): click a point, then where north is. The sun follows; the model doesn't move.
+* **As IngeTrazo does**: in Circle a tap of **Ctrl** makes a **guide circle** (a grey ring to snap to; Edit › Delete
+  Guides takes it away); in Rectangle a tap of **Ctrl** switches between drawing from a corner and **from the
+  centre**, before or after the first click; **double-click** a dimension to change its text (`<>` is the length), a
+  text label to change its words, or a section plane to switch its cut on or off; **Alt** held while moving a door or
+  window glued to a wall moves it off the wall; in **Follow Me** select the path's 3D lines first, then click the face
+  that is the shape; Push/Pull says when several selected faces move together.
 * **Oblique Projection** (☰ Camera, or `OBLIQUE CABINET 45`): Cavalier, Cabinet (30°, 45°, 60°) and Military (45°,
   30°/60°) drawing views. Pan and zoom keep the slant; turning the view ends it.
 * **New from template…**, **Save as template…**, **New window** and **Save the selection as a design…** (☰ File).

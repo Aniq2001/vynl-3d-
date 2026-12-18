@@ -1154,6 +1154,8 @@ class ComponentTools:
         menu.addAction("Unlock" if g.locked else "Lock",
                        lambda: (self.project.set_group_locked(gid, not g.locked), self._tree_timer.start(),
                                 self._refresh_tray()))
+        if hasattr(self, "_map_round_photo_action"):  # a TIF laid with Location Lock: its map (ui/maplayer.py)
+            self._map_round_photo_action(menu, sorted(self.project.group_items(gid)[1]))
         if g.is_component:
             menu.addAction("Select Instances", lambda: self.select_instances(g.definition))
             if len(self.project.instances(g.definition)) > 1:

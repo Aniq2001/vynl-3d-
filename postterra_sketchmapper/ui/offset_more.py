@@ -48,6 +48,10 @@ class OffsetMore:
         return self._face_edit(edit, words + " · Push/Pull (P) the new face round it")
 
     def _face_typed(self, text) -> bool:
+        if hasattr(self, "_ig_off_typed"):  # IngeTrazo's typed distance (ui/inge_offset.py)
+            got = self._ig_off_typed(text)
+            if got is not None:
+                return got
         fd = self._face_draw
         mouse = getattr(self, "_last_mouse", None)
         if fd is not None and fd.get("mode") == "offset" and mouse is not None:

@@ -29,29 +29,29 @@ from .toolrail import RailBar, ToolRail
 
 USER_MATERIAL_ROLE = Qt.UserRole + 11  # key (str) of a copied user-folder material item in mat_list
 
-PANELS = (  # key, title, Tabler icon, tooltip
-    ("entity", "Entity Info", "info-circle", "What is selected: name, tag, size, group and component settings"),
-    ("outliner", "Outliner", "list-tree", "Tree of every group, component, building and model"),
+PANELS = (  # key, title, icon (icons/<name>.svg; panel-*: tools/draw_tool_icons.py), tooltip
+    ("entity", "Entity Info", "panel-entity", "What is selected: name, tag, size, group and component settings"),
+    ("outliner", "Outliner", "panel-outliner", "Tree of every group, component, building and model"),
     ("shapes", "Shapes", "shapes", "Ready building shapes to drop in: circle, oval, L, U, star and more"),
-    ("designs", "Designs", "stairs", "Ready buildings, stairs, lifts, pillars, doors, windows, balconies, roofs, "
+    ("designs", "Designs", "panel-designs", "Ready buildings, stairs, lifts, pillars, doors, windows, balconies, roofs, "
                                      "wall designs and outdoor things"),
-    ("components", "Components", "components", "The components in this model: place copies, edit how they glue"),
+    ("components", "Components", "panel-components", "The components in this model: place copies, edit how they glue"),
     ("stickers", "Stickers in scene", "sticker", "Every sticker placed in the model: click one to select it and see "
                                                  "it, rename it or delete it"),
-    ("instructor", "Instructor", "school", "How to use the tool you have now"),
-    ("library", "3D Warehouse", "building-warehouse", "Ready-made models to search and place: free models, My "
+    ("instructor", "Instructor", "panel-instructor", "How to use the tool you have now"),
+    ("library", "3D Warehouse", "panel-library", "Ready-made models to search and place: free models, My "
                                                       "warehouse, SketchUp's 3D Warehouse downloads, designs"),
-    ("materials", "Materials", "palette", "Pick a material, then click faces with the Paint tool"),
-    ("styles", "Styles", "brush", "Face style, edges, background"),
+    ("materials", "Materials", "panel-materials", "Pick a material, then click faces with the Paint tool"),
+    ("styles", "Styles", "panel-styles", "Face style, edges, background"),
     ("tags", "Tags", "tag", "Tags (layers): show, hide, lock and colour groups of things"),
     ("storeys", "Levels / Storeys", "floorplan", "Multi-storey floors and levels: active drawing height, visibility, "
                                                  "solo, floor slabs and duplicate level up"),
-    ("shadows", "Shadows", "shadow", "Sun and shadows for a place, day and time"),
-    ("fog", "Fog", "sun", "Atmospheric distance fog for the 3D view"),
-    ("scenes", "Scenes", "movie", "Saved views: add, update, rename, go to"),
-    ("display", "Display", "eyeglass", "What the 3D view shows: axes, ground, edges, section, points"),
-    ("soften", "Soften / Smooth", "sphere", "Hide fold edges and shade curved surfaces smoothly"),
-    ("modelinfo", "Model Info", "info-square-rounded", "Name, description, location, units and statistics"),
+    ("shadows", "Shadows", "panel-shadows", "Sun and shadows for a place, day and time"),
+    ("fog", "Fog", "panel-fog", "Atmospheric distance fog for the 3D view"),
+    ("scenes", "Scenes", "panel-scenes", "Saved views: add, update, rename, go to"),
+    ("display", "Display", "panel-display", "What the 3D view shows: axes, ground, edges, section, points"),
+    ("soften", "Soften / Smooth", "panel-soften", "Hide fold edges and shade curved surfaces smoothly"),
+    ("modelinfo", "Model Info", "panel-modelinfo", "Name, description, location, units and statistics"),
 )
 
 INSTRUCTOR = {  # tool -> (what it does, steps, keys)
@@ -226,7 +226,7 @@ class TrayPanels:
         # Scene is the first icon: it shares the right-hand column with the panels below it (one at a time)
         self.scene_act = QtGui.QAction("Scene", self, checkable=True, checked=True,
                                        toolTip="Scene: everything in the model, and the settings of what is selected")
-        self.scene_act.setProperty("tablerIcon", "list-tree")
+        self.scene_act.setProperty("tablerIcon", "panel-scene")
         self.scene_act.triggered.connect(self._scene_icon_clicked)
         group = QtGui.QActionGroup(self)
         group.setExclusionPolicy(QtGui.QActionGroup.ExclusionPolicy.ExclusiveOptional)

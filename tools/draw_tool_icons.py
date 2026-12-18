@@ -17,7 +17,7 @@ ROLES = dict(ink=(INK, 1), lead=(INK, 1), act=("#E8453C", 1), face=("#A8C8EE", 1
              face3=("#7FA8DA", 1), pencil=("#F7C531", 1), wood=("#EDC897", 1), rubber=("#F28BA2", 1),
              metal=("#B7C0CB", 1), glass=("#CDE9F8", 1), glove=("#FFFFFF", 1), paint=("#2F7DF6", 1),
              x=("#E8453C", 1), y=("#2FAE55", 1), z=("#3A78E8", 1), cut=("#F39A2E", .9), grip=("#2FAE55", 1),
-             tag=("#F7C531", 1))
+             tag=("#F7C531", 1), haze=("#FFFFFF", .8))
 
 
 # --- the parts of a drawing ---------------------------------------------------------------------------------------
@@ -72,9 +72,9 @@ def pencil(t="rotate(-45 12 12)"):
 def cube(x, y, s, red=False):
     """A small box, its top-left corner at (x, y), *s* wide; *red*: its outline red (a picked one)."""
     h = s / 2
-    parts = [FS(f"M{x} {y + h / 2}l{h} {-h / 2}l{h} {h / 2}l{-h} {h / 2}z", "face"),
-             FS(f"M{x} {y + h / 2}v{s * .9}l{h} {h / 2}v{-s * .9}z", "face2"),
-             FS(f"M{x + h} {y + h}v{s * .9}l{h} {-h / 2}v{-s * .9}z", "face3")]
+    parts = [FS(f"M{x} {y + h / 2}l{h} {-h / 2}l{h} {h / 2}l{-h} {h / 2}z", "face", 1),
+             FS(f"M{x} {y + h / 2}v{s * .9}l{h} {h / 2}v{-s * .9}z", "face2", 1),
+             FS(f"M{x + h} {y + h}v{s * .9}l{h} {-h / 2}v{-s * .9}z", "face3", 1)]
     if red:
         parts.append(S(f"M{x} {y + h / 2}l{h} {-h / 2}l{h} {h / 2}v{s * .9}l{-h} {h / 2}l{-h} {-h / 2}z", "act", 1.4))
     return G("", parts)
@@ -259,7 +259,7 @@ TOOLS = {
                           FS("M9.8 13.5v6l5 -2.5v-6z", "face3"), S("M19.5 1.5v6M16.5 4.5h6", "act", 2)],
 
     # the side panel buttons (ui/tray.py PANELS), 2026-12-18; their old plain files stay for the menus that use them
-    "panel-scene": [cube(6, 4.5, 5.5), F("M3 13.2h3.6v3.6h-3.6zM3 18.6h3.6v3.6h-3.6z", "face2"),
+    "panel-scene": [cube(3, 1.5, 7.5), F("M3 13.2h3.6v3.6h-3.6zM3 18.6h3.6v3.6h-3.6z", "face2"),
                     S("M14 7.5h7.5M9.5 15h12M9.5 20.4h9", "ink", 1.6)],
     "panel-entity": [FS(circ(12, 12, 9.3), "face2"), D(12, 7.4, 1.8, "glove"), S("M12 11v6.8", "glove", 2.8)],
     "panel-outliner": [S("M5.5 7v12.5h5M5.5 13h5", "ink", 1.4), FS("M3 2.5h5v5h-5z", "face2"),
@@ -267,7 +267,7 @@ TOOLS = {
                        S("M11 5h10M18 13h3.5M18 19.5h3.5", "ink", 1.4)],
     "panel-designs": [FS("M2.5 21.5v-4.5h4.7v-4.5h4.7v-4.5h4.7v-4.5h4.9v18z", "face"),
                       S("M3.5 14l15 -11.5", "act", 1.8), S("M6 12v-2M11 8.2v-2M16 4.4v-2", "act", 1.4)],
-    "panel-components": [cube(3, 11.5, 4.6), cube(12.2, 11.5, 4.6), cube(7.6, 2.5, 4.6, True)],
+    "panel-components": [cube(8.25, 1.5, 7.5, True), cube(3, 11.5, 7.5), cube(13.5, 11.5, 7.5)],
     "panel-instructor": [FS("M6 10.5v5c3.5 2.6 8.5 2.6 12 0v-5", "face"), FS("M12 3.5l10 4.6l-10 4.6l-10 -4.6z", "face2"),
                          S("M20 8.6v6.4", "pencil", 1.7), D(20, 15.6, 1.7, "pencil")],
     "panel-library": [FS("M3 10l9 -6l9 6v11.5h-18z", "face"), FS("M7.5 21.5v-7.5h9v7.5", "face2"),
@@ -280,8 +280,8 @@ TOOLS = {
                                             FS("M9.4 13.6h5.2v3c0 2.6 -1.5 5.4 -2.6 6.6c-1.1 -1.2 -2.6 -4 -2.6 -6.6z",
                                                "paint")])],
     "panel-shadows": [G("translate(24 0) scale(-1 1)", SUN_PARTS)],
-    "panel-fog": [FS("M4 20v-9h5v9zM10.5 20v-13h5.5v13zM17.5 20v-6h3.5v6z", "face"),
-                  S("M2 9.5h9M13 12.5h9M2 15.5h7M12 18.5h10M3 21.5h18", "glass", 2.2)],
+    "panel-fog": [FS("M3 21v-10h5v10zM10 21v-15h5v15zM17 21v-7h4v7z", "face"),
+                  F("M1.5 12.3h21v2.6h-21zM1.5 17.3h21v2.6h-21z", "haze")],
     "panel-scenes": [FS("M3 9h18v12h-18z", "face"), FS("M3 9l17.2 -3.6l-.7 -3.2l-17.2 3.6z", "glove"),
                      S("M7.3 4.9l2.6 3.2M12.3 3.8l2.6 3.2M17.2 2.8l2.4 3", "ink", 1.3), F("M10 12.2v6l5.2 -3z", "act")],
     "panel-display": [S("M3 13l1.2 -6h2.3M21 13l-1.2 -6h-2.3M10.8 13.6c.8 -.9 1.6 -.9 2.4 0", "ink", 1.5),

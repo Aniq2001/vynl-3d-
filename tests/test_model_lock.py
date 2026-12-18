@@ -107,12 +107,17 @@ def _menu_texts(monkeypatch, opener):
     """Run *opener* (which builds a QMenu and shows it) and return {text: action} of the menu it shows."""
     shown = {}
 
-    def fake_exec(menu, *a, **k):
-        shown.update({a.text(): a for a in menu.actions() if a.text()})
+    real = QtWidgets.QMenu
 
-    monkeypatch.setattr(QtWidgets.QMenu, "exec", fake_exec)
-    monkeypatch.setattr(QtWidgets.QMenu, "popup", fake_exec)
+    class Menu(real):  # shows nothing: notes what the menu offers
+        def exec(self, *a, **k):
+            shown.update({act.text(): act for act in self.actions() if act.text()})
+
+        popup = exec
+
+    monkeypatch.setattr(QtWidgets, "QMenu", Menu)
     opener()
+    monkeypatch.setattr(QtWidgets, "QMenu", real)
     return shown
 
 

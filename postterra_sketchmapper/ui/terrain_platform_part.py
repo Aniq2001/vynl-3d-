@@ -52,7 +52,7 @@ class TerrainPlatformPart:
     _tp_prj = None  # the design the record was read for
 
     def _install_terrain_platform(self) -> tuple:
-        act = add_tool(self, MODE, LABEL, HINT, STEPS, "su-sandbox")
+        act = add_tool(self, MODE, LABEL, HINT, STEPS, "terrain-platform")
         sandbox = getattr(self, "sandbox_menu", None)
         menu = sandbox if sandbox is not None else self._menu_named("Tools")
         acts = menu.actions()

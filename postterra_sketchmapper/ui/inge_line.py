@@ -1,0 +1,273 @@
+"""The Line tool on open ground as IngeTrazo's (a part of the main window, in ui/more_tools.PARTS). Our own code:
+IngeTrazo is GPL, only what its tool does on screen was looked at.
+
+Before, Line on open ground switched to the Polygon tool and nothing was kept until the shape closed. Now:
+
+* the tool stays **Line**; every click keeps **one more piece** at once (one undo step each), and the line goes on from
+  the new point;
+* a click on the **first point** closes the shape: the pieces become a **face** (a flat face, or a block when New
+  height is set, as a Polygon gave), one undo step; the next click starts a new line;
+* a click on the last point again does nothing; **Esc** or **Enter** ends the line (what was drawn stays);
+* **Ctrl+Z** while drawing takes the last piece back and the line goes on from the point before;
+* **Right / Left / Up** hold the next piece on the red / green / blue direction (the same arrow again lets go);
+* typed: a **length** (along the mouse; negative goes the other way) or **dx;dy;dz**.
+
+On a building's face the Line works as before (it splits the face: ui/facetools.py).
+"""
+from __future__ import annotations
+
+import numpy as np
+from PySide6 import QtCore
+from PySide6.QtCore import Qt
+
+from .. import cad, lines3d
+
+KEY_AXIS = {Qt.Key_Right: "x", Qt.Key_Left: "y", Qt.Key_Up: "z"}
+AXIS_WORD = {"x": "red", "y": "green", "z": "blue"}
+AXIS_RGB = {"x": "#e11d48", "y": "#16a34a", "z": "#2563eb", None: "#00e5ff"}
+START = "Line: click the start point · arrows hold an axis"
+NEXT = "Line: click the end point, or type the length and Enter · click the start to close it into a face"
+
+
+class IngeLine:
+    _il = None  # the line under way: {"project", "pts", "mid", "lock", "way"}
+
+    def _install_inge_line(self) -> tuple:
+        return [], {}
+
+    # ------------------------------------------------------------------ the hooks
+    def _cad_click(self, x, y, ctrl=False) -> bool:
+        if super()._cad_click(x, y, ctrl):
+            return True
+        if getattr(self, "click_mode", None) != "line" or self._face_draw is not None or self.is_presenting:
+            return False
+        self._il_forget_old()
+        if self._il is None:
+            hit = None if (self._in_plan(x, y) or not self.model_actors) else self._model_hit(x, y)
+            if not (hit is None or hit.get("bid") is None or self._is_ground_model_hit(hit)):
+                return False  # on a building's face: it splits the face (ui/facetools.py)
+        self._last_mouse = (x, y)
+        self._il_click(x, y)
+        return True
+
+    def _su_draw_move(self, x, y) -> bool:
+        if self._il is None or getattr(self, "click_mode", None) != "line":
+            return super()._su_draw_move(x, y)
+        self._il_forget_old()
+        if self._il is not None:
+            self._il_move(x, y)
+        return True
+
+    def _su_draw_typed(self, text) -> bool:
+        if self._il is None or getattr(self, "click_mode", None) != "line":
+            return super()._su_draw_typed(text)
+        try:
+            self._il_typed(str(text).strip())
+        except ValueError as e:
+            self.statusBar().showMessage(str(e))
+        return True
+
+    def _ext_finish(self) -> bool:
+        if self._il is not None and getattr(self, "click_mode", None) == "line":
+            self._il_end("The line ends here · click to start another")
+            return True
+        return super()._ext_finish()
+
+    def escape_pressed(self):
+        if self._il is not None and getattr(self, "click_mode", None) == "line":
+            self._il_end("The line ends here · what was drawn stays")
+            return
+        super().escape_pressed()
+
+    def _tool_busy(self) -> bool:
+        return bool(super()._tool_busy() or self._il is not None)
+
+    def _cut_interrupted(self) -> bool:
+        if super()._cut_interrupted():
+            return True
+        st = self._il
+        if st is None:
+            return False
+        if st["project"] is not self.project:
+            self._il_drop()
+            return False
+        if len(st["pts"]) > 1:  # the last piece back: the line goes on from the point before
+            self.project.undo()
+            st["pts"].pop()
+            st["way"], st["lock"] = None, None
+            self._after_model_change(select=[])
+            if len(st["pts"]) == 1:
+                st["mid"] = None
+            self._il_show()
+            QtCore.QTimer.singleShot(0, self, lambda: self.statusBar().showMessage(
+                "The last piece was taken back · the line goes on from the point before"))
+        else:
+            self._il_drop()
+            QtCore.QTimer.singleShot(0, self, lambda: self.statusBar().showMessage("The start point was let go"))
+        return True
+
+    def arrow_lock(self, key) -> bool:
+        st = self._il
+        if st is None or getattr(self, "click_mode", None) != "line" or key not in KEY_AXIS:
+            return super().arrow_lock(key)
+        axis = KEY_AXIS[key]
+        st["lock"] = None if st["lock"] == axis else axis
+        self.statusBar().showMessage("The line goes any way" if st["lock"] is None
+                                     else f"Held on the {AXIS_WORD[axis]} axis · the same arrow again lets go")
+        if self._last_mouse is not None:
+            self._il_move(*self._last_mouse)
+        return True
+
+    def _su_tools_mode_changed(self, mode):
+        super()._su_tools_mode_changed(mode)
+        if mode != "line" and self._il is not None:
+            self._il = None  # what was drawn stays
+        if mode == "line":
+            self._hint(START)
+
+    # ------------------------------------------------------------------ the line
+    def _il_forget_old(self):
+        if self._il is not None and self._il["project"] is not self.project:
+            self._il_drop()
+
+    def _il_drop(self):
+        self._il = None
+        self._cancel_drawing()
+
+    def _il_point(self, x, y):
+        """(point, axis or None, closes the shape?) under the mouse, from the last point."""
+        st = self._il
+        pts = [] if st is None else st["pts"]
+        base = pts[-1] if pts else None
+        lock = None if st is None else st["lock"]
+        if base is not None and lock is not None:
+            from ..modeling import line_ray_param
+
+            u = np.eye(3)[{"x": 0, "y": 1, "z": 2}[lock]]
+            eye, way = self._display_ray(x, y)
+            return base + u * self._md_stepped(line_ray_param(base, u, eye, way)), lock, False
+        got = self._md_point(x, y, base, pts)
+        if got is None:
+            return None
+        p, axis, closes = got
+        if base is None:  # the start goes on the ground (or a ground photo) under the mouse
+            p = np.array([p[0], p[1], self._flat_z((p[0], p[1])) if abs(p[2] - self.project.ground_z()) < 0.02
+                          else p[2]], float)
+        return np.asarray(p, float), axis, bool(closes)
+
+    def _il_click(self, x, y):
+        got = self._il_point(x, y)
+        if got is None:
+            self._hint("Click on the ground, a building or a model")
+            return
+        p, _axis, closes = got
+        if self._il is None:
+            self._il = {"project": self.project, "pts": [p], "mid": None, "lock": None, "way": None}
+            self._hint(NEXT)
+            self._il_show()
+            return
+        if closes:
+            self._il_close()
+            return
+        if np.linalg.norm(p - self._il["pts"][-1]) < 1e-4:
+            return  # the last point again: nothing (no piece of no length)
+        self._il_add(p)
+
+    def _il_add(self, p):
+        """One more piece, kept at once (one undo step)."""
+        st = self._il
+        prj = self.project
+        pts = st["pts"] + [np.asarray(p, float)]
+        before = len(prj._undo)
+        old = st["mid"] if st["mid"] is not None and prj.model(st["mid"]) is not None else None
+        prj.checkpoint()
+        if old is not None:
+            prj.remove_models([old])
+        m = lines3d.add_lines(prj, [(np.array(pts), False)])
+        del prj._undo[before + 1:]  # one step: the piece
+        st["pts"], st["mid"], st["lock"] = pts, m.id, None
+        self._after_model_change(select=[])
+        self._il_show()
+        size = float(np.linalg.norm(pts[-1] - pts[-2]))
+        self.statusBar().showMessage(f"Line {self._md_len(size)} · {len(pts) - 1} piece"
+                                     f"{'s' if len(pts) > 2 else ''} · click the start to close it into a face")
+
+    def _il_close(self):
+        """The click on the start: the pieces become a face (one undo step); the next click starts a new line."""
+        from shapely.geometry import Polygon
+
+        st = self._il
+        prj = self.project
+        pts = np.asarray(st["pts"], float)
+        flat = float(np.ptp(pts[:, 2])) < 1e-3
+        poly = Polygon(pts[:, :2]).buffer(0) if flat else None
+        if flat and (not isinstance(poly, Polygon) or poly.area < 0.01):
+            self._hint("That shape crosses itself · go on, or Esc")
+            return
+        before = len(prj._undo)
+        prj.checkpoint()
+        if st["mid"] is not None and prj.model(st["mid"]) is not None:
+            prj.remove_models([st["mid"]])
+        self._il = None
+        self._cancel_drawing()
+        if flat:
+            ok = self._create_building(poly)
+        else:
+            self._pd_finish(pts, True)
+            ok = True
+        if ok:
+            del prj._undo[before + 1:]  # one step: the face
+        else:
+            prj.undo()
+            del prj._redo[-1:]
+        self._hint(START)
+
+    def _il_end(self, text):
+        self._il_drop()
+        self.statusBar().showMessage(text)
+        self._hint(START)
+
+    def _il_move(self, x, y):
+        st = self._il
+        got = self._il_point(x, y)
+        if got is None:
+            return
+        p, axis, closes = got
+        last = st["pts"][-1]
+        if np.linalg.norm(p - last) < 1e-6:
+            return
+        st["way"] = (p - last) / np.linalg.norm(p - last)
+        self._il_show(p, axis, closes)
+
+    def _il_show(self, to=None, axis=None, closes=False):
+        pts = self._il["pts"]
+        last = pts[-1]
+        if to is None:
+            self._show_preview([np.array([last, last])], [last], [""])
+            return
+        size = float(np.linalg.norm(to - last))
+        word = "Close" if closes else (f"on the {AXIS_WORD[axis]} axis" if axis in AXIS_WORD else "")
+        self._show_preview([np.array([last, to])], [(to + last) / 2.0],
+                           [self._md_len(size) + (f" · {word}" if word else "")],
+                           active_line=[np.array([last, to])], active_color=AXIS_RGB.get(axis, AXIS_RGB[None]))
+
+    def _il_typed(self, text):
+        st = self._il
+        body = text.replace(" ", ";") if text.count(" ") == 2 and ";" not in text else text
+        if body.count(";") == 2:  # dx;dy;dz from the last point
+            d = np.array([cad.parse_length(v) for v in body.split(";")], float)
+            p = st["pts"][-1] + d
+        elif ";" in body or "," in body:
+            raise ValueError("Type a length, or dx;dy;dz")
+        else:
+            size = cad.parse_length(body)
+            if st["way"] is None:
+                raise ValueError("Move the mouse to show which way, then type the length")
+            if abs(size) < 1e-4:
+                raise ValueError("Type a length of more than 0")
+            p = st["pts"][-1] + st["way"] * size
+        self.cmd_bar.log(f"Line: {text}")
+        if len(st["pts"]) > 2 and np.linalg.norm(p - st["pts"][0]) < 1e-4:
+            self._il_close()
+        else:
+            self._il_add(p)

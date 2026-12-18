@@ -16,7 +16,7 @@ def win(qapp, tmp_path, monkeypatch):
     w = gui.MainWindow()  # (ui/more_tools.py gives it the Guide Point tool)
     w.synchronous = True
     w._may_close = lambda *a: True
-    w._gp_specs, w._gp_runs = ([s for s in w._more_specs if s[0] in ('guidepoint',)], {n: r for word, (n, r) in w._more_runners.items() if word == n and n in ('guidepoint',)})
+    w._gpt_specs, w._gpt_runs = ([s for s in w._more_specs if s[0] in ('guidepoint',)], {n: r for word, (n, r) in w._more_runners.items() if word == n and n in ('guidepoint',)})
     yield w
     w._may_close = lambda *a: True
     w.close()
@@ -67,7 +67,7 @@ def test_the_tool_is_installed(win):
     assert win.tool_labels[gpp.MODE] == "Guide Point"
     acts = win._menu_named("Tools").actions()
     assert acts[acts.index(win.tool_actions["tape"]) + 1] is act  # just after the Measure tool
-    assert [s[0] for s in win._gp_specs] == [gpp.MODE] and gpp.MODE in win._gp_runs
+    assert [s[0] for s in win._gpt_specs] == [gpp.MODE] and gpp.MODE in win._gpt_runs
     win._tool_chosen(gpp.MODE)
     assert win.click_mode == gpp.MODE and act.isChecked()
 
@@ -119,8 +119,8 @@ def test_the_real_mouse_moves_shows_the_snap_and_clicks(win, house):
     at = px(win, (10, 8, 6))
     event(win, "MouseMoveEvent", at)
     win._hover_update_paced(*at)  # (the window paces its moves)
-    assert win._gp_at is not None and win._gp_at[0] == pytest.approx([10, 8, 6], abs=1e-6)
-    assert win._gp_at[1] == "Endpoint" and "preview" in win.plotter.actors
+    assert win._gpt_at is not None and win._gpt_at[0] == pytest.approx([10, 8, 6], abs=1e-6)
+    assert win._gpt_at[1] == "Endpoint" and "preview" in win.plotter.actors
     assert win._pp_last is not None and win._pp_last.kind == "endpoint"  # the snap's own dot stays shown
     event(win, "LeftButtonPressEvent", at)
     event(win, "LeftButtonReleaseEvent", at)
@@ -146,7 +146,7 @@ def test_typed_points_exact_and_from_the_last(win, house):
     assert len(gpts(win)) == 3
     assert not win._su_draw_typed("line")  # not a point: left for the command line
     assert win._su_draw_typed("a,b") and len(gpts(win)) == 3  # meant as a point but unreadable: only a hint
-    assert win._gp_runs[gpp.MODE]("1,1,1") and gpts(win)[-1] == pytest.approx([1, 1, 1])  # GUIDEPOINT 1,1,1
+    assert win._gpt_runs[gpp.MODE]("1,1,1") and gpts(win)[-1] == pytest.approx([1, 1, 1])  # GUIDEPOINT 1,1,1
 
 
 def test_at_needs_a_last_point(win):

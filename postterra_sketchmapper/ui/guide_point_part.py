@@ -46,7 +46,7 @@ def typed_point(text, last, ground_z=0.0):
 
 
 class GuidePointPart:
-    _gp_at = None  # (point, what it snapped to) under the mouse
+    _gpt_at = None  # (point, what it snapped to) under the mouse
 
     def _install_guide_point(self) -> tuple:
         act = add_tool(self, MODE, LABEL, HINT, STEPS, ICON)
@@ -66,20 +66,20 @@ class GuidePointPart:
             MODE: run}
 
     # ------------------------------------------------------------------ the point
-    def _gp_ground_z(self) -> float:
+    def _gpt_ground_z(self) -> float:
         prj = self.project
         return float(prj.ground_z()) if hasattr(prj, "ground_z") else 0.0
 
-    def _gp_last(self):
+    def _gpt_last(self):
         """The point @ counts from: the last guide point, else the command line's last point."""
         pts = getattr(self.project, "guide_points", None) or ()
         if len(pts):
             return np.asarray(pts[-1], float)[:3]
         last = getattr(self, "_last_pt", None)
         return None if last is None else np.array([*last[:2], last[2] if len(last) > 2 and last[2] is not None
-                                                   else self._gp_ground_z()], float)
+                                                   else self._gpt_ground_z()], float)
 
-    def _gp_point(self, x, y, show=True):
+    def _gpt_point(self, x, y, show=True):
         """(point, what it is) where a click at (x, y) leaves the guide point: the 3D snap (corners, midpoints, centres,
         guides and their crossings, faces), else the face under the mouse, else the ground (its own snaps)."""
         actors = list(getattr(self, "model_actors", ()) or []) + list(getattr(self, "sticker_actors", {}).values())
@@ -121,7 +121,7 @@ class GuidePointPart:
 
     def place_guide_point_typed(self, text) -> bool:
         try:
-            q = typed_point(text, self._gp_last(), self._gp_ground_z())
+            q = typed_point(text, self._gpt_last(), self._gpt_ground_z())
         except cad.CadInputError as e:
             self._hint(str(e))
             return False
@@ -130,22 +130,22 @@ class GuidePointPart:
             return False
         return self.place_guide_point(q, "typed")
 
-    def _gp_show(self, x, y):
+    def _gpt_show(self, x, y):
         """The point the click would leave: a cross there, its coordinates, and the snap's own dot and name."""
-        p, what = self._gp_point(x, y)
-        self._gp_at = None if p is None else (p, what)
+        p, what = self._gpt_point(x, y)
+        self._gpt_at = None if p is None else (p, what)
         if p is None:
             self.plotter.remove_actor("preview", render=False)
             self.plotter.remove_actor("preview_label", render=False)
             self._preview_kept = None
             return
-        r = SIZE_PX * self._gp_metres_per_px(p)
+        r = SIZE_PX * self._gpt_metres_per_px(p)
         cross = [np.vstack([p - v, p + v]) for v in np.eye(3) * r]
         self._show_preview(cross, [p], [cad.format_point(p)], color=PREVIEW, label_color="#86198f")
         self.statusBar().showMessage(f"Guide Point: {what} · {cad.format_point(p)} · click to leave it, "
                                      "or type x,y,z")
 
-    def _gp_metres_per_px(self, p) -> float:
+    def _gpt_metres_per_px(self, p) -> float:
         """About how many metres one pixel of the view is at *p* (only the cross's size)."""
         try:
             ren = self.plotter.renderer
@@ -161,29 +161,29 @@ class GuidePointPart:
         return float(mpp) if np.isfinite(mpp) and mpp > 0 else 0.02
 
     # ------------------------------------------------------------------ the window's hooks
-    def _gp_click(self, x, y) -> bool:
-        p, what = self._gp_point(x, y, show=False)
+    def _gpt_click(self, x, y) -> bool:
+        p, what = self._gpt_point(x, y, show=False)
         if p is None:
             self._hint("Point at the model or the ground")
             return True
         self.place_guide_point(p, what)
-        self._gp_show(x, y)
+        self._gpt_show(x, y)
         return True
 
     def _cad_click(self, x, y, ctrl=False) -> bool:
         if super()._cad_click(x, y, ctrl):
             return True
-        return self.click_mode == MODE and self._gp_click(x, y)
+        return self.click_mode == MODE and self._gpt_click(x, y)
 
     def _su_draw_click(self, x, y) -> bool:
         if self.click_mode != MODE:
             return super()._su_draw_click(x, y)
-        return self._gp_click(x, y)
+        return self._gpt_click(x, y)
 
     def _su_draw_move(self, x, y) -> bool:
         if self.click_mode != MODE:
             return super()._su_draw_move(x, y)
-        self._gp_show(x, y)
+        self._gpt_show(x, y)
         return True
 
     def _pp_hover(self, x, y):
@@ -195,7 +195,7 @@ class GuidePointPart:
         if self.click_mode != MODE:
             return super()._su_draw_typed(text)
         try:
-            q = typed_point(text, self._gp_last(), self._gp_ground_z())
+            q = typed_point(text, self._gpt_last(), self._gpt_ground_z())
         except cad.CadInputError as e:
             self._hint(str(e))
             return True
@@ -206,7 +206,7 @@ class GuidePointPart:
 
     def _su_tools_mode_changed(self, mode):
         super()._su_tools_mode_changed(mode)
-        self._gp_at = None
+        self._gpt_at = None
 
     def _ext_finish(self) -> bool:
         if super()._ext_finish():

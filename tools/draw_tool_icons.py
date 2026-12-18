@@ -21,9 +21,9 @@ ROLES = dict(ink=(INK, 1), lead=(INK, 1), act=("#E8453C", 1), face=("#A8C8EE", 1
 
 
 # --- the parts of a drawing ---------------------------------------------------------------------------------------
-def S(d, role="ink", w=None, dash=""):
+def S(d, role="ink", w=None, dash="", cap=""):
     """A line."""
-    return ("S", d, role, w, dash)
+    return ("S", d, role, w, dash, cap)
 
 
 def F(d, role):
@@ -219,6 +219,18 @@ TOOLS = {
     "su-solid-tools": [FS(circ(8.5, 12, 6.3), "face"), FS(circ(15.5, 12, 6.3), "face"),
                        F("M12 6.8a6.3 6.3 0 0 1 0 10.4a6.3 6.3 0 0 1 0 -10.4z", "face2"),
                        S(circ(8.5, 12, 6.3)), S(circ(15.5, 12, 6.3))],
+    # added 2026-12-18 for Fillet, Guide Point, GeoPath and Terrain platform
+    "fillet": [FS("M3 21V5h9a9 9 0 0 1 9 9v7z", "face"), S("M12 5h9v9", "ink", 1.2, "2 1.8"),
+               S("M12 5a9 9 0 0 1 9 9", "act", 2.3), D(12, 5, 2), D(21, 14, 2)],
+    "guide-point": [S("M3.5 20.5l8.5 -8.5", "ink", 1.5, "2.4 2"), D(3.5, 20.5, 2.1, "ink"),
+                    S("M15.5 3v11M10 8.5h11", "act", 2.1), D(15.5, 8.5, 1.7, "ink")],
+    "geopath": [FS("M2 5l6.5 -2.5l7 2.5l6.5 -2.5v16.5l-6.5 2.5l-7 -2.5l-6.5 2.5z", "glass"),
+                S("M8.5 2.5v16.5M15.5 5v16.5", "ink", .9),
+                S("M2 17c4.5 0 5.5 -8.5 10.5 -8.5s5 4.5 9.5 3.5", "ink", 6.6, "", "butt"),
+                S("M2 17c4.5 0 5.5 -8.5 10.5 -8.5s5 4.5 9.5 3.5", "metal", 4.2, "", "butt"),
+                S("M2 17c4.5 0 5.5 -8.5 10.5 -8.5s5 4.5 9.5 3.5", "pencil", 1.2, "2 1.8", "butt")],
+    "terrain-platform": [FS("M2 20V11.5c2 -2.5 4 -3.8 6 -3.5L10.5 14h4.5L17.5 8.5c1.8 -.4 3.3 .6 4.5 2.3V20z", "y"),
+                         S("M8 8c3 -.7 6 -.7 9.5 .5", "ink", 1.1, "2 1.6"), S("M10.5 14h4.5", "act", 2.6)],
 }
 
 
@@ -233,11 +245,12 @@ def render(parts) -> str:
             fill = f'<path d="{part[1]}" fill="{colour}"' + (f' fill-opacity="{alpha}"' if alpha < 1 else "")
             out.append(fill + (f' stroke="{INK}" stroke-width="{part[3] or W}"/>' if kind == "FS" else ' stroke="none"/>'))
         else:
-            _, d, role, w, dash = part
+            _, d, role, w, dash, cap = part
             colour = ROLES[role][0]
             w = w or (WA if role != "ink" else W)
             out.append(f'<path d="{d}" stroke="{colour}" stroke-width="{w}"'
-                       + (f' stroke-dasharray="{dash}"' if dash else "") + "/>")
+                       + (f' stroke-dasharray="{dash}"' if dash else "")
+                       + (f' stroke-linecap="{cap}"' if cap else "") + "/>")
     return "".join(out)
 
 

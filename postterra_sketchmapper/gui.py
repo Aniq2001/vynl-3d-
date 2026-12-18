@@ -4671,6 +4671,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
     def _refresh_scene_tree(self):
         if hasattr(self, "_tree_timer"):
             self._tree_timer.stop()
+        if hasattr(self, "_map_timer"):  # a photo locked, unlocked or hidden: the map under it looks again
+            self.map_follow()
         if getattr(self, "_show_hidden_objects", False):  # View > Hidden Objects follows every change
             self._supro_render_hidden_ghosts()
             self.plotter.render()
@@ -4939,6 +4941,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                            lambda: (self.set_model_hidden(mid, mid not in self.hidden_models), self._tree_timer.start()))
             menu.addAction("Rename", lambda: self.scene_tree.editItem(item, 0))
             self._model_lock_action(menu, [mid])  # Lock / Unlock (ui/cadtools.py)
+            self._map_round_photo_action(menu, [mid])  # a photo locked in its place: its map (ui/maplayer.py)
             m = self.project.model(mid)
             if (m is not None and sum(1 for p in m.parts if len(p.faces)) > 1
                     and self.project.owner_of("model", mid) == self.edit_context):

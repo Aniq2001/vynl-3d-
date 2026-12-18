@@ -2377,6 +2377,8 @@ class CadTools:
         self._sync_model_box()
         if hasattr(self, "render_photo_grips"):
             self.render_photo_grips()
+        if hasattr(self, "_map_timer"):  # a hidden photo isn't the map any more (ui/maplayer.py)
+            self.map_follow()
 
     # ---- layers
     def _build_layers_box(self):

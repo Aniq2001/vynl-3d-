@@ -5609,6 +5609,8 @@ class MainWindow(MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, Fa
             and getattr(self, "_axes_pick", None) is None
             and getattr(self, "_placing", None) is None
         ):
+            if self.click_mode == "paint" and hasattr(self, "_paint_hover"):
+                self._paint_hover(x, y)  # the face a click would paint (ui/inge_paint.py)
             return
         if self.synchronous:
             self._hover_update_paced(x, y)

@@ -17,7 +17,7 @@ from shapely.geometry import Point, Polygon, box
 
 from postterra_sketchmapper import (export_nodes, fbx_export, ifc_export, section_export, svg_import, web_export)
 from postterra_sketchmapper.loaders import MeshPart
-from postterra_sketchmapper.project import ModelObject, Project, SurfaceTexture
+from postterra_sketchmapper.project import OLD_COLORS, ModelObject, Project, SurfaceTexture
 from postterra_sketchmapper.roofs import RoofSpec
 
 UGLY = "Café's \"東京\" \\ 🏠 </script><b>&amp;"
@@ -436,6 +436,7 @@ def _p70(n):
 
 
 def test_fbx_read_back(design, tmp_path):
+    design.colors = dict(OLD_COLORS)  # walls, roof and underside each a material of their own
     img = np.zeros((4, 4, 4), np.uint8)
     img[..., 3] = 255
     img[0, 0] = (255, 0, 0, 0)

@@ -9,7 +9,7 @@ from PIL import Image
 from PySide6 import QtGui
 from shapely.geometry import LineString, box
 
-from postterra_sketchmapper.project import Project
+from postterra_sketchmapper.project import OLD_COLORS, Project
 from postterra_sketchmapper.sheets import block, dxfout, hatches, kinds, layout, model, paint, pictures, settings, tables
 from postterra_sketchmapper.sheets.drawing import Fill, Line, Picture, Text
 from postterra_sketchmapper.sheets.model import Sheet, ViewSpec
@@ -110,6 +110,7 @@ def test_a_saved_view_gives_its_camera():
 
 def test_a_picture_of_the_model_is_drawn_off_the_screen_in_its_colours(tmp_path):
     prj = design_gable()
+    prj.colors = dict(OLD_COLORS)  # (a new block is white: no colour to see)
     spec = ViewSpec("view3d", 100, options={"camera": camera((30, -20, 14)), "projection": "parallel", "draw": "both"})
     res = kinds.build_view(prj, spec)
     pic = next(p for p in res.drawing.prims if isinstance(p, Picture))

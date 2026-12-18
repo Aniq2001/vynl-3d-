@@ -2,6 +2,8 @@
 name = "postterra-sketchmapper"
 version = "0.1.0"
 description = "PostTerra SketchMapper: a 3D modeller with drafting tools, model import/export, stickers and textures"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = [
     "numpy",

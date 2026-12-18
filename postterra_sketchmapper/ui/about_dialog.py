@@ -23,7 +23,12 @@ def about_html() -> str:
         f"<tr><td>{escape(name)}</td><td>{escape(licence)}</td>"
         f'<td><a href="{escape(_link(where), quote=True)}">licence</a></td></tr>'
         for name, licence, where in open_source.PARTS)
+    gpl = escape(_link("file:" + open_source.LICENSE_FILE), quote=True)
     return (f"<h2>PostTerra SketchMapper</h2><p>Version {escape(feedback.app_version())}</p><p>Made by PostTerra.</p>"
+            f"<p>{escape(open_source.COPYRIGHT)}<br>PostTerra SketchMapper is free software: you can share it and "
+            f"change it under the terms of the GNU General Public License, version 3 or (at your choice) any later "
+            f'version (<a href="{gpl}">GPL-3.0-or-later</a>). It comes WITHOUT ANY WARRANTY. Its full source code '
+            f"is available from PostTerra.</p>"
             f"<h3>Open-source parts</h3>"
             f'<table cellspacing="0" cellpadding="4"><tr><th align="left">Part</th><th align="left">Licence</th>'
             f"<th></th></tr>{rows}</table>")

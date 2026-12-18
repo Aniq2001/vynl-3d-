@@ -10,6 +10,17 @@ Earth KMZ, Esri File Geodatabase, Scene Layer Package), keep things on **layers*
 and textures** that wrap round the buildings like vinyl.
 Its tools are made from scratch to work in a familiar way; no code or files come from SketchUp or AutoCAD.
 
+## Licence
+
+PostTerra SketchMapper is free software: you can redistribute it and/or modify it under the terms of the GNU General
+Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any
+later version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) (GPL-3.0-or-later).
+
+Copyright (C) 2026 PostTerra. Parts taken from other projects keep their own copyright and licence lines; Help ›
+About lists them (postterra_sketchmapper/open_source.py). GPL-3.0 code, such as IngeTrazo's, may be used from
+2026-12-18: keep its `SPDX-License-Identifier` and `Copyright` lines and say what was changed.
+
 ## Install and run
 
 ```

@@ -5,6 +5,11 @@ Background: research on SketchCraft (MIT), IngeTrazo (GPL-3.0) and OpenSKP (MIT)
 own code. Permissive open-source code may be used when it helps, with its licence file added. GPL code is never
 copied; from IngeTrazo we take ideas only.
 
+**Changed 2026-12-18 by the owner ("Make it open source"):** SketchMapper is now GPL-3.0-or-later (LICENSE). GPL-3.0
+code, IngeTrazo's included, may now be copied or ported: keep its `SPDX-License-Identifier` and `Copyright` lines,
+add a "Changed for PostTerra SketchMapper" line, and list it in `postterra_sketchmapper/open_source.py`. The
+"nothing from IngeTrazo" rule below no longer holds.
+
 ## Why
 
 PostTerra is a survey company. SketchMapper is its SketchUp-like modeller that puts designs on the map. The two

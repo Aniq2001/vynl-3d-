@@ -417,8 +417,9 @@ class Batch5Part:
             from .sketchup_tools import TEXT_DEFAULTS
 
             right, up = text_axes(normal, screen_right)
-            b5.remember_text(self.project, m.id, dict(TEXT_DEFAULTS, **(settings or self.t3d)),
-                             np.asarray(pos, float) + np.cross(right, up) * 0.005, right, up)
+            s = dict(TEXT_DEFAULTS, **(settings or self.t3d))
+            lift = 0.005 if float(s["depth"]) <= 0 else 0.0  # (as place_3d_text: back flush, flat just off)
+            b5.remember_text(self.project, m.id, s, np.asarray(pos, float) + np.cross(right, up) * lift, right, up)
         return m
 
     def edit_3d_text(self, settings=None) -> bool:

@@ -96,8 +96,8 @@ LATHE_COLOURS = {"dome": (205, 168, 84), "onion": (205, 168, 84), "finial": (205
                  "column": (238, 234, 226), "drum": (226, 220, 206)}
 LATHE_RADIUS = {"dome": 3.0, "onion": 2.0, "spire": 1.5, "column": 0.25, "drum": 3.0, "finial": 0.3}
 FIT_TO_ROOF = ("dome", "onion", "spire", "drum")
-TEXT_DEFAULTS = {"text": "PostTerra", "family": "Arial", "bold": False, "italic": False, "align": "left",
-                 "height": 1.0, "depth": 0.2, "colour": (44, 48, 56)}
+TEXT_DEFAULTS = {"text": "PostTerra", "family": "Arial", "bold": True, "italic": False, "align": "left",
+                 "height": 0.25, "depth": 0.05, "colour": (44, 48, 56)}  # IngeTrazo's: bold, 25 cm high, 5 cm deep
 WALK_SPEED = 0.04  # m/s for each pixel the mouse is above (or below) where it was pressed
 TURN_SPEED = 0.5  # degrees/s for each pixel to the side
 LOOK_DEGREES = 0.25  # degrees per pixel dragged in Look Around
@@ -235,57 +235,76 @@ def _lathe_outline(pts):
 
 # ---------------------------------------------------------------------------------------------- 3D Text box
 class Text3DDialog(QtWidgets.QDialog):
-    """SketchUp's Place 3D Text box."""
+    """The 3D Text box, as IngeTrazo's: one line of text shown in the font chosen, Font, Bold, Italic, Height and
+    Extruded (lengths: "0.25", "25cm", "10'"; Extruded 0 leaves flat letters). Align and colour are kept from before."""
 
     def __init__(self, parent, settings):
         super().__init__(parent)
         self.setWindowTitle("3D Text")
         s = dict(TEXT_DEFAULTS, **(settings or {}))
+        self._kept = {"align": s.get("align", "left"), "colour": tuple(s["colour"])}
+        self.colour = tuple(s["colour"])
         lay = QtWidgets.QVBoxLayout(self)
-        self.text = QtWidgets.QPlainTextEdit(s["text"])
-        self.text.setPlaceholderText("Enter text")
-        self.text.setFixedHeight(80)
-        lay.addWidget(self.text)
         form = QtWidgets.QFormLayout()
-        row = QtWidgets.QHBoxLayout()
+        self.text = QtWidgets.QLineEdit(" ".join(str(s["text"]).split()))
+        self.text.setPlaceholderText("Enter text")
+        form.addRow("Text", self.text)
         self.font_box = QtWidgets.QFontComboBox()
         self.font_box.setCurrentFont(QtGui.QFont(s["family"]))
+        form.addRow("Font", self.font_box)
+        row = QtWidgets.QHBoxLayout()
         self.bold = QtWidgets.QCheckBox("Bold", checked=bool(s["bold"]))
         self.italic = QtWidgets.QCheckBox("Italic", checked=bool(s["italic"]))
-        row.addWidget(self.font_box, 1)
         row.addWidget(self.bold)
         row.addWidget(self.italic)
-        form.addRow("Font", row)
-        self.align = QtWidgets.QComboBox()
-        for key in ("left", "center", "right"):
-            self.align.addItem(key.title() if key != "center" else "Centre", key)
-        self.align.setCurrentIndex(max(self.align.findData(s["align"]), 0))
-        form.addRow("Align", self.align)
-        self.height_box = QtWidgets.QDoubleSpinBox(decimals=2, minimum=0.01, maximum=500.0, singleStep=0.1, suffix=" m")
-        self.height_box.setValue(float(s["height"]))
+        row.addStretch(1)
+        form.addRow("", row)
+        self.height_box = QtWidgets.QLineEdit(f"{float(s['height']):g}")
+        self.height_box.setToolTip("The letters' height: 0.25, 25cm, 10\" ...")
         form.addRow("Height", self.height_box)
-        row = QtWidgets.QHBoxLayout()
-        self.extruded = QtWidgets.QCheckBox("Extruded", checked=float(s["depth"]) > 0)
-        self.depth = QtWidgets.QDoubleSpinBox(decimals=2, minimum=0.01, maximum=100.0, singleStep=0.05, suffix=" m")
-        self.depth.setValue(float(s["depth"]) if float(s["depth"]) > 0 else 0.2)
-        self.extruded.toggled.connect(self.depth.setEnabled)
-        self.depth.setEnabled(self.extruded.isChecked())
-        row.addWidget(self.extruded)
-        row.addWidget(self.depth, 1)
-        form.addRow("Form", row)
+        self.depth = QtWidgets.QLineEdit(f"{max(float(s['depth']), 0.0):g}")
+        self.depth.setToolTip("0 leaves flat faces (no extrusion)")
+        form.addRow("Extruded", self.depth)
         lay.addLayout(form)
-        self.colour = tuple(s["colour"])
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
-        place = buttons.addButton("Place", QtWidgets.QDialogButtonBox.AcceptRole)
+        self.ok_button = place = buttons.addButton("Place", QtWidgets.QDialogButtonBox.AcceptRole)
         place.setDefault(True)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         lay.addWidget(buttons)
+        for w in (self.text, self.height_box, self.depth):
+            w.textChanged.connect(self._check)
+        for w in (self.bold, self.italic):
+            w.toggled.connect(self._check)
+        self.font_box.currentFontChanged.connect(self._check)
+        self._check()
+
+    @staticmethod
+    def _length(text):
+        from .. import cad
+
+        try:
+            return float(cad.parse_length(str(text).strip()))
+        except (cad.CadInputError, ValueError, TypeError):
+            return None
+
+    def _check(self, *_):
+        f = QtGui.QFont(self.font_box.currentFont())
+        f.setBold(self.bold.isChecked())
+        f.setItalic(self.italic.isChecked())
+        f.setPointSizeF(max(QtWidgets.QApplication.font().pointSizeF(), 8.0) * 1.4)
+        self.text.setFont(f)  # the text shown in the font chosen, a bit larger
+        h, d = self._length(self.height_box.text()), self._length(self.depth.text())
+        ok_h, ok_d = h is not None and h >= 0.001, d is not None and d >= 0.0
+        for w, ok in ((self.height_box, ok_h), (self.depth, ok_d)):
+            w.setStyleSheet("" if ok else "color: #c0392b;")
+        self.ok_button.setEnabled(ok_h and ok_d)
 
     def settings(self) -> dict:
-        return {"text": self.text.toPlainText(), "family": self.font_box.currentFont().family(),
-                "bold": self.bold.isChecked(), "italic": self.italic.isChecked(), "align": self.align.currentData(),
-                "height": self.height_box.value(), "depth": self.depth.value() if self.extruded.isChecked() else 0.0,
+        h, d = self._length(self.height_box.text()), self._length(self.depth.text())
+        return {"text": self.text.text(), "family": self.font_box.currentFont().family(),
+                "bold": self.bold.isChecked(), "italic": self.italic.isChecked(), "align": self._kept["align"],
+                "height": max(h if h is not None else 0.25, 0.001), "depth": max(d if d is not None else 0.0, 0.0),
                 "colour": self.colour}
 
 
@@ -738,7 +757,7 @@ class SketchUpTools(FollowMeOwn, SandboxTools):
         V, F = ss.text_mesh(polys, float(s["depth"]))
         right, up = text_axes(normal, screen_right)
         n = np.cross(right, up)
-        origin = np.asarray(pos, float) + n * 0.005  # just off the face: no flicker
+        origin = np.asarray(pos, float) + n * (0.005 if float(s["depth"]) <= 0 else 0.0)  # back flush; flat: just off
         Vw = ss.transform(V, ss.place_matrix(origin, right, up))
         label = " ".join(s["text"].split())
         name = f"3D Text '{label[:24]}{'…' if len(label) > 24 else ''}'"

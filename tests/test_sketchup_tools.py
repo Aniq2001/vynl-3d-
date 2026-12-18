@@ -99,14 +99,17 @@ def test_profile_icons_draw(qapp):
 
 
 def test_the_3d_text_box_gives_back_its_settings(qapp):
+    """IngeTrazo's box (ui/inge_text3d.py): one line, lengths typed, Extruded 0 = flat; align and colour kept."""
     s = {"text": "Line one\nLine two", "family": "Arial", "bold": True, "italic": False, "align": "center",
          "height": 2.5, "depth": 0.0, "colour": (10, 20, 30)}
     dlg = st.Text3DDialog(None, s)
     out = dlg.settings()
-    assert out["text"] == s["text"] and out["bold"] and not out["italic"] and out["align"] == "center"
+    assert out["text"] == "Line one Line two" and out["bold"] and not out["italic"] and out["align"] == "center"
     assert out["height"] == pytest.approx(2.5) and out["depth"] == 0.0 and out["colour"] == (10, 20, 30)
-    assert not dlg.depth.isEnabled()
-    dlg.extruded.setChecked(True)
-    dlg.depth.setValue(0.3)
-    assert dlg.settings()["depth"] == pytest.approx(0.3)
+    dlg.depth.setText("30cm")
+    assert dlg.settings()["depth"] == pytest.approx(0.3) and dlg.ok_button.isEnabled()
+    dlg.height_box.setText("0.5mm")  # under 1 mm
+    assert not dlg.ok_button.isEnabled()
     dlg.deleteLater()
+    d = st.Text3DDialog(None, None).settings()
+    assert d["bold"] and d["height"] == pytest.approx(0.25) and d["depth"] == pytest.approx(0.05)

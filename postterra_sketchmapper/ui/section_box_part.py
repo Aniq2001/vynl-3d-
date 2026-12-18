@@ -1,12 +1,18 @@
 """The section box (a part of the main window): a box round the selection or the whole model cuts away what is outside.
 
-Each of its six faces has a grip: press and drag it, or click it, move and click again; a typed number moves the face by
-exactly that far. Esc puts the face back, Enter ends and leaves the cut on. The box is kept with the design."""
+Each of its six faces has a grip with a double arrow: press and drag it (or the face itself), or click it, move and click
+again; a typed number moves the face by exactly that far. Esc puts the face back, Enter or Tab ends and leaves the cut
+on. The box is kept with the design.
+
+As IngeTrazo's (our own code; IngeTrazo is GPL, only what its tool does on screen was looked at): with things selected
+the tool makes a NEW box round them (5 % more on every side, at least 1 cm); with nothing selected it takes up the box
+there is. The face under the mouse lights up; a face moves freely, and is pulled level with a corner or a middle of an
+edge under the mouse when it comes within 8 px of it; its distance shows at the face."""
 from __future__ import annotations
 
 import numpy as np
 import pyvista as pv
-from PySide6 import QtGui
+from PySide6 import QtCore, QtGui
 
 from .. import batch5 as b5
 from .. import panel_data
@@ -15,15 +21,78 @@ from ..modeling import line_ray_param
 
 MODE = "sectionbox"
 LABEL = "Section Box"
-HINT = ("Section Box: drag an orange grip, or click it, move and click again · type a distance · "
-        "Enter: done, the cut stays · Esc: back")
+HINT = "Drag a face of the box to move it; type a distance while dragging to set it. Enter or Tab: done"
 STEPS = ("Cut the view with a box, to look inside.",
          ["Select what to look into (nothing selected: the whole model).",
           "Drag a grip of the box into the model, or click it, move and click again."],
          ["Type a distance: the face moves exactly that far", "Enter: done, the cut stays",
           "Esc: the face goes back", "View › Section Box: switch the cut on and off, or take the box away"])
 ORANGE = "#F37021"
-PICK_PX = 16
+PICK_PX = 9  # a grip this near (screen pixels) wins over the face behind it
+ARROW_PX = 22  # each half of a grip's double arrow, on the screen
+MAGNET_PX = 8  # a face this near the level of a corner under the mouse goes level with it
+MARGIN = 0.05  # a new box is this share of its largest side bigger on every side ...
+MARGIN_MIN = 0.01  # ... and at least this (m)
+NO_BOX = "No section box: place one with the Section Box tool"
+EMPTY = "Nothing to put a section box around yet"
+
+
+def box_around(lo, hi) -> dict:
+    """A new box round lo..hi: 5 % of its largest side more on every side, at least 1 cm."""
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    m = max(MARGIN_MIN, MARGIN * float((hi - lo).max()))
+    return {"lo": [float(v) for v in lo - m], "hi": [float(v) for v in hi + m], "on": True}
+
+
+def face_hit(box, o, ray):
+    """The face (0..5) a ray from *o* meets first: from outside, the one it goes in by; from inside, the one ahead."""
+    lo, hi = np.asarray(box["lo"], float), np.asarray(box["hi"], float)
+    o, ray = np.asarray(o, float), np.asarray(ray, float)
+    t_in, t_out, f_in, f_out = -np.inf, np.inf, None, None
+    for i in range(3):
+        if abs(ray[i]) < 1e-12:
+            if o[i] < lo[i] or o[i] > hi[i]:
+                return None
+            continue
+        t1, t2 = (lo[i] - o[i]) / ray[i], (hi[i] - o[i]) / ray[i]
+        a, b = (2 * i, 2 * i + 1) if t1 < t2 else (2 * i + 1, 2 * i)
+        if min(t1, t2) > t_in:
+            t_in, f_in = min(t1, t2), a
+        if max(t1, t2) < t_out:
+            t_out, f_out = max(t1, t2), b
+    if t_in > t_out or t_out < 0:
+        return None
+    return f_in if t_in > 0 else f_out
+
+
+def face_corners(box, face: int) -> np.ndarray:
+    """The four corners of face 0..5, round it."""
+    lo, hi = np.asarray(box["lo"], float), np.asarray(box["hi"], float)
+    i = face // 2
+    j, k = [a for a in range(3) if a != i]
+    out = []
+    for u, v in ((0, 0), (1, 0), (1, 1), (0, 1)):
+        p = lo.copy()
+        p[i] = hi[i] if face % 2 else lo[i]
+        p[j] = hi[j] if u else lo[j]
+        p[k] = hi[k] if v else lo[k]
+        out.append(p)
+    return np.array(out)
+
+
+class _SbTab(QtCore.QObject):
+    """Tab ends the Section Box, before Qt moves the focus on."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+
+    def eventFilter(self, obj, e):
+        if (e.type() == QtCore.QEvent.KeyPress and e.key() == QtCore.Qt.Key_Tab
+                and getattr(self.win, "click_mode", None) == MODE):
+            self.win._ext_finish()
+            return True
+        return False
 
 
 def add_tool(win, mode, label, hint, steps, icon):
@@ -69,6 +138,9 @@ class SectionBoxPart:
         sub.addSeparator()
         sub.addActions([self._sb_cut_act, self._sb_off_act])
         self._sb_sync()
+        self._sb_tab = _SbTab(self)
+        for w in (self, self.plotter.interactor):
+            w.installEventFilter(self._sb_tab)
 
         def run(text=""):
             word = text.strip().lower()
@@ -119,9 +191,9 @@ class SectionBoxPart:
         box = panel_data.get(self.project, "section_box")
         if box is None:
             if on:
-                self._tool_chosen(MODE)
+                self.statusBar().showMessage(NO_BOX, 4000)
             self._sb_sync()
-            return bool(on)
+            return False
         self._sb_keep({**box, "on": bool(on)})
         self.statusBar().showMessage("The section box cuts the model" if on else
                                      "The model shows whole; its section box is kept")
@@ -178,14 +250,18 @@ class SectionBoxPart:
         """The box's frame, and its grips while the tool is on; nothing is made again while they stay the same."""
         box = self.section_box()
         tool = self.click_mode == MODE
+        cam = self.plotter.renderer.GetActiveCamera()
         key = None if box is None or not (box["on"] or tool) else (
-            tuple(np.round([*box["lo"], *box["hi"]], 5)), tool, self._sb_over, self._sb_move is not None)
+            tuple(np.round([*box["lo"], *box["hi"]], 5)), tool, self._sb_over, self._sb_move is not None,
+            tuple(np.round([*cam.GetPosition(), *cam.GetFocalPoint(), cam.GetParallelScale()], 4)) if tool else None)
         if key == self._sb_key and (key is None or "sbox_frame" in self.plotter.actors):
             return
         self._sb_key = key
         self._sb_sync()
-        for name in ("sbox_frame", "sbox_grips", "sbox_hot"):
-            self.plotter.remove_actor(name, render=False)
+        for name in ("sbox_frame", "sbox_grips", "sbox_hot", "sbox_arrows", "sbox_face", "sbox_face_line",
+                     "sbox_label", "sbox_label-labels"):
+            if name in self.plotter.actors:
+                self.plotter.remove_actor(name, render=False)
         if key is None:
             return
         lines = b5.box_edges(box)
@@ -200,11 +276,53 @@ class SectionBoxPart:
             return
         hot = self._sb_move["face"] if self._sb_move is not None else self._sb_over
         dots = {"style": "points", "render_points_as_spheres": True}
-        rest = [b5.face_centre(box, f) for f in range(6) if f != hot]
-        self.plotter.add_mesh(pv.PolyData(np.array(rest)), color=ORANGE, point_size=14, name="sbox_grips", **dots, **look)
-        if hot is not None:
-            self.plotter.add_mesh(pv.PolyData(b5.face_centre(box, hot)[None]), color="#FFD166", point_size=20,
+        self.plotter.add_mesh(pv.PolyData(np.array([b5.face_centre(box, f) for f in range(6)])), color=ORANGE,
+                              point_size=11, name="sbox_grips", **dots, **look)
+        arrows = [a for f in range(6) for a in self._sb_arrow(box, f)]
+        if arrows:
+            from ..gui import lines_mesh
+
+            self.plotter.add_mesh(lines_mesh(arrows), color=ORANGE, line_width=1.5, name="sbox_arrows", **look)
+        if hot is not None:  # the face under the mouse (or moving): heavier, and lit
+            ring = face_corners(box, hot)
+            self.plotter.add_mesh(pv.PolyData(ring, faces=np.array([4, 0, 1, 2, 3])), color=ORANGE, opacity=0.15,
+                                  name="sbox_face", **look)
+            self.plotter.add_mesh(pv.PolyData(np.vstack([ring, ring[:1]]), lines=np.array([5, 0, 1, 2, 3, 4])),
+                                  color=ORANGE, line_width=2.5, name="sbox_face_line", **look)
+            self.plotter.add_mesh(pv.PolyData(b5.face_centre(box, hot)[None]), color=ORANGE, point_size=15,
                                   name="sbox_hot", **dots, **look)
+        mv = self._sb_move
+        if mv is not None and abs(mv["out"]) > 1e-9:  # how far it has moved, at the face
+            vs = self.view_style
+            self.plotter.add_point_labels(b5.face_centre(box, mv["face"])[None], [f"{abs(mv['out']):.2f} m"],
+                                          name="sbox_label", font_size=13, text_color=vs.label_text,
+                                          shape_color=vs.label_bg, shape_opacity=0.92, show_points=False,
+                                          always_visible=True, reset_camera=False, render=False)
+
+    def _sb_per_px(self, p) -> float:
+        """Metres for one screen pixel at world point *p*."""
+        cam = self.plotter.renderer.GetActiveCamera()
+        side = np.cross(np.asarray(cam.GetDirectionOfProjection(), float), np.asarray(cam.GetViewUp(), float))
+        side = side / max(float(np.linalg.norm(side)), 1e-12)
+        a, b = (np.asarray(self._label_display(q), float)[:2] for q in (p, p + side))
+        return 1.0 / max(float(np.linalg.norm(b - a)), 1e-9)
+
+    def _sb_arrow(self, box, face) -> list:
+        """A grip's double arrow along the face's normal, ARROW_PX each way on the screen."""
+        try:
+            c, d = b5.face_centre(box, face), b5.face_out(face)
+            m = self._sb_per_px(c)
+        except (AttributeError, TypeError, ValueError):
+            return []
+        a, b = c - d * ARROW_PX * m, c + d * ARROW_PX * m
+        cam = self.plotter.renderer.GetActiveCamera()
+        side = np.cross(d, np.asarray(cam.GetDirectionOfProjection(), float))
+        if np.linalg.norm(side) < 1e-6:
+            return [np.array([a, b])]
+        side = side / np.linalg.norm(side) * 4 * m
+        head = 6 * m
+        return [np.array([a, b]), np.array([b - d * head + side, b, b - d * head - side]),
+                np.array([a + d * head + side, a, a + d * head - side])]
 
     # ------------------------------------------------------------------ the tool
     def _su_tools_mode_changed(self, mode):
@@ -213,14 +331,19 @@ class SectionBoxPart:
             self._sb_back()
         self._sb_over = self._sb_last = None
         if mode == MODE:
-            if self.section_box() is None:
+            bids, mids = self._selection()
+            if bids or mids or self.section_box() is None:  # a new box round the selection (or the whole model)
                 bounds = self._sb_bounds(chosen=True)
                 if bounds is None:
-                    self._hint("Section Box: draw or open a model first")
+                    self.statusBar().showMessage(EMPTY, 4000)
+                    self._hint(EMPTY)
                     return
-                self._sb_keep(b5.box_round(*bounds))
+                self._sb_keep(box_around(*bounds))
+                if bids or mids:
+                    self._set_selection(set(), set())
             elif not self.section_box()["on"]:
                 self._sb_keep({**self.section_box(), "on": True})
+            self._hint(HINT)
         if mode == MODE or self._sb_key is not None:
             self._sb_draw()
             self.plotter.render()
@@ -236,10 +359,13 @@ class SectionBoxPart:
         best = None
         for f in range(6):
             px, py = self._label_display(b5.face_centre(box, f))
-            d = max(abs(px - x), abs(py - y))
+            d = float(np.hypot(px - x, py - y))
             if d <= near and (best is None or d < best[0]):
                 best = (d, f)
-        return None if best is None else best[1]
+        if best is not None:
+            return best[1]
+        o, ray = self._display_ray(x, y)  # else the face itself
+        return face_hit(box, o, ray)
 
     def _sb_take(self, face, x, y, press=None):
         box = panel_data.get(self.project, "section_box")
@@ -255,12 +381,28 @@ class SectionBoxPart:
         t = line_ray_param(b5.face_centre(mv["box"], mv["face"]), b5.face_out(mv["face"]), o, ray)
         if not (np.isfinite(t) and np.isfinite(mv["t0"])):
             return
-        out, step = t - mv["t0"], self._snap_step()
-        mv["out"] = round(out / step) * step if step else out
+        mv["out"] = self._sb_magnet(mv, t - mv["t0"], x, y)
         self._sb_live = b5.move_face(mv["box"], mv["face"], mv["out"])
         self._sb_redraw()
-        self.statusBar().showMessage(f"Section Box: {abs(mv['out']):.2f} m {'out' if mv['out'] > 0 else 'in'} · "
+        self.statusBar().showMessage(f"Distance {abs(mv['out']):.2f} m {'out' if mv['out'] > 0 else 'in'} · "
                                      "click, or type a distance")
+
+    def _sb_magnet(self, mv, out, x, y) -> float:
+        """*out*, or level with a corner / edge middle under the mouse when the face is within MAGNET_PX of it."""
+        try:
+            raw = self._tape_point(x, y)
+            p = None if raw is None else self._ext_snap(raw, x, y)
+        except (AttributeError, IndexError, TypeError, ValueError):
+            return out
+        if p is None or float(np.linalg.norm(np.asarray(p, float) - np.asarray(raw, float))) < 1e-9:
+            return out  # nothing definite there (a point along an edge does not pull)
+        face, box = mv["face"], mv["box"]
+        i, d = face // 2, b5.face_out(face)
+        level = float((np.asarray(p, float)[i] - b5.face_centre(box, face)[i]) * d[i])
+        c = b5.face_centre(box, face)
+        a, b = (np.asarray(self._label_display(c + d * v), float)[:2] for v in (out, level))
+        near = MAGNET_PX * self.plotter.interactor.devicePixelRatioF()
+        return level if float(np.linalg.norm(a - b)) <= near else out
 
     def _sb_drop(self, out=None) -> bool:
         mv, self._sb_move = self._sb_move, None
@@ -311,7 +453,7 @@ class SectionBoxPart:
             if face is not None:
                 self._sb_take(face, x, y)
             else:
-                self._hint("Click one of the box's orange grips")
+                self._hint("Click a face of the box, or one of its orange grips")
         return True
 
     def _su_draw_move(self, x, y) -> bool:
@@ -330,14 +472,18 @@ class SectionBoxPart:
     def _su_draw_typed(self, text) -> bool:
         if self.click_mode != MODE:
             return super()._su_draw_typed(text)
+        from .. import cad
+
+        t = str(text).strip().replace(",", ".")
+        sign = -1.0 if t.startswith("-") else 1.0
         try:
-            v = float(str(text).strip().lower().removesuffix("m").strip().replace(",", "."))
-        except ValueError:
+            v = sign * float(cad.parse_length(t.lstrip("+-").strip()))
+        except (cad.CadInputError, ValueError, TypeError):
             return False
         if not np.isfinite(v):
             return False
         if self._sb_move is not None:
-            self._sb_drop(v * (1.0 if self._sb_move["out"] > 0 else -1.0))
+            self._sb_drop(v * (-1.0 if self._sb_move["out"] < 0 else 1.0))  # before any movement: out
         elif self._sb_last is not None:
             face, box, way = self._sb_last
             self._sb_keep(b5.move_face(box, face, v * way))
@@ -355,5 +501,6 @@ class SectionBoxPart:
         if self._sb_move is not None:
             self._sb_drop()
         self.set_mode("select")
+        self._set_selection(set(), set())
         self.statusBar().showMessage("The section box stays · View › Section plane switches it off or takes it away")
         return True

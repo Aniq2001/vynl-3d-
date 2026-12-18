@@ -10,7 +10,7 @@ import numpy as np
 
 from . import panel_data, solid_ops
 
-MIN_SIDE = 0.05  # m: a section box is never thinner than this
+MIN_SIDE = 0.01  # m: a section box is never thinner than this (IngeTrazo: 1 cm)
 MAX_PIECES = 500
 VTK_PLANES = 6  # a picture is cut by at most this many planes
 

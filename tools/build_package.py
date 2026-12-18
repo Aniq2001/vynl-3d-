@@ -300,7 +300,7 @@ def build_libraries(out: Path):
 # (tools/publish_update.py uses these too), so a file dropped there by mistake never goes public. The .pyc files and
 # BUILD.txt are made later; _core.pyd is the Rust engine.
 SHIP_SUFFIXES = {".py", ".pyc", ".svg", ".png", ".webp", ".json", ".ico", ".html", ".geoid", ".txt"}
-SHIP_NAMES = {"_core.pyd"}
+SHIP_NAMES = {"_core.pyd", "SOURCE-CODE.zip"}
 APP_SKIP_DIRS = {"design_tiles", "__pycache__"}  # drawn again on the PC; Python's own cache
 
 
@@ -345,6 +345,55 @@ def build_app(out: Path, src: Path = APP):
             shutil.copy2(src / rel, target)
         size += target.stat().st_size
     log(f"  the app: {size / 1e6:.1f} MB")
+
+
+# The app is GPL-3.0-or-later (LICENSE): every build and every live update carries its own source code, as
+# app\postterra_sketchmapper\SOURCE-CODE.zip (tools/publish_update.py makes it from the commit it publishes).
+SOURCE_ZIP = "SOURCE-CODE.zip"
+SOURCE_TOP = "postterra-sketchmapper"  # the folder inside the zip
+SOURCE_PARTS = ("postterra_sketchmapper", "rust", "tools/build_package.py", "tools/build_rust.py", "tools/package",
+                "pyproject.toml", "requirements.txt", "LICENSE", "README.md")
+SOURCE_SKIP_DIRS = {"__pycache__", "target", "design_tiles", ".git"}
+# pictures, icons and the geoid ship as they are in the app folder; .pyc / .pyd are what the zip is the source of
+SOURCE_SKIP_SUFFIXES = {".svg", ".png", ".webp", ".ico", ".jpg", ".jpeg", ".pyd", ".pyc", ".geoid", ".zip", ".stamp"}
+TEXT_SUFFIXES = {".py", ".rs", ".toml", ".md", ".txt", ".c", ".rc", ".iss", ".json", ".html", ".lock", ""}
+
+
+def source_files(root: Path) -> list:
+    """The files of SOURCE_PARTS under *root* (a checkout or a `git archive`) that go in the source zip, sorted."""
+    root, out = Path(root), []
+    for part in SOURCE_PARTS:
+        p = root / part
+        if p.is_file():
+            out.append(part)
+            continue
+        for dirpath, dirnames, filenames in os.walk(p):
+            dirnames[:] = sorted(d for d in dirnames if d not in SOURCE_SKIP_DIRS)
+            rel = Path(dirpath).relative_to(root)
+            out += [(rel / f).as_posix() for f in filenames
+                    if Path(f).suffix.lower() not in SOURCE_SKIP_SUFFIXES and not _app_skip_file(f)]
+    return sorted(out)
+
+
+def write_source_zip(root: Path, dest: Path) -> int:
+    """SOURCE-CODE.zip of the source under *root*, at *dest*: sorted, every date 1980-01-01, text with LF line ends,
+    so the same source gives the same zip. Returns how many files it holds."""
+    files = source_files(root)
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    with zipfile.ZipFile(part, "w") as z:
+        for rel in files:
+            data = (Path(root) / rel).read_bytes()
+            if Path(rel).suffix.lower() in TEXT_SUFFIXES:
+                data = data.replace(b"\r\n", b"\n")
+            info = zipfile.ZipInfo(f"{SOURCE_TOP}/{rel}", date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.create_system = 0
+            info.external_attr = 0
+            z.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+    os.replace(part, dest)
+    return len(files)
 
 
 def make_sourceless(app_dir: Path, python: Path) -> int:
@@ -514,6 +563,10 @@ If the 3D view is slow, flickers or stays black (an old laptop, a virtual machin
 
 Needs: Windows 10 or 11 (64-bit) and graphics that can do OpenGL 3.2 (almost every PC since 2012).
 Your settings and projects are kept in your own user folder, not here, so this folder can be replaced by a new version.
+
+PostTerra SketchMapper is free software under the GNU General Public License, version 3 or any later version
+(app\\postterra_sketchmapper\\LICENSE-GPL-3.0.txt). It comes WITHOUT ANY WARRANTY. Its source code is in
+app\\postterra_sketchmapper\\SOURCE-CODE.zip, and every update brings the source of that version.
 """
 
 
@@ -534,6 +587,8 @@ def build(args):
     compile_ahead(OUT)
     n = make_sourceless(OUT / "app", OUT / "runtime" / "python.exe")
     log(f"  {n} app modules compiled, their source removed")
+    n = write_source_zip(ROOT, OUT / "app" / APP.name / SOURCE_ZIP)  # GPL: the source goes with it
+    log(f"  {SOURCE_ZIP}: {n} source files")
     draw_tiles(OUT)
     (OUT / "Read me.txt").write_text(README.format(version=version()), encoding="utf-8")
     size = sum(p.stat().st_size for p in OUT.rglob("*") if p.is_file())

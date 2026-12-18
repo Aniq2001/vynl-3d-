@@ -662,6 +662,7 @@ def prepare(repo: Path, commit: str, work: Path, now: datetime | None = None) ->
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     bp.write_build_info(pkg, bp.build_stamp(commit, now), commit, f"{now:%Y-%m-%dT%H:%M:%SZ}")
     _add_engine(repo, src, pkg)
+    bp.write_source_zip(src, pkg / bp.SOURCE_ZIP)  # GPL-3.0: each update carries the source of its commit
     return work / "app"
 
 

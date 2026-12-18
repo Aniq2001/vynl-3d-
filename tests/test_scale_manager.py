@@ -118,7 +118,7 @@ def test_width_to_a_size_from_a_corner_is_one_undo_step_and_the_window_stays(win
     assert lo == pytest.approx([0, 0, 0]) and hi == pytest.approx([20, 8, 6])
     assert len(win.project._undo) == n + 1  # one undo step
     assert dlg.isVisible() and [e.text() for e in dlg.fields] == ["20", "8", "6"]  # the new sizes
-    assert "20.000 x 8.000 x 6.000" in dlg.message.text()
+    assert "Scaled to 20.000 m x 8.000 m x 6.000 m" in dlg.message.text()
     win.project.undo()
     win._after_model_change()
     lo, hi = _bounds(win, b.id)
@@ -243,18 +243,126 @@ def test_bad_values_say_so_and_change_nothing(win):
     assert len(win.project._undo) == n and _bounds(win, b.id)[1] == pytest.approx([10, 8, 6])
 
 
-def test_a_new_selection_is_taken_before_apply(win):
+def test_live_a_new_selection_shows_at_once_and_typed_values_go_with_the_old_one(win):
     a = _house(win)
     other = win.project.add_building(box(20, 0, 24, 4), 3.0, base_z=0.0)
     win._after_model_change(select=[a.id])
     win._set_selection({a.id}, set())
     dlg = win.open_scale_manager()
     _type(dlg, 0, "20")
-    win._set_selection({other.id}, set())
-    assert not dlg.apply()  # the sizes shown are those of the new selection now
+    win._set_selection({other.id}, set())  # no need to come back to the window
     assert dlg.target == ((other.id,), ())
     assert [e.text() for e in dlg.fields] == ["4", "4", "3"]
+    assert "ghost" not in " ".join(n for n in win.plotter.actors if n.startswith("scale_manager_ghost"))
+    assert not dlg.apply()  # nothing typed for it: nothing to change
     assert _bounds(win, a.id)[1] == pytest.approx([10, 8, 6])
+
+
+def test_live_a_click_on_a_building_in_the_list_is_followed(win):
+    a = _house(win)
+    other = win.project.add_building(box(20, 0, 24, 4), 3.0, base_z=0.0)
+    win._after_model_change(select=[a.id])
+    win._set_selection({a.id}, set())
+    dlg = win.open_scale_manager()
+    lst = win.bld_list
+    for i in range(lst.count()):  # as a click does: the list's own signal
+        lst.item(i).setSelected(lst.item(i).data(QtCore.Qt.UserRole) == other.id)
+    assert dlg.target == ((other.id,), ())
+    assert dlg.box.sizes == pytest.approx([4, 4, 3])
+
+
+def test_live_moved_by_another_tool_keeps_what_is_typed(win):
+    b = _house(win)
+    dlg = win.open_scale_manager()
+    _type(dlg, 0, "20")
+    win.project.scale_items([b.id], [], 0.5)  # the Scale tool, evenly
+    win._after_model_change()
+    assert dlg.box.sizes == pytest.approx([5, 4, 3])
+    assert [e.text() for e in dlg.fields] == ["20", "4", "3"]  # typed stays, the rest follow
+    assert dlg.now_labels[1].text() == "now 4.000 m"
+    win.undo()
+    assert dlg.box.sizes == pytest.approx([10, 8, 6])
+    assert [e.text() for e in dlg.fields] == ["20", "8", "6"]
+    win.redo()
+    assert dlg.box.sizes == pytest.approx([5, 4, 3])
+
+
+def test_live_with_the_lock_the_others_follow_the_typed_one(win):
+    b = _house(win)
+    dlg = win.open_scale_manager()
+    dlg.lock.setChecked(True)
+    _type(dlg, 0, "20")
+    assert [e.text() for e in dlg.fields] == ["20", "16", "12"]
+    win.project.scale_items([b.id], [], 0.5)
+    win._after_model_change()
+    assert [e.text() for e in dlg.fields] == ["20", "16", "12"]  # what was typed stays: now 4 times 5 x 4 x 3
+    assert dlg.factors() == pytest.approx([4, 4, 4])
+
+
+def test_live_deleted_says_nothing_selected(win):
+    b = _house(win)
+    dlg = win.open_scale_manager()
+    _type(dlg, 0, "20")
+    assert win.delete_items([b.id], [])
+    assert dlg.box is None and not dlg.apply_btn.isEnabled()
+    assert dlg.what.text().startswith("Nothing selected")
+    assert not any(n.startswith("scale_manager_") for n in win.plotter.actors)  # no ghost, no box
+    win.undo()
+    win._set_selection({b.id}, set())
+    assert dlg.apply_btn.isEnabled() and dlg.box.sizes == pytest.approx([10, 8, 6])
+
+
+def test_live_preview_ghost_with_the_new_sizes(win):
+    b = _house(win)
+    dlg = win.open_scale_manager()
+    dlg.set_box_pivot((-1, -1), "bottom")
+    assert "scale_manager_ghost" not in win.plotter.actors
+    _type(dlg, 0, "20")
+    assert "scale_manager_ghost" in win.plotter.actors
+    pts = np.asarray(win.plotter.actors["scale_manager_ghost"].GetMapper().GetInput().GetPoints().GetData())
+    assert pts.min(axis=0) == pytest.approx([0, 0, 0]) and pts.max(axis=0) == pytest.approx([20, 8, 6])
+    shapes = np.asarray(win.plotter.actors["scale_manager_ghost_shapes"].GetMapper().GetInput().GetPoints().GetData())
+    assert shapes.max(axis=0) == pytest.approx([20, 8, 6])  # the footprint, stretched
+    assert win._sm_ghost_texts == ["Width 20.000 m", "Depth 8.000 m", "Height 6.000 m"]
+    assert dlg.message.text().startswith("New size 20.000 m x 8.000 m x 6.000 m")
+    assert _bounds(win, b.id)[1] == pytest.approx([10, 8, 6])  # only a preview
+    dlg.set_box_pivot((1, 1), "bottom")  # another pivot: the ghost moves
+    pts = np.asarray(win.plotter.actors["scale_manager_ghost"].GetMapper().GetInput().GetPoints().GetData())
+    assert pts.min(axis=0) == pytest.approx([-10, 0, 0])
+    _type(dlg, 0, "-2")  # a bad value: the reason, no ghost
+    assert "more than 0" in dlg.message.text() and dlg.message.styleSheet() == smp.ERROR_STYLE
+    assert "scale_manager_ghost" not in win.plotter.actors
+    _type(dlg, 0, "20")
+    n = len(win.project._undo)
+    assert dlg.apply() and len(win.project._undo) == n + 1
+    assert "scale_manager_ghost" not in win.plotter.actors  # done: the ghost is the model now
+    _type(dlg, 2, "9")
+    assert "scale_manager_ghost" in win.plotter.actors
+    dlg.reject()  # Esc / Cancel: the ghost goes, nothing changes
+    assert not any(n.startswith("scale_manager_") for n in win.plotter.actors)
+    assert _bounds(win, b.id)[1] == pytest.approx([10, 8, 6])
+
+
+def test_sizes_in_the_projects_unit(win):
+    b = _house(win)
+    win.project.display_unit = "ft"
+    dlg = win.open_scale_manager()
+    assert dlg.mode_box.itemText(0) == "Sizes (ft)"
+    assert dlg.fields[0].text() == "32.808" and dlg.now_labels[0].text() == "now 32.808 ft"
+    dlg.set_box_pivot((-1, -1), "bottom")
+    _type(dlg, 0, "65.617")  # feet
+    assert dlg.apply()
+    assert _bounds(win, b.id)[1] == pytest.approx([20, 8, 6], abs=1e-4)  # depth and height exactly as they were
+    _type(dlg, 0, "10m")  # a size with its own unit
+    assert dlg.apply()
+    assert _bounds(win, b.id)[1][0] == pytest.approx(10)
+    win.project.display_unit = "ft_in"
+    win._after_model_change()  # the window follows the unit too
+    assert dlg.fields[0].text() == "32'-9 11/16\""
+    _type(dlg, 2, "39'4 1/2\"")
+    assert dlg.apply()
+    lo, hi = _bounds(win, b.id)
+    assert hi == pytest.approx([10, 8, 12.0015], abs=1e-4)  # width and depth not nudged by the rounded text
 
 
 def _press_release(win, p):
@@ -299,3 +407,20 @@ def test_a_point_picked_in_the_view_is_the_pivot(win):
     assert lo == pytest.approx([5, 4, 3]) and hi == pytest.approx([10, 8, 6])  # the picked corner stayed
     dlg.set_cell((0, 0))  # a box point again: the picked point is let go
     assert dlg.picked is None and dlg.cell_buttons[(0, 0)].isChecked()
+
+
+def test_live_in_the_app_several_changes_make_one_refresh_a_moment_later(win, qapp, monkeypatch):
+    a = _house(win)
+    other = win.project.add_building(box(20, 0, 24, 4), 3.0, base_z=0.0)
+    win._after_model_change(select=[a.id])
+    win._set_selection({a.id}, set())
+    dlg = win.open_scale_manager()
+    win.synchronous = False  # as in the app
+    calls = []
+    real = dlg.follow
+    monkeypatch.setattr(dlg, "follow", lambda: (calls.append(1), real()))
+    win._set_selection({other.id}, set())
+    win._model_selection_changed()
+    assert dlg.target == ((a.id,), ()) and calls == []  # not yet
+    qapp.processEvents()
+    assert calls == [1] and dlg.target == ((other.id,), ())

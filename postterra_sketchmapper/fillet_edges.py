@@ -16,7 +16,9 @@ reads as one surface. Everything is one new Solid (solid.py); fillet_building pu
 """
 from __future__ import annotations
 
+import hashlib
 import math
+from collections import OrderedDict
 
 import numpy as np
 from shapely.geometry import Polygon
@@ -29,6 +31,8 @@ FIND_TOL = 1e-4  # m: an edge's end given as a point is the vertex this near it
 FLAT_DEG = 1.0  # faces meeting flatter than this have no edge to round
 SMOOTH_DEG = 30.5  # an edge goes on round a corner where the faces beside it turn by no more than this
 SAME = 1e-6  # m: two points this near are one (solid.WELD)
+HISTORY_KEPT = 256  # rounded shapes remembered with the shape and edges they were made from
+_HISTORY: OrderedDict = OrderedDict()  # _key(rounded solid) -> (the solid before, its edges, radius, pieces)
 TOO_BIG = "The radius is too big for that edge: the round runs past the faces' other edges. Try a smaller one."
 
 
@@ -258,6 +262,8 @@ def _plan(s: Solid, edges, r: float, k: int) -> dict:
         count += len(P)
         return ids
 
+    add.points = lambda: np.vstack(pts)
+
     def put(f, v, ids):
         """Face *f* has the points *ids* in place of vertex *v*."""
         touched.add(f)
@@ -270,12 +276,34 @@ def _plan(s: Solid, edges, r: float, k: int) -> dict:
             raise FaceError("The rounded edges don't meet cleanly at a corner there: round them one at a time.")
 
     ends_at = {}  # (edge number, vertex) -> the section's points there
+    corners = []  # (centre, +1 standing out / -1 going in, the three faces' directions from it) of box corners
     for v, which in ends.items():
         faces_here = at.get(v, [])
         if len(faces_here) != len(set(faces_here)):
             raise FaceError("A face passes twice through a corner of that edge: it can't be rounded there.")
-        if len(which) > 2:
-            raise FaceError("Three or more rounded edges meet at one corner: round them in two goes.")
+        if len(which) > 3:
+            raise FaceError("Four or more rounded edges meet at one corner: round them in two goes.")
+        if len(which) == 3:  # a box corner: the strips stop round the ball that touches all three faces
+            hs = [rows[n] for n in which]
+            here = set(faces_here)
+            if len(here) != 3 or len({frozenset((h["f1"], h["f2"])) for h in hs}) != 3 or any(
+                    {h["f1"], h["f2"]} - here for h in hs):
+                raise FaceError("Three rounded edges meet at a corner with other faces there: round them one at a "
+                                "time.")
+            bulge = {float((h["Q"][0] + h["Q"][-1]) @ (N[h["f1"]] + N[h["f2"]])) < 0 for h in hs}
+            if len(bulge) != 1:
+                raise FaceError("At that corner some rounded edges stand out and others go in: round them one at a "
+                                "time.")
+            sign = 1.0 if bulge.pop() else -1.0
+            F3 = sorted(here)
+            A = N[F3]
+            if abs(float(np.linalg.det(A))) < 1e-6:
+                raise FaceError("The three faces at that corner don't make a corner: round its edges one at a time.")
+            c = np.linalg.solve(A, np.array([float(N[f] @ V[v]) - sign * r for f in F3]))
+            for n, h in zip(which, hs):
+                ends_at[n, v] = (_onto(V[v] + h["Q"], h["d"], c, h["d"]), None)
+            corners.append((c, sign, [sign * N[f] for f in F3]))
+            continue
         if len(which) == 1:
             e = rows[which[0]]
             others = set(faces_here) - {e["f1"], e["f2"]}
@@ -315,7 +343,7 @@ def _plan(s: Solid, edges, r: float, k: int) -> dict:
     for n, e in enumerate(rows):
         (Pa, Ea), (Pb, Eb) = ends_at[n, e["a"]], ends_at[n, e["b"]]
         along = (Pb - Pa) @ e["d"]
-        if (along <= 1e-6).any():
+        if (along < -SAME).any() or along.max() <= 1e-6:  # (a piece may close to a point: a round meeting its like)
             raise FaceError("That edge is too short for that radius: try a smaller one.")
         ia, ib = add(Pa), add(Pb)
         for v, ids in ((e["a"], ia), (e["b"], ib)):
@@ -330,10 +358,50 @@ def _plan(s: Solid, edges, r: float, k: int) -> dict:
         strips += [[[ib[j], ia[j], ia[j + 1], ib[j + 1]]] for j in range(k)]
         if k > 1:
             soft += [(Pa[j], Pb[j]) for j in range(k + 1)]
+    for c, sign, dirs in corners:
+        tris = _ball_corner(c, r, dirs, k, sign, add)
+        strips += [[t] for t in tris]
+        if k > 1:
+            P = np.vstack(pts)
+            soft += [(P[t[i]], P[t[(i + 1) % 3]]) for t in tris for i in range(3)]
     allv = np.vstack(pts)
     faces = [[[w for v in loop for w in rep.get((f, v), [v])] for loop in face] for f, face in enumerate(s.faces)]
     return {"V": allv, "faces": faces, "strips": strips, "touched": touched, "rows": rows, "soft": soft,
             "ends": ends_at}
+
+
+def _slerp(u, v, s: float) -> np.ndarray:
+    a = math.acos(float(np.clip(u @ v, -1.0, 1.0)))
+    if a < 1e-12:
+        return np.array(u, float)
+    return (math.sin((1 - s) * a) * u + math.sin(s * a) * v) / math.sin(a)
+
+
+def _ball_corner(c, r: float, dirs, k: int, sign: float, add) -> list:
+    """The k x k triangles of a box corner: on the ball of radius *r* round *c*, between the points where it touches
+    the three faces (*dirs* from the centre). Its three sides are the strips' end sections (each a great circle of the
+    ball, in k equal steps), so they join without a gap. Row l runs from the side touching faces 0 and 2 to the side
+    touching 1 and 2; row 0 is the strip between faces 0 and 1, row k the point on face 2."""
+    d0, d1, d2 = (np.asarray(d, float) for d in dirs)
+    rows = []
+    for l in range(k + 1):
+        left, right, m = _slerp(d0, d2, l / k), _slerp(d1, d2, l / k), k - l
+        P = [left] if m == 0 else [_slerp(left, right, j / m) for j in range(m + 1)]
+        rows.append(add(c + r * np.array(P)))
+    allv = None
+    tris = []
+    for l in range(k):
+        a, b = rows[l], rows[l + 1]
+        tris += [[a[j], a[j + 1], b[j]] for j in range(len(a) - 1)]
+        tris += [[a[j + 1], b[j + 1], b[j]] for j in range(len(b) - 1)]
+    out = []
+    for t in tris:
+        if allv is None:
+            allv = add.points()
+        p = allv[t]
+        n = np.cross(p[1] - p[0], p[2] - p[0])
+        out.append(t if float(n @ (p.mean(axis=0) - c)) * sign > 0 else t[::-1])  # facing out of the building
+    return out
 
 
 def _check_face(V, loops, normal, scale: float):
@@ -379,9 +447,45 @@ def preview_lines(s: Solid, edges, r: float, k: int = SEGMENTS) -> list:
     return out
 
 
+def _key(s: Solid) -> str:
+    """What a solid is (its points, faces and marked lines), to know it again."""
+    h = hashlib.sha1(np.round(s.vertices, 7).tobytes())
+    h.update(repr(s.faces).encode())
+    h.update(repr(sorted((s.marks or {}).items())).encode())
+    return h.hexdigest()
+
+
 def fillet_solid(s: Solid, edges, r: float, k: int = SEGMENTS) -> Solid:
     """*s* with *edges* ([(point a, point b)] of its edges) rounded by radius *r* in *k* flat pieces (1: a chamfer).
-    Raises FaceError, with a sentence for the user, when that can't be done."""
+    Raises FaceError, with a sentence for the user, when that can't be done.
+
+    When *s* was itself rounded here with the same radius and pieces (and not changed since), the new edges are
+    rounded together with the earlier ones on the shape before: rounding in two goes gives what one go gives (a box
+    corner whose third edge is rounded later becomes the same ball corner)."""
+    r, k = float(r), int(k)
+    edges = [(np.asarray(a, float)[:3].copy(), np.asarray(b, float)[:3].copy()) for a, b in edges]
+    past = _HISTORY.get(_key(s))
+    if past is not None and abs(past[2] - r) < 1e-9 and past[3] == k:
+        before, old, *_ = past
+        if all(find_edge(before, a, b) is not None for a, b in edges):
+            try:
+                return _made(before, old + edges, r, k)
+            except FaceError:
+                pass  # then on the shape as it is
+    return _made(s, edges, r, k)
+
+
+def _made(s: Solid, edges, r: float, k: int) -> Solid:
+    out = _fillet(s, edges, r, k)
+    key = _key(out)
+    _HISTORY[key] = (s, list(edges), r, k)
+    _HISTORY.move_to_end(key)
+    while len(_HISTORY) > HISTORY_KEPT:
+        _HISTORY.popitem(last=False)
+    return out
+
+
+def _fillet(s: Solid, edges, r: float, k: int) -> Solid:
     plan = _plan(s, edges, float(r), int(k))
     V, N = plan["V"], s.normals()
     lo, hi = s.bounds

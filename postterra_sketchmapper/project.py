@@ -3828,7 +3828,7 @@ class Project(GroupOps):
             sx, sy = (longest, longest * h / w) if w >= h else (longest * w / h, longest)
             local = centre + np.array([[-sx, sy], [sx, sy], [sx, -sy], [-sx, -sy]]) / 2
         middle = local.mean(axis=0)
-        z = self.ground_z() + 0.005
+        z = self.base_ground_z() + 0.005  # the real ground, not the level being drawn on (a storey 3 m up)
         self.checkpoint()
         m = ModelObject(id=self._next_model_id(), name=self._unique_model_name(path.stem),
                         parts=[ground_part(image, local - middle)], matrix=_translation(middle[0], middle[1], z),

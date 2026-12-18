@@ -94,6 +94,18 @@ def test_a_photo_in_an_empty_scene_is_20_m_long(tmp_path):
     assert hi[0] - lo[0] == pytest.approx(20.0) and np.allclose((lo[:2] + hi[:2]) / 2, (0, 0))
 
 
+def test_a_photo_lies_on_the_ground_even_with_an_upper_level_chosen(tmp_path):
+    """A user's picture of 18 December: with Level 2 (3 m) chosen the photo went in 3 m up and cut through a
+    block standing on the ground. A photo of the ground lies on the ground, whatever level is drawn on."""
+    prj = _scene()
+    prj.init_default_storeys()
+    prj.set_active_storey(prj.add_storey("Level 2").id)
+    assert prj.ground_z() == pytest.approx(3.0)
+    m = prj.add_photo_ground(_photo(tmp_path / "ortho.png"))
+    lo, hi = m.bounds()
+    assert lo[2] == pytest.approx(prj.base_ground_z(), abs=0.01) and hi[2] < 0.01
+
+
 def test_adding_a_photo_is_one_undo_step(tmp_path):
     prj = _scene()
     prj.add_photo_ground(_photo(tmp_path / "a.jpg"))

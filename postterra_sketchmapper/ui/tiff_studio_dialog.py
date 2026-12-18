@@ -2845,7 +2845,7 @@ class TiffStudioDialog(QtWidgets.QDialog):
                 try:
                     z = float(mdl.matrix[2, 3])
                 except Exception:
-                    z = float(prj.ground_z()) + 0.005
+                    z = float(prj.base_ground_z()) + 0.005
 
                 prj.checkpoint()
                 mdl.parts = [photo_ground.ground_part(tex_img, corners_xy - middle)]

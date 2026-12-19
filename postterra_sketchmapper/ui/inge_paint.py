@@ -3,6 +3,8 @@ is GPL, only what its tool does on screen was looked at.
 
 * **Copy from Map / Face first** (the owner's choice, 12-18): Paint opens with it on, so the first click copies a map
   or a face and the next clicks paint with it; a material chosen in the Materials panel is painted at once instead.
+  Picked again with a texture already held, a click on a face with no paint pastes it (the owner, 12-19): there is
+  nothing to copy there, and taking its "no texture" lost the copied map and took paint off at the next click.
 * **Hover**: the face a click would paint is marked orange under the mouse; over a closed group nothing is marked
   (the click paints the group as a whole).
 * **Click** on a face paints that face. On a **closed group** the whole group takes the paint, but a face that already
@@ -89,6 +91,8 @@ class _AltTap(QtCore.QObject):
 class IngePaint:
     _ig_default = False  # the current paint is Default (no material): painting takes paint off
     _ig_hover_key = None
+    _ig_auto_pick = False  # Copy from Map / Face came on by itself with the tool (not by Alt or its button)
+    _ig_held = False  # a material was copied or chosen since the app opened: there is something to paste
 
     def _install_inge_paint(self) -> tuple:
         self._ig_alt_tap = _AltTap(self)
@@ -106,6 +110,7 @@ class IngePaint:
     def _ig_material_chosen(self):
         """A material was chosen: it is what the next click paints (Default and Copy from Map / Face end)."""
         self._ig_default = False
+        self._ig_held = True
         if getattr(self, "_sample_pick_mode", False) and getattr(self, "click_mode", None) == "paint":
             self.set_sample_pick_mode(False, quiet=True)
 
@@ -115,11 +120,41 @@ class IngePaint:
         if getattr(self, "click_mode", None) != "paint" or getattr(self, "_sample_pick_mode", False):
             return
         self._sample_pick_mode = True
+        self._ig_auto_pick = True
         self._ig_paint_cursor()
         if hasattr(self, "_sync_copied_texture_ui"):
             self._sync_copied_texture_ui()
+        if self._ig_held and not self._ig_default:
+            self.statusBar().showMessage("Click a plain roof or wall to paste the texture you hold, or a map or a "
+                                         "painted face to copy that one · tap Alt to paint every face with it")
+            return
         self.statusBar().showMessage("Copy from Map / Face: click a map or a face to copy its texture, then click "
                                      "faces to paint with it · tap Alt to paint with the current material")
+
+    def _ig_pastes_instead(self, x, y) -> bool:
+        """Copy from Map / Face came on by itself, a texture is held, and the face under the mouse has no paint to
+        copy: the click pastes there (Copy from Map / Face goes off)."""
+        if not self._ig_auto_pick or not self._ig_held or self._ig_default or self._alt_held():
+            return False
+        hit = self._model_hit(x, y)
+        if hit is None or hit.get("mid") is not None or hit.get("bid") is None:
+            return False
+        roof = bool(hit.get("roof", False))
+        if self.project.face_texture_at(int(hit["bid"]), hit["pos"], hit["normal"], roof_part=roof,
+                                        face_key=hit.get("face_key")) is not None:
+            return False
+        if self._sticker_at(x, y) is not None:
+            return False  # a photo stuck there: that is what is copied
+        self.set_sample_pick_mode(False, quiet=True)
+        return True
+
+    def choose_material(self, name):
+        self._ig_material_chosen()  # also when it is the one already chosen: No texture ends
+        return super().choose_material(name)
+
+    def use_colour_material(self, rgb):
+        self._ig_material_chosen()
+        return super().use_colour_material(rgb)
 
     # ------------------------------------------------------------------ the eyedropper
     def toggle_eyedropper(self) -> bool:
@@ -131,6 +166,7 @@ class IngePaint:
         return on
 
     def set_sample_pick_mode(self, on: bool, *, quiet: bool = False) -> bool:
+        self._ig_auto_pick = False  # asked for, or ended
         r = super().set_sample_pick_mode(on, quiet=quiet)
         self._ig_paint_cursor()
         return r

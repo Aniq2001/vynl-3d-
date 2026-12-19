@@ -947,7 +947,7 @@ class MapPaintTools:
                     return self.paste_model_texture(mids)
 
             if not bids and not mids:
-                self.statusBar().showMessage("Select one or more buildings or 3D models first, then Paste Texture (Ctrl+Shift+V)")
+                self.statusBar().showMessage("Point at a building or 3D model, or select some, then Paste Texture (Ctrl+Shift+V)")
                 return False
 
             res = mtc.apply_sample_to_selection(self.project, bids=bids, mids=mids, sample=sample,

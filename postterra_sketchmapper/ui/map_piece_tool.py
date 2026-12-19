@@ -237,9 +237,33 @@ class MapPiecePart:
                                      "the building moves (Ctrl+Z to undo)")
         return True
 
+    def _mouse_over_view(self) -> bool:
+        it = getattr(getattr(self, "plotter", None), "interactor", None)
+        return bool(it is not None and it.underMouse())
+
+    def _paste_targets(self) -> tuple:
+        """(building ids, model ids) Paste Texture goes on: the selection; with nothing selected (a map selected to
+        copy it is no target) the building or 3D model under the mouse, when the mouse is on the view."""
+        bids, mids = self._selection_with_groups()
+        if bids or any(not mtc.is_ground_map_model(self.project.model(m)) for m in mids):
+            return bids, mids
+        at = getattr(self, "_last_mouse", None)
+        if at is None or not self._mouse_over_view() or self._in_plan(*at):
+            return bids, mids
+        hit = self._model_hit(*at)
+        if hit is not None and hit.get("mid") is not None:
+            m = self.project.model(hit["mid"])
+            if m is not None and not mtc.is_ground_map_model(m):
+                return [], [int(m.id)]
+        elif hit is not None and hit.get("bid") is not None:
+            return [int(hit["bid"])], []
+        return bids, mids
+
     def paste_texture_to_selection(self, bids=None, mids=None, *, surface: str = "roof") -> bool:
         """Ctrl+Shift+V: with a map piece held, every roof face of the selected buildings takes it (one undo step);
         else as before (ui/mappaint.py)."""
+        if bids is None and mids is None:
+            bids, mids = self._paste_targets()
         piece = self._map_piece
         sample = getattr(self, "_copied_texture", None)
         if not self.map_piece_active() or sample is None or sample.label != piece.name:

@@ -6338,7 +6338,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         return self._custom_texture
 
     def _paint_click(self, x, y):
-        if self._alt_held() or getattr(self, "_sample_pick_mode", False):  # SketchUp's Sample Paint (Alt+click or Eyedropper)
+        if self._alt_held() or (getattr(self, "_sample_pick_mode", False)
+                                and not self._ig_pastes_instead(x, y)):  # SketchUp's Sample Paint (Alt+click or Eyedropper)
             was_pick = bool(getattr(self, "_sample_pick_mode", False))
             ok = self.sample_at(x, y)
             if was_pick and ok:

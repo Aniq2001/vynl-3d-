@@ -30,6 +30,7 @@ from . import group_tags  # a group's own tag
 from . import handoff  # files from a second start (dropped on the icon) come to this window
 from .qt_env import set_windows_app_id
 from . import warehouse as wh
+from . import wide_lines  # lines that pass the eye stay thin
 from .cad import OutlineCorners  # the snap grid's corners, kept until an outline changes
 from .line_align import LineAlignment, classify_line_alignment
 from .loaders import POINT_EXTS, SUPPORTED_EXTS, OutlineFile, PointCloud, load_file
@@ -1654,6 +1655,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         p.add_axes(viewport=(0.86, 0.0, 1.0, 0.14))  # lower right: the lower left holds the status chip
         self._draw_as_graphics(graphics.current())  # depth peeling and FXAA, as the graphics quality says
         vtk.vtkMapper.SetResolveCoincidentTopologyToPolygonOffset()
+        self.wide_lines = wide_lines.WideLines(p.ren_win)  # a line that passes the eye stays thin (wide_lines.py)
         self.main_view = _View(p.renderer, "3D")
         self.main_view.fitted = True
         self.order = [self.main_view]

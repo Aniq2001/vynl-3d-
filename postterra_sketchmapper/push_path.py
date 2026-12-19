@@ -13,9 +13,9 @@ import numpy as np
 
 from .solid import Solid, mark_key
 
-AHEAD = 0.5  # m: how far in front of the mouse the next shape is worked out
-NEAR = 0.15  # m: with less than this left in front, the next one is due
-SPAN = 1.2  # m: two ends further apart than this are never used together
+STEPS = (0.12, 0.25, 0.5, 1.0)  # m: how far in front the next shape is worked out: longer while that goes well, shorter
+# where the shape turns
+NEAR = 0.3  # m: with less than this left in front, the next one is due
 ON_LINE = 1e-6  # m: the third place is on the lines
 
 
@@ -41,10 +41,24 @@ class _Shape:
         self.solid, self.marks = got[3], _marked(got[3])
 
     def like(self, other) -> bool:
-        """The same faces, corner for corner."""
+        """The same faces, corner for corner (the triangles inside a face may be cut another way)."""
         return (self.V.shape == other.V.shape and self.solid.vertices.shape == other.solid.vertices.shape
-                and np.array_equal(self.F, other.F) and np.array_equal(self.K, other.K)
-                and self.solid.faces == other.solid.faces and self.marks == other.marks)
+                and self.F.shape == other.F.shape and np.array_equal(self.K, other.K)
+                and self.solid.faces == other.solid.faces and self.marks == other.marks
+                and (np.array_equal(self.F, other.F) or (_fits(self, other) and _fits(other, self))))
+
+
+def _fits(a: _Shape, b: _Shape) -> bool:
+    """Whether the triangles of *a*, with their corners where *b* has them, cover the very surface of *b*: none turned
+    over, and the same area facing each way."""
+    def of(V, F):
+        return np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]) / 2
+
+    here, there, own = of(a.V, a.F), of(b.V, a.F), of(b.V, b.F)
+    size = np.linalg.norm(there, axis=1)
+    return bool((np.einsum("ij,ij->i", here, there) >= 0).all()
+                and abs(size.sum() - np.linalg.norm(own, axis=1).sum()) < 1e-6
+                and np.abs(there.sum(axis=0) - own.sum(axis=0)).max() < 1e-6)
 
 
 def _between(a: _Shape, b: _Shape, t: float) -> tuple:
@@ -59,6 +73,7 @@ class PushPath:
         self._solve = solve
         self._done: dict = {}  # distance -> _Shape, or None where there is no such shape
         self._spans: list = []  # (a, b): two ends that may be used together
+        self._step = 1  # which of STEPS is next
         self._skip = None  # (from, to): a turning point lies in here: no use looking ahead
 
     def exact(self, t: float) -> tuple:
@@ -72,7 +87,7 @@ class PushPath:
     def at(self, t: float) -> tuple:
         """(the shape at *t*, whether it was worked out in full)."""
         t = float(t)
-        if self._done.get(t) is None:
+        if self._done.get(t) is None and abs(t) > 1e-9:  # (at 0 it is the building as it was)
             for a, b in self._spans:
                 if a.t < t < b.t:
                     V, SV = _between(a, b, t)
@@ -83,36 +98,39 @@ class PushPath:
         return self.exact(t), True
 
     def ahead(self, t: float, way: float) -> bool:
-        """Work out one shape in front of the mouse, now at *t* and going *way* (+1 or -1), when one is due; for the
-        moments with nothing to do. True when another call is of use."""
+        """Work out (at most) one shape in front of the mouse, now at *t* and going *way* (+1 or -1), when one is due; for
+        the moments with nothing to do. True when another call is of use."""
         t, way = float(t), 1.0 if way > 0 else -1.0
-        for a, b in self._spans:
-            if a.t <= t <= b.t and (b.t - t if way > 0 else t - a.t) >= NEAR:
-                return False
+        start = self._done.get(t)
+        for _ in range(len(self._spans)):  # on from the end of the stretches that are known already
+            at = t if start is None else start.t
+            ends = [b if way > 0 else a for a, b in self._spans if a.t <= at <= b.t and (b.t if way > 0 else a.t) != at]
+            if not ends:
+                break
+            start = max(ends, key=lambda s: s.t * way)
+        if start is None or (start.t - t) * way >= NEAR:
+            return False
         if self._skip is not None and self._skip[0] <= t <= self._skip[1]:
             return False
-        behind = [s for s in self._done.values() if s is not None and (t - s.t) * way > -1e-9
-                  and abs(t - s.t) <= SPAN - AHEAD]
-        if not behind:
+        step = STEPS[self._step]
+        worked = len(self._done)
+        far = self._look(start.t + way * step)
+        if len(self._done) != worked:
+            return True  # (one at a time: the mouse may have moved meanwhile)
+        third = None if far is None or not far.like(start) else self._look(start.t + way * step / 2)
+        if len(self._done) != worked:
+            return True
+        if third is not None and third.like(start):
+            V, SV = _between(start, far, third.t)
+            if max(np.abs(V - third.V).max(), np.abs(SV - third.solid.vertices).max()) <= ON_LINE:
+                self._spans.append((start, far) if way > 0 else (far, start))
+                self._step = min(self._step + 1, len(STEPS) - 1)
+                return True
+        if self._step == 0:  # the turning point itself: past it, on again
+            self._skip = tuple(sorted((start.t, start.t + way * step)))
             return False
-        near = min(behind, key=lambda s: abs(s.t - t))
-        far = next((s for s in self._done.values() if s is not None and AHEAD * 0.9 <= (s.t - near.t) * way
-                    <= SPAN), None)
-        if far is None:
-            return self._look(near.t + way * AHEAD) is not None or self._blocked(near.t, near.t + way * AHEAD)
-        if not far.like(near):
-            return self._blocked(near.t, far.t)
-        start = max((s for s in behind if s.like(far)), key=lambda s: abs(s.t - far.t))  # as long as it can be
-        start = start if abs(start.t - far.t) <= SPAN else near
-        lo, hi = sorted((start, far), key=lambda s: s.t)
-        third = next((s for s in self._done.values() if s is not None and lo.t + 0.01 < s.t < hi.t - 0.01), None)
-        if third is None:
-            return self._look((lo.t + hi.t) / 2) is not None or self._blocked(near.t, far.t)
-        V, SV = _between(lo, hi, third.t)
-        if not third.like(lo) or np.abs(V - third.V).max() > ON_LINE or np.abs(SV - third.solid.vertices).max() > ON_LINE:
-            return self._blocked(near.t, far.t)
-        self._spans.append((lo, hi))
-        return False
+        self._step -= 1
+        return True
 
     def _keep(self, t, got) -> _Shape:
         if len(self._done) > 60:  # a long drag to and fro: the old ones go
@@ -127,10 +145,6 @@ class PushPath:
         if t not in self._done:
             try:
                 self._keep(t, self._solve(t))
-            except ValueError:  # (the wall cannot go there)
+            except Exception:  # the wall cannot go there; nobody asked for this place, so nothing may go wrong here
                 self._done[t] = None
         return self._done[t]
-
-    def _blocked(self, a: float, b: float) -> bool:
-        self._skip = (min(a, b), max(a, b))
-        return False

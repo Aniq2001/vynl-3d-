@@ -10,6 +10,14 @@ Auto-sync commits every 5 minutes and live update ships each commit to installed
   it). `MainWindow._pick` finds the wall that is seen. Keep the ground further back than `PLAIN` steps.
   Tests: `tests/test_shared_wall_paint.py`.
 
+## Done, 2026-12-19, by Claude (line pins session): a wall under Push/Pull follows the mouse smoothly
+- Same behaviour and picture, only faster. `push_path.py` (no Qt) keeps the shapes of one drag and places the corners
+  between two of them; `ui/smooth_push.py` (mixin `SmoothPush`, a base of `FaceTools`) looks ahead between frames. Where the
+  mouse rests, at level snaps and for the change itself the shape is worked out in full. `win.synchronous` = always in full.
+- `ui/cuttools._live_actor` and `gui._move_live_lines` give the live surfaces and lines a new mesh instead of making the
+  actors again. **If you make the drawn lines depend on something new, add it to `gui._live_lines_key`.**
+  Tests: `tests/test_smooth_push.py`.
+
 ## Done, 2026-12-19, by Claude (line pins session): object snap is always on
 - The owner had the OSNAP button removed; F3 and the typed `osnap` / `os` went with it, so nothing in the window turns it
   off. Don't add a switch again. `win.osnap_on` stays, for tests only. F3 is free.

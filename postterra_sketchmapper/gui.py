@@ -3682,6 +3682,9 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         live = getattr(self, "_live", None)
         if live is None or self.highlight_actor is None or self.outline_actor is None or self.is_presenting:
             return None
+        box = self.section_box() if hasattr(self, "section_box") else None
+        if (self.section_on and self.project.active_section_planes()) or (box is not None and box["on"]):
+            return None  # (the filled cut follows the building)
         sel = frozenset(self._selected_building_ids())
         look = self.edge_look() if hasattr(self, "edge_look") else None
         if (self.back_edges or self.selected_roof_building() is not None or self.project.is_outline_file

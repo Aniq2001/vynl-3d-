@@ -23,6 +23,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from .. import depth_order
 from . import kinds, linework, section
 from . import scene as _scene
 from . import settings
@@ -384,9 +385,10 @@ def render(prj, spec, cam: Camera, rect, hid, plane, dpi: float):
                 if mesh.n_cells == 0:
                     continue
             if tex is not None:
-                pl.add_mesh(mesh, texture=tex, color="white", **how)
+                actor = pl.add_mesh(mesh, texture=tex, color="white", **how)
             else:
-                pl.add_mesh(mesh, color=tuple(c / 255.0 for c in (o.color or (200, 200, 200))[:3]), **how)
+                actor = pl.add_mesh(mesh, color=tuple(c / 255.0 for c in (o.color or (200, 200, 200))[:3]), **how)
+            depth_order.place(actor, o.back)
         _aim(pl.camera, cam, rect)
         pl.renderer.ResetCameraClippingRange()
         img = np.array(pl.screenshot(return_img=True), np.uint8)[..., :3]

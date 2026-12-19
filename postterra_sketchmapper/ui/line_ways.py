@@ -80,7 +80,7 @@ class LineWays:
     # ------------------------------------------------------------------ Down: along an edge, then square to it
     def _edge_dir_under(self, x, y):
         """The direction of the edge (of anything shown) under the mouse, or None."""
-        snap = self._pp_scene_snap()
+        snap = self._pp_scene_near(x, y)
         A, B = np.asarray(snap.edges_a, float), np.asarray(snap.edges_b, float)
         if not len(A):
             return None

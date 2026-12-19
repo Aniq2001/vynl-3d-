@@ -1,0 +1,56 @@
+"""Which of two surfaces in exactly the same place is seen: a block drawn against a painted wall has a wall of its own
+where the painted one is, and the graphics card drew a speckle of both that changed with every camera move (the
+owner's video of 19 December, a block opened with the Eraser). The design keeps both walls; the view draws the plain
+one a hair further back, so the paint is what is seen. Two different paints keep an order too: the later one wins.
+
+Only the depth the card compares is moved, never a point of the surface. It stays in front of the ground, which is
+drawn (2, 12) back (gui.render_ground). No Qt."""
+from __future__ import annotations
+
+PAINTS = 4  # paints take turns at this many depths, nearest first
+PLAIN = PAINTS  # a surface with no paint: behind every paint
+FACTOR, UNITS = 0.25, 2.5  # one step back: of the surface's slope, and of the smallest depth the card can tell
+
+
+def steps_back(i: int, n: int) -> int:
+    """How many steps back the paint number *i* of *n* (in the order they were put on) is drawn: the last is nearest."""
+    return (n - 1 - i) % PAINTS
+
+
+def place(actor, back: int) -> None:
+    """Draw *actor* *back* steps behind a surface in the same place."""
+    mapper = actor.GetMapper()
+    want = [FACTOR * back, UNITS * back]
+    if offset(actor) != want:
+        mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(*want)
+
+
+def offset(actor) -> list:
+    """[factor, units] *actor* is drawn back by."""
+    from vtkmodules.vtkCommonCore import reference
+
+    f, u = reference(0.0), reference(0.0)
+    actor.GetMapper().GetRelativeCoincidentTopologyPolygonOffsetParameters(f, u)
+    return [float(f), float(u)]
+
+
+SAME = 1e-4  # m: hits this near each other are in the same place
+
+
+def seen_first(picker):
+    """The actor *picker* should have found: of the ones hit in the same place as its first, the one drawn nearest
+    (a painted wall, not the plain one behind it). None when that is the one it has."""
+    actor = picker.GetActor()
+    props, at = picker.GetProp3Ds(), picker.GetPickedPositions()
+    if actor is None or props.GetNumberOfItems() < 2 or offset(actor)[1] <= 0:
+        return None
+    p = picker.GetPickPosition()
+    best, back = None, offset(actor)[1]
+    for i in range(min(props.GetNumberOfItems(), at.GetNumberOfPoints())):
+        a, q = props.GetItemAsObject(i), at.GetPoint(i)
+        if a is actor or a.GetMapper() is None or sum((u - v) ** 2 for u, v in zip(p, q)) > SAME ** 2:
+            continue
+        b = offset(a)[1]
+        if b < back:
+            best, back = a, b
+    return best

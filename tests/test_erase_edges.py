@@ -62,25 +62,42 @@ def gone_lines(prj, bid):
     return [k for s in (_solid_of(b), b.roof and b.roof.solid) if s for k, v in (s.marks or {}).items() if v == "hidden"]
 
 
-def test_a_click_on_a_face_says_how_to_delete_and_an_edge_erases_that_edge(win):
+def opened(prj, bid, n):
+    """Building *bid* lost one edge with the two faces that met on it, as SketchUp's Eraser (the owner's video of
+    18 December): it is taken apart into loose faces, *n* - 2 of them left."""
+    from postterra_sketchmapper.project import _solid_of
+
+    b = prj.building(bid)
+    return b is not None and b.exploded and len(_solid_of(b).faces) == n - 2
+
+
+def faces(prj, bid):
+    return len(prj.view_solid(bid).faces)
+
+
+def test_a_click_on_a_face_takes_only_that_face_and_an_edge_takes_its_two_faces(win):
     prj = win.project
     b = prj.add_building(box(0, 0, 10, 6), 4.0)
     win._after_model_change()
     aim(win, (5, -18, 8), (5, 0, 2))
     win.set_mode("eraser")
     n = len(prj._undo)
-    assert not win.click_at(*px(win, (5, 0, 2)))
-    assert prj.building(b.id) is not None and len(prj._undo) == n
-    assert "press Delete" in win.statusBar().currentMessage()
-    # the back edge of the floor shows through the middle of the front wall: not an edge the mouse can be on
-    assert not win.click_at(*px(win, (5, 6, 0)))
-    assert prj.building(b.id) is not None
+    k = faces(prj, b.id)
+    # the owner, 18 December: a click on a face erases that face only, its edges stay (one step); the back edge of
+    # the floor shows through the middle of the front wall, but the wall is what the mouse is on
+    for p in ((5, 0, 2), (5, 6, 0)):
+        assert win.click_at(*px(win, p))
+        nb = prj.building(b.id)
+        assert nb.exploded and faces(prj, b.id) == k - 1 and len(prj._undo) == n + 1
+        assert not any(abs(nb.solid.normal(f)[1] + 1) < 1e-6 for f in range(len(nb.solid.faces)))  # the front wall
+        win.undo()
+        assert not prj.building(b.id).exploded and faces(prj, b.id) == k
     for p in ((0, 0, 2), (5, 0, 4), (5, 6, 4)):  # a corner line, the top edge of the wall, the far edge of the roof
         x, y = px(win, p)
         assert win.click_at(x + 2, y - 2), p
-        assert len(gone_lines(prj, b.id)) == 1 and "Ctrl+Z" in win.statusBar().currentMessage()
+        assert opened(prj, b.id, k) and len(prj._undo) == n + 1, p  # the edge and its two faces: one step
         win.undo()
-        assert not gone_lines(prj, b.id)
+        assert not prj.building(b.id).exploded and faces(prj, b.id) == k
 
 
 def test_just_outside_the_outline_still_is_the_edge(win):
@@ -91,8 +108,9 @@ def test_just_outside_the_outline_still_is_the_edge(win):
     win.set_mode("eraser")
     x, y = px(win, (0, 0, 2))
     assert win._model_hit(x - 4, y) is None
-    assert not win.click_at(x - 25, y) and not gone_lines(prj, b.id)
-    assert win.click_at(x - 4, y) and len(gone_lines(prj, b.id)) == 1
+    k = faces(prj, b.id)
+    assert not win.click_at(x - 25, y) and not prj.building(b.id).exploded
+    assert win.click_at(x - 4, y) and opened(prj, b.id, k)
 
 
 def test_models_groups_and_the_one_in_front(win):
@@ -131,7 +149,7 @@ def test_a_round_model_has_its_outline_as_its_edge(win):
     assert win.click_at(x, y) and not prj.models
 
 
-def test_a_roof_edge_takes_that_edge_and_leaves_the_roof(win):
+def test_a_roof_edge_takes_that_edge_and_its_two_roof_faces(win):
     from postterra_sketchmapper.roofs import RoofSpec
 
     prj = win.project
@@ -142,8 +160,9 @@ def test_a_roof_edge_takes_that_edge_and_leaves_the_roof(win):
     ridge = s.vertices[s.vertices[:, 2] > s.vertices[:, 2].max() - 1e-6]
     aim(win, (5, -18, 12), (5, 3, 5))
     win.set_mode("eraser")
+    k = faces(prj, b.id)
     assert win.click_at(*px(win, ridge.mean(axis=0)))
-    assert prj.building(b.id).roof is not None and len(gone_lines(prj, b.id)) == 1
+    assert opened(prj, b.id, k)  # the ridge goes with both slopes, the walls and gables stay
 
 
 def test_a_sweep_takes_what_its_edge_crosses_in_one_step(win):

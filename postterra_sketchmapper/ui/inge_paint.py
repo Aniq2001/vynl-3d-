@@ -3,6 +3,8 @@ is GPL, only what its tool does on screen was looked at.
 
 * **Copy from Map / Face first** (the owner's choice, 12-18): Paint opens with it on, so the first click copies a map
   or a face and the next clicks paint with it; a material chosen in the Materials panel is painted at once instead.
+  Picked again with a texture already held, a click on a face with no paint pastes it (the owner, 12-19): there is
+  nothing to copy there, and taking its "no texture" lost the copied map and took paint off at the next click.
 * **Hover**: the face a click would paint is marked orange under the mouse; over a closed group nothing is marked
   (the click paints the group as a whole).
 * **Click** on a face paints that face. On a **closed group** the whole group takes the paint, but a face that already
@@ -89,6 +91,8 @@ class _AltTap(QtCore.QObject):
 class IngePaint:
     _ig_default = False  # the current paint is Default (no material): painting takes paint off
     _ig_hover_key = None
+    _ig_auto_pick = False  # Copy from Map / Face came on by itself with the tool (not by Alt or its button)
+    _ig_held = False  # a material was copied or chosen since the app opened: there is something to paste
 
     def _install_inge_paint(self) -> tuple:
         self._ig_alt_tap = _AltTap(self)
@@ -106,6 +110,7 @@ class IngePaint:
     def _ig_material_chosen(self):
         """A material was chosen: it is what the next click paints (Default and Copy from Map / Face end)."""
         self._ig_default = False
+        self._ig_held = True
         if getattr(self, "_sample_pick_mode", False) and getattr(self, "click_mode", None) == "paint":
             self.set_sample_pick_mode(False, quiet=True)
 
@@ -115,11 +120,41 @@ class IngePaint:
         if getattr(self, "click_mode", None) != "paint" or getattr(self, "_sample_pick_mode", False):
             return
         self._sample_pick_mode = True
+        self._ig_auto_pick = True
         self._ig_paint_cursor()
         if hasattr(self, "_sync_copied_texture_ui"):
             self._sync_copied_texture_ui()
+        if self._ig_held and not self._ig_default:
+            self.statusBar().showMessage("Click a plain roof or wall to paste the texture you hold, or a map or a "
+                                         "painted face to copy that one · tap Alt to paint every face with it")
+            return
         self.statusBar().showMessage("Copy from Map / Face: click a map or a face to copy its texture, then click "
                                      "faces to paint with it · tap Alt to paint with the current material")
+
+    def _ig_pastes_instead(self, x, y) -> bool:
+        """Copy from Map / Face came on by itself, a texture is held, and the face under the mouse has no paint to
+        copy: the click pastes there (Copy from Map / Face goes off)."""
+        if not self._ig_auto_pick or not self._ig_held or self._ig_default or self._alt_held():
+            return False
+        hit = self._model_hit(x, y)
+        if hit is None or hit.get("mid") is not None or hit.get("bid") is None:
+            return False
+        roof = bool(hit.get("roof", False))
+        if self.project.face_texture_at(int(hit["bid"]), hit["pos"], hit["normal"], roof_part=roof,
+                                        face_key=hit.get("face_key")) is not None:
+            return False
+        if self._sticker_at(x, y) is not None:
+            return False  # a photo stuck there: that is what is copied
+        self.set_sample_pick_mode(False, quiet=True)
+        return True
+
+    def choose_material(self, name):
+        self._ig_material_chosen()  # also when it is the one already chosen: No texture ends
+        return super().choose_material(name)
+
+    def use_colour_material(self, rgb):
+        self._ig_material_chosen()
+        return super().use_colour_material(rgb)
 
     # ------------------------------------------------------------------ the eyedropper
     def toggle_eyedropper(self) -> bool:
@@ -131,6 +166,7 @@ class IngePaint:
         return on
 
     def set_sample_pick_mode(self, on: bool, *, quiet: bool = False) -> bool:
+        self._ig_auto_pick = False  # asked for, or ended
         r = super().set_sample_pick_mode(on, quiet=quiet)
         self._ig_paint_cursor()
         return r
@@ -242,12 +278,68 @@ class IngePaint:
     # ------------------------------------------------------------------ what is painted
     def _paint_part_click(self, hit) -> bool:
         m = self.project.model(hit["mid"]) if hit.get("mid") is not None else None
+        if m is not None and self._ig_default and not self._ig_is_picture(m):
+            return self._ig_default_on_model(hit, m)
         if m is not None and self._ig_is_picture(m):
             if self.sample_material(hit):  # a click on it takes it, as Alt+click does: a click is never nothing
                 return True
             self.statusBar().showMessage("A picture is not painted · Alt+click it to take the picture as the paint")
             return True
         return super()._paint_part_click(hit)
+
+    def _ig_default_on_model(self, hit, m) -> bool:
+        """Default (No texture in the Textures box) on a 3D model: the part clicked takes back the texture it had
+        before it was painted (its own from the file, design_materials.unpainted). Ctrl (or Ctrl+Shift): every part
+        of the model; Shift: that part on every copy of it. A model in a closed group of several things: the group's
+        own paint (False)."""
+        from .. import design_materials as dm
+        from .. import map_texture_copy as mtc
+
+        prj = self.project
+        part = hit.get("part")
+        if prj.groups:
+            hb, hm = self._hit_items(hit.get("bid"), m.id)
+            if hb or set(hm) - {m.id}:
+                return False
+        ctrl, shift = self._ig_keys()
+        plain = mtc.plain_colour(prj, "walls")
+        if m.id in prj.locked_items()[1]:
+            self._hint(f"Model #{m.id} is on a locked layer: unlock it to bring its texture back")
+            return True
+        if ctrl or part is None or not 0 <= int(part) < len(m.parts):
+            if not any(getattr(p, "orig", None) is not None for p in m.parts):
+                self.statusBar().showMessage(f"{m.name} already has its own textures: it was not painted")
+                return True
+            prj.checkpoint()
+            m.parts = [dm.unpainted(p, plain) for p in m.parts]
+            m._bounds_cache = None
+            msg = f"{m.name} has its own textures back (Ctrl+Z to undo)"
+        else:
+            if getattr(m.parts[int(part)], "orig", None) is None:
+                self.statusBar().showMessage("That part already has its own texture: it was not painted · "
+                                             "Ctrl+click: the whole model")
+                return True
+            try:
+                n = dm.paint_part(prj, m.id, int(part), colour=plain, every_copy=shift, restore=True)
+            except ValueError as e:
+                self._hint(str(e))
+                return True
+            where = f" on all {n} copies" if shift and n > 1 else ""
+            msg = (f"That part of {m.name} has its own texture back{where} · Ctrl+click: the whole model "
+                   "(Ctrl+Z to undo)")
+        self.render_model()
+        if hasattr(self, "_after_model_change"):
+            self._after_model_change()
+        self.statusBar().showMessage(msg)
+        return True
+
+    def _ig_keys(self) -> tuple:
+        """(Ctrl, Shift) held with the click."""
+        try:
+            iren = self.plotter.iren.interactor
+            return bool(iren.GetControlKey()), bool(iren.GetShiftKey())
+        except Exception:  # noqa: BLE001 - no view: a plain click
+            return False, False
 
     @staticmethod
     def _ig_is_picture(m) -> bool:
@@ -496,7 +588,11 @@ class IngePaint:
         plain_models = [m for m in mids if prj.model(m) is not None and not self._ig_is_picture(prj.model(m))
                         and all(p.image is None and p.color is None for p in prj.model(m).parts)
                         and prj.model(m).color is None]
-        if not plain and not plain_models:
+        locked_m = prj.locked_items()[1]
+        textured_models = [m for m in mids if tex is None and m not in locked_m and prj.model(m) is not None
+                           and not self._ig_is_picture(prj.model(m))
+                           and any(getattr(p, "orig", None) is not None for p in prj.model(m).parts)]  # No texture
+        if not plain and not plain_models and not textured_models:
             self.statusBar().showMessage(f"{gname}: every face has its own material, so nothing changed — open it "
                                          "and paint the faces", 10000)
             return True
@@ -515,6 +611,15 @@ class IngePaint:
             from ..design_materials import paint_models
 
             paint_models(prj, sorted(plain_models), tex.image, (tex.tile_w, tex.tile_h), checkpoint=False)
+        if textured_models:
+            from .. import design_materials as dm
+            from .. import map_texture_copy as mtc
+
+            plain_rgb = mtc.plain_colour(prj, "walls")
+            for mid in textured_models:
+                mm = prj.model(mid)
+                mm.parts = [dm.unpainted(p, plain_rgb) for p in mm.parts]  # their own textures back
+                mm._bounds_cache = None
         self._ig_after_paint(before_st)
         self._after_model_change()
         self.statusBar().showMessage(f"{gname} painted as a whole; a face that already had its own material keeps it")

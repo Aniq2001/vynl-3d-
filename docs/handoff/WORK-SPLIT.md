@@ -26,6 +26,22 @@ Auto-sync commits every 5 minutes and live update ships each commit to installed
 - `tools/build_package.py --no-updates` makes a setup of changes that are not pushed yet: its copy takes no live updates.
   Never use it for the setup that `publish_update.py --setup` uploads.
 
+## Done, 2026-12-19, by Claude (map piece session): two walls in the same place no longer flicker
+- `depth_order.py` (no Qt): a plain building surface is drawn a hair behind a painted one in the same place; of two
+  paints the later wins. `Project._mesh_objects` sets `SceneObject.back`; whoever makes an actor from it calls
+  `depth_order.place(actor, o.back)` (gui, live drag, Cut / Push/Pull preview, sheets' 3D picture; `ui/batch.py` keeps
+  it). `MainWindow._pick` finds the wall that is seen. Keep the ground further back than `PLAIN` steps.
+  Tests: `tests/test_shared_wall_paint.py`.
+
+## Done, 2026-12-19, by Claude (line pins session): object snap is always on
+- The owner had the OSNAP button removed; F3 and the typed `osnap` / `os` went with it, so nothing in the window turns it
+  off. Don't add a switch again. `win.osnap_on` stays, for tests only. F3 is free.
+- Models snap at their own corners, never at the box round them (`model_snap.py`, no Qt). On the ground: the edges of
+  the foot, or of a flat face (`CadTools._model_plan_snap`; Move's drag uses it too). In 3D: models of over 2,000 points
+  are in `_pp_scene_snap()` only as their boxes (Push/Pull's level snap still reads those); for a point of the view use
+  `_pp_scene_near(x, y)`, which has the real sharp edges of the models under the mouse. A flat face's Center is its own
+  middle. Tests: `tests/test_osnap_always_on.py`, `tests/test_model_snap.py`.
+
 ## Done, 2026-12-18, by Claude (line pins session): every new line shows a start pin and a finish pin
 - New `ui/line_pins.py` (mixin `LinePins`, in `ui/more_tools.PARTS`) and `tests/test_line_pins.py`. One-line hooks in
   `ui/inge_line.py` (`_il_add`, `_il_show`), `ui/more_drawing.py` (`_md_finish_line`, `_md_show_line`), `gui.py`
@@ -45,6 +61,15 @@ Auto-sync commits every 5 minutes and live update ships each commit to installed
   and a closed group paste it on the matching faces (`MapPiecePart.paste_map_piece_on`). `inge_paint._ig_tex_key`: pieces
   match by name. Position Texture (4 pins) on a pasted piece starts the pins where it lies and keeps it glued
   (`TexturePositionTools._texpos_glue`, `map_piece.frame_to_face`).
+- 12-18 later: the whole map copied (a click on the map) now pastes on walls too: a wall takes the photo of its
+  building's place (`map_piece.piece_for_face` / `_place_triangles`). The Textures box (`ui/paint_textures.py`) has
+  No texture first: `use_no_texture` turns on IngePaint's Default, so faces clicked lose their paint.
+  On a 3D model Default brings back the part's own texture from its file (Ctrl the whole model, Shift every copy;
+  a group: its models too) — `IngePaint._ig_default_on_model`, `_paint_group`. Maps and photos are left alone.
+  `MeshPart.orig` = the part before it was first painted: set by `design_materials.painted(..., remember=True)` /
+  `remembered` in the user's paint paths, read by `unpainted`; saved as part row `orig` + arrays `vr<i>`/`fr<i>`/
+  `uvr<i>` (projectzip, presets check them). A new way of painting a model should pass remember=True.
+  No texture is a button to the right of the Textures grid, "No texture (Default)" (the owner's drawing).
   Tests: `tests/test_map_piece.py`.
 
 ## Done, 2026-12-18, by Claude (icon styles session): the tool icons redrawn to look like SketchUp's
@@ -55,6 +80,13 @@ Auto-sync commits every 5 minutes and live update ships each commit to installed
 - The tool bar's Sun (`gui.py`, sun_act) and the Large Tool Set's Make Component use their own `su-sun` and
   `su-make-component`; the side panel buttons (`ui/tray.py` PANELS and scene_act) use `panel-*` (73 icons in all).
   The old plain Tabler files (list-tree, palette, sun, components...) stay for the menus and other places using them.
+- Colours in the Textures box (owner's sketch, 18 Dec): `ui/paint_textures.py` COLOURS (20 plain colours) + More…
+  under the pictures, in a wrapping `_FlowLayout`; `use_paint_colour(rgb)` paints via `_set_colour_material`; the
+  colour painting stays pressed (`_ptx_sync_none` / `_ptx_colour_now`). Tests in `tests/test_paint_textures.py`.
+- Paste on a roof that is not selected (owner, 19 Dec): B with a texture already held still opens in copy mode, but a
+  click on a face with no paint pastes (`IngePaint._ig_pastes_instead`, used by `gui._paint_click`); before, it took
+  Default and the next click took paint off. Choosing any material ends No texture. Ctrl+Shift+V with nothing selected
+  uses the thing under the mouse (`MapPiecePart._paste_targets`). Tests: `tests/test_paint_paste_unselected.py`.
 
 ## Done, 2026-12-17, by Claude (second session): IngeTrazo's tools first, and batch 5
 The owner finds the app hard to use because it shows too much. Keep the everyday tools short; new extras go under More.

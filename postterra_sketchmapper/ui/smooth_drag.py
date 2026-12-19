@@ -343,6 +343,7 @@ class GpuDragSession:
         if vis_bids:
             if prj.building_mesh is None or not len(prj.building_mesh.faces):
                 return False
+            from .. import depth_order
             from ..gui import make_texture, poly_mesh
 
             all_bids = {b.id for b in prj.buildings}
@@ -375,6 +376,7 @@ class GpuDragSession:
                     else:
                         actor = win.plotter.add_mesh(mesh, color=win._style_colour(o), **common)
                     win._style_actor(actor)
+                    depth_order.place(actor, o.back)
                     proxy_actors.append(actor)
                     track(actor)
 

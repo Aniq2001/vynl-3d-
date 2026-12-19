@@ -556,7 +556,7 @@ def test_a_move_along_an_axis_still_snaps_its_distance():
 
 
 def test_no_key_is_on_two_commands(win):
-    """F3 (OSNAP) and Alt+3 (Stickers) were also on the 3D Move bar, and a key on two commands works for neither."""
+    """Alt+3 (Stickers) was also on the 3D Move bar, and a key on two commands works for neither."""
     from PySide6 import QtGui
 
     owners = {}

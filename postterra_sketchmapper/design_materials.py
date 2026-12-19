@@ -304,8 +304,54 @@ def fitted_uv(vertices, faces):
     return P, np.arange(len(P), dtype=np.int64).reshape(-1, 3), uv
 
 
-def painted(part, image=None, tile=None, colour=None, fit: bool = False):
-    """A new MeshPart: *part* with *image* (tiled at *tile* metres, or fitted to it), or plain *colour*."""
+def remembered(new, old):
+    """*new*, a repaint of model part *old*, remembering how the part looked before it was first painted (its
+    texture from the file), so No texture can bring that back (unpainted)."""
+    if new is old:
+        return new
+    return replace(new, orig=old.orig if getattr(old, "orig", None) is not None else old)
+
+
+def _same_triangles(a, b) -> bool:
+    """Do parts *a* and *b* have the same triangles (each in its place, corners in any order)?"""
+    Fa, Fb = np.asarray(a.faces), np.asarray(b.faces)
+    if Fa.shape != Fb.shape:
+        return False
+    if not len(Fa):
+        return True
+    keys = []
+    for p, F in ((a, Fa), (b, Fb)):
+        T = np.asarray(p.vertices, float)[F]
+        c = np.round(T * 1e4).astype(np.int64)
+        order = np.lexsort((c[:, :, 2], c[:, :, 1], c[:, :, 0]), axis=-1)
+        k = np.take_along_axis(c, order[:, :, None], axis=1).reshape(len(F), 9)
+        keys.append(k[np.lexsort(k.T[::-1])])
+    return bool(np.all(np.abs(keys[0] - keys[1]) <= 1))
+
+
+def unpainted(part, colour=None):
+    """Model part *part* as it looked before it was first painted (its own texture from the file); the part itself
+    when it was never painted. A part whose shape was changed since it was painted cannot take its old picture back:
+    it takes its own colour (else *colour*) plain."""
+    o = getattr(part, "orig", None)
+    if o is None:
+        return part
+    if _same_triangles(part, o):
+        return o
+    if o.color is not None:  # its own colour (a textured part's colour is its picture's)
+        colour = o.color
+    rgb = tuple(int(c) for c in (colour if colour is not None else (200, 200, 200))[:3])
+    return replace(part, uv=None, image=None, color=rgb, orig=None)
+
+
+def painted(part, image=None, tile=None, colour=None, fit: bool = False, *, remember: bool = False):
+    """A new MeshPart: *part* with *image* (tiled at *tile* metres, or fitted to it), or plain *colour*. *remember*
+    (the user's paint): it keeps how *part* looked before it was first painted (remembered), for No texture."""
+    new = _painted(part, image, tile, colour, fit)
+    return remembered(new, part) if remember else new
+
+
+def _painted(part, image=None, tile=None, colour=None, fit: bool = False):
     if image is None:
         rgb = tuple(int(c) for c in (colour if colour is not None else part.color or (200, 200, 200))[:3])
         return replace(part, uv=None, image=None, color=rgb)
@@ -390,7 +436,7 @@ def _presets_by_model(prj) -> dict:
 
 
 def paint_part(prj, mid: int, index: int, image=None, tile=None, colour=None, fit: bool = False,
-               every_copy: bool = False) -> int:
+               every_copy: bool = False, restore: bool = False) -> int:
     """Give part *index* of model *mid* the picture *image* (tiled at *tile* metres, or fitted to the part), or a
     plain *colour* (one undo step). *every_copy*: on every copy (copies_of), each keeping its other parts' paint,
     and on the component itself, so copies placed later have it too. A model painted all over in one colour keeps
@@ -411,14 +457,15 @@ def paint_part(prj, mid: int, index: int, image=None, tile=None, colour=None, fi
     locked = prj.locked_items()[1]
     targets = [t for t in targets if t.id not in locked]
     old_keys = {_parts_key(t) for t in targets}
-    new_part = painted(m.parts[index], image, tile, colour, fit)
+    new_part = (unpainted(m.parts[index], colour) if restore
+                else painted(m.parts[index], image, tile, colour, fit, remember=True))
     prj.checkpoint()
     lists = {}  # copies with the same parts and paint colour keep sharing their new parts
 
     def new_parts(parts, color):
         key = (tuple(id(p) for p in parts), color)
         if key not in lists:
-            base = list(parts) if color is None else [painted(p, colour=color) for p in parts]
+            base = list(parts) if color is None else [painted(p, colour=color, remember=True) for p in parts]
             base[index] = new_part
             lists[key] = base
         return lists[key]
@@ -448,7 +495,7 @@ def paint_models(prj, mids, image=None, tile=None, colour=None, fit: bool = Fals
     for m in models:
         key = _parts_key(m)
         if key not in done:
-            done[key] = [painted(p, image, tile, colour, fit) for p in m.parts]
+            done[key] = [painted(p, image, tile, colour, fit, remember=True) for p in m.parts]
         m.parts = list(done[key])
         m.color = None
         m._bounds_cache = None

@@ -317,8 +317,9 @@ def test_the_eraser_takes_the_pulled_out_rectangle_not_the_house(exploded):
     prj = win.project
     n, steps = len(prj.building(bid).solid.faces), len(prj._undo)
     win.set_mode("eraser")
-    assert not win.click_at(*px(win, (5, -0.22, 1.0)))  # the middle of a face: nothing
-    assert len(prj._undo) == steps and "Nothing erased" in said(win)
+    assert win.click_at(*px(win, (5, -0.22, 1.0)))  # the middle of a face: that face only (the owner, 18 Dec)
+    assert len(prj.building(bid).solid.faces) == n - 1 and len(prj._undo) == steps + 1
+    win.undo()
     aim(win, (9, -12, 3), (5, 0, 1.5))
     assert win.click_at(*px(win, (6, 0, 1.2)))  # where it meets the wall, on the side that is seen
     b = prj.building(bid)
@@ -368,14 +369,19 @@ def test_esc_in_a_sweep_keeps_everything(exploded):
     assert len(prj.building(bid).solid.faces) == n and len(prj._undo) == steps and not win._fs_chosen()
 
 
-def test_of_a_whole_building_only_the_line_is_hidden_and_explode_is_named(win):
+def test_an_edge_of_a_whole_building_takes_its_faces_and_explodes_it_in_one_step(win):
+    """SketchUp's Eraser (the owner's video of 18 December): no need to Explode first."""
     b = house(win.project)
-    n = len(b.solid.faces)
+    n = len(win.project.view_solid(b.id).faces)
     win._after_model_change()
     aim(win, (9, -12, 3), (5, 0, 1.5))
     win.set_mode("eraser")
+    steps = len(win.project._undo)
     assert win.click_at(*px(win, (6, -0.22, 1.2)))
-    assert len(win.project.building(b.id).solid.faces) == n and "Explode" in said(win)
+    nb = win.project.building(b.id)
+    assert nb.exploded and len(nb.solid.faces) < n and len(win.project._undo) == steps + 1
+    win.undo()
+    assert not win.project.building(b.id).exploded
 
 
 def test_make_whole_again(exploded):

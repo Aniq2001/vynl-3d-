@@ -26,7 +26,7 @@ WHOLE = {"copytex", "sampletex", "pastetex", "dormer", "cupola", "multitier", "r
          "photoshop", "importimg", "placeimg"}
 DRAWN = {"rect": "rectangle", "poly": "polygon", "circle": "circle", "ngon": "ngon"}
 NO_PICK = {"rectangle", "polygon", "circle", "ngon", "box", "undo", "redo", "distance", "area", "grid", "ortho",
-           "osnap", "layer", "style", "line", "text"}  # the selection does not matter to these
+           "layer", "style", "line", "text"}  # the selection does not matter to these
 
 
 def _things(win) -> dict:

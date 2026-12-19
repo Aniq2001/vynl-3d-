@@ -123,7 +123,7 @@ rail │ ┌ the 3D view, the whole width ────────────�
      │ │ │ ← Back Next →│    as cards of liquid glass)     │            │ │ │ Tags …)
      │ │ ╰──────────────╯  status chip               axes  ╰────────────╯ │ │
  Sun │ └────────────────────────────────────────────────────────────────────┘ │
-Memory 12.4 / 15.7 GB  ▴ Command: [            ]  SNAP GRID ORTHO OSNAP   messages   pet
+Memory 12.4 / 15.7 GB  ▴ Command: [            ]  SNAP GRID ORTHO         messages   pet
 ```
 
 * **Compact, so the 3D view is big** (2026-12-11): the **3D | Plan + 3D | 3 views** switch and **Scenes** sit in the top
@@ -261,7 +261,7 @@ the long tool bar described below. A tool bar you arranged yourself stays as you
 * **Offset and Follow Me as IngeTrazo's** (ui/inge_offset.py, ui/inge_followme.py): before the Offset click the face's edge nearest the mouse shows thick blue with a red square; the click fixes that edge and the distance is from **that edge's line** (across it goes outwards), with no grid rounding, a red dashed line and a white dot; no double-click repeat; a number typed goes the way the mouse is (inwards before it moves), minus turns it round, and a number typed straight after an offset makes it again at that size in the same undo step. **Follow Me** starts with the profile and path way: click the profile face, then **move over edges** — the path joins up along them in red with the sweep shown (back over an edge takes it off, back to the start closes it) — and a click finishes; with the path selected first, one click on the profile sweeps and the selection is used up. The ready-made mouldings stay in the Follow Me menu.
 * **Protractor, Dimension, Text and Section as IngeTrazo's** (ui/inge_protractor.py, ui/inge_annotate.py, ui/inge_section.py): the **Protractor** snaps to 15° only near the vertex (within 75 px), farther out it is free to 0.1°; a typed angle goes the way the mouse is, and a number typed straight after turns that guide (minus: the other side) in one undo step; picking it always starts with guides on, Ctrl says "Create guides: on / off - measure only". **Dimension**: a first click on the body of an edge takes both its ends, the next click places it. **Text** is always two clicks (the point, then where the label goes) and asks in a multi-line "Text" box, filled with the edge length, face area or the point's (x, y, z). **Section Plane**: a glyph follows the mouse; the click puts the plane exactly there as the one active cut, then the tool goes back to Select.
 * **Angle Dimension, 3D Text and Section Box as IngeTrazo's** (ui/inge_angledim.py, ui/inge_text3d.py, ui/section_box_part.py): the **Angle Dimension** has the key Shift+D; a first click on the body of an edge takes it as one side and a click on a second edge finds the corner (where the lines meet), or click the corner and a point on each side; a last click places the arc, and the mouse picks which of the four angles and how far out. **3D Text**: one line, Bold, 25 cm high, 5 cm deep (0 = flat); the letters follow the mouse, stand with their back on a wall or stand up on open ground; right-click › Edit 3D Text… (unchanged does nothing). **Section Box**: with things selected it makes a new box round them (5 %, at least 1 cm), else it takes up the box there is; grips have double arrows, the face under the mouse lights up and can be dragged itself, a face is pulled level with a corner within 8 px, its distance shows at the face, a typed number goes the way of the drag (out before any move, minus turns it), Enter or Tab ends.
-* **Solid Tools as IngeTrazo's** (ui/inge_solid.py, ported from IngeTrazo, GPL-3.0-or-later): with solids selected, Outer Shell, Union and Intersect run at once on all of them (Split on two), then Select; Subtract and Trim ask for the clicks (the first one cuts). Otherwise click solid 1, then solid 2; Union and Outer Shell keep adding each further click to the result. The pointer shows 1, 2 or a grey cross (not a solid); the first pick is selected, Esc drops it; refusals use IngeTrazo's words. **Split with Plane** takes no clicks: with solids selected it puts an orange see-through cut plane through their middle (level, a fifth wider) and switches to Move; place it with Move or Rotate, then Enter or right-click › Split with This Plane cuts every solid it goes through, all the way across, and the plane goes (one undo step). Any model that is one flat face works as a cut plane too. Split at the Section Plane stays as an extra.
+* **Solid Tools as IngeTrazo's** (ui/inge_solid.py, ported from IngeTrazo, GPL-3.0-or-later): with solids selected, Outer Shell, Union and Intersect run at once on all of them (Split on two), then Select; Subtract and Trim ask for the clicks (the first one cuts). Otherwise click solid 1, then solid 2; Union and Outer Shell keep adding each further click to the result. The pointer shows 1, 2 or a grey cross (not a solid); the first pick is selected, Esc drops it; refusals use IngeTrazo's words. **Split with Plane** takes no clicks: with solids selected it puts an orange see-through cut plane through their middle (level, a fifth wider) and switches to Move; place it with Move or Rotate, then Enter or right-click › Split with This Plane cuts every solid it goes through, all the way across, and the plane goes (one undo step). Any model that is one flat face works as a cut plane too. Split at the Section Plane stays as an extra. **Live Union / Live Subtract / Live Intersect** (ui/inge_live.py, live_bool.py): click the piece, then the building or model it acts on; the piece leaves the view but keeps acting (kept in the design's file), and the result follows it: while a Live tool is in hand the pieces show as blue ghosts, a click on one (or on the hole it made) opens it as a model for Move, Rotate, Scale or Push/Pull, Esc puts it back. Moving the result takes its pieces along. Right-click a live result: Live Pieces (Edit Piece, Live Operation, Take Out), Apply Live Boolean, Remove Live Boolean. A piece taken out comes back as a model; textures on a live result are not kept.
 * **As IngeTrazo does**: in Circle a tap of **Ctrl** makes a **guide circle** (a grey ring to snap to; Edit › Delete
   Guides takes it away); in Rectangle a tap of **Ctrl** switches between drawing from a corner and **from the
   centre**, before or after the first click; **double-click** a dimension to change its text (`<>` is the length), a
@@ -347,7 +347,7 @@ sticker · **J** Move sticker. SketchUp's Shift+Space (Lasso) and I (Image Igloo
 Other keys: **Ctrl+Z / Ctrl+Y** undo / redo · **Delete** removes the selection · **Enter** finishes a polygon ·
 **Ctrl+I** import · **Ctrl+E** export · **V** top view · **Shift+P** points on/off · **Shift+O** edges on/off ·
 **Ctrl+1 / 2 / 3** views · **F2** rename in the Scene list · **F5** Present · **Ctrl+N** new · **Ctrl+O** open ·
-**Ctrl+S** save · **Ctrl+Shift+S** save as · **F1** quick guide · **F3 / F7 / F8 / F9** object snap, grid, ortho, snap · **Ctrl+B / Ctrl+Alt+B**
+**Ctrl+S** save · **Ctrl+Shift+S** save as · **F1** quick guide · **F7 / F8 / F9** grid, ortho, snap · **Ctrl+B / Ctrl+Alt+B**
 fold the left / right panels · **Ctrl+Space** command line.
 
 ### More of SketchUp's ways (what its tutorials teach first)
@@ -380,7 +380,7 @@ fold the left / right panels · **Ctrl+Space** command line.
   snaps exactly there, with a pink dashed line from that line's end to the mouse (the fourth side, when you draw the
   third side of a rectangle). The dashes also show, for any shape and length, as long as the mouse is in line with an
   earlier corner of it: straight along one of its sides, square to the side there, or along an axis. Each corner shows
-  its angle, with a small square at 90°. On the ground and on walls; Object Snap off stops the snapping.
+  its angle, with a small square at 90°. On the ground and on walls.
 * **Tape Measure guides**: in Measure tap **Ctrl** (or hold it on the first click). Click by a building's edge, then
   where the guide goes or type its distance: a dashed guide line parallel to the edge. Click by a corner for a guide
   point (an arrow key holds its direction). Drawing snaps to guides, to where they cross walls and each other, and to
@@ -613,7 +613,7 @@ and press Enter.
 **Points**: `10,5` absolute · `@3,4` from the last point · `@10<30` 10 m at 30° · `d<a` from the origin ·
 lengths can have units and sums (`2.5m`, `1200mm`, `3+4.5`).
 **Drafting aids** (buttons on the command bar): **SNAP** F9 (grid step and corners) · **GRID** F7 · **ORTHO** F8 (only
-along X or Y) · **OSNAP** F3: snaps to the **endpoint**, **midpoint**, **centre** and **intersection** of edges and to the
+along X or Y). **Object snap** is always on: it snaps to the **endpoint**, **midpoint**, **centre** and **intersection** of edges and to the
 **perpendicular** from the base point; a green marker shows which.
 
 ## Auto 3D model (one click, no AI)

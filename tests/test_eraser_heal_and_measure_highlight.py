@@ -189,7 +189,7 @@ def test_eraser_drag_across_wall_window_edge_heals_surface_without_deleting_buil
     assert len(win.project.building(b.id).solid.faces) == 6
 
 
-def test_eraser_click_middle_of_plain_building_erases_nothing_its_edge_goes_alone(win):
+def test_eraser_click_middle_of_plain_building_takes_that_face_its_edge_goes_with_its_faces(win):
     from postterra_sketchmapper.gui import _world_to_display
 
     win.project.add_building(box(0, 0, 10, 6), 4.0, base_z=0.0)
@@ -198,10 +198,12 @@ def test_eraser_click_middle_of_plain_building_erases_nothing_its_edge_goes_alon
     ren = _aim_plotter(win, (5.0, -18.0, 3.0), focal=(5.0, 0.0, 2.0))
     x, y = _world_to_display(win.plotter, (5.0, 0.0, 2.0), ren)
     win.set_mode("eraser")
-    assert not win._erase_at(x, y)
-    assert len(win.project.buildings) == 1
+    assert win._erase_at(x, y)  # the middle of the front wall: that face only (the owner, 18 December)
+    assert len(win.project.buildings) == 1 and len(win.project.buildings[0].solid.faces) == 5
+    win.undo()
     assert win._erase_at(*_world_to_display(win.plotter, (0.0, 0.0, 2.0), ren))
-    assert len(win.project.buildings) == 1 and list(win.project.buildings[0].solid.marks.values()) == ["hidden"]
+    b = win.project.buildings[0]  # SketchUp: the corner goes with its two walls (the owner's video, 18 December)
+    assert len(win.project.buildings) == 1 and b.exploded and len(b.solid.faces) == 4
 
 
 def test_eraser_does_not_erase_back_wall_split_edge_through_front_wall(win):

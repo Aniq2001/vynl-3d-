@@ -200,9 +200,10 @@ def hide_line(prj, bids, q, way) -> int:
     return n
 
 
-def erase_line(prj, bid: int, a, b, q, others=()) -> str:
+def erase_line(prj, bid: int, a, b, q, others=(), *, hide: bool = True) -> str:
     """The line from *a* to *b* of building *bid* erased where it was clicked, at *q* (one undo step). *others*: the
-    buildings that may be joined to it. "joined" | "hidden" | "" (there is no such line)."""
+    buildings that may be joined to it. "joined" | "hidden" | "" (there is no such line). With *hide* False a line
+    that joins nothing is left as it is: "crease" (the Eraser then takes it with its two faces, as SketchUp)."""
     a, b, q = (np.asarray(p, float) for p in (a, b, q))
     size = float(np.linalg.norm(b - a))
     if size < 1e-9:
@@ -217,6 +218,8 @@ def erase_line(prj, bid: int, a, b, q, others=()) -> str:
             return "joined"
         except ValueError:
             pass  # (they don't make one closed shape: the line is hidden instead)
+    if not hide:
+        return "crease"
     return "hidden" if hide_line(prj, [bid, *near], q, way) else ""
 
 

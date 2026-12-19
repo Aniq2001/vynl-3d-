@@ -369,8 +369,11 @@ class MapPaintTools:
         self.paint_roofs_from_map()
 
     def map_on_ground(self) -> bool:
-        """True while a map plate is shown (the view then leaves out its ground grid, which would show through)."""
+        """True while a map plate is shown, or your own photo locked in its place, which is the map then
+        (ui/maplayer.py): the view leaves out its ground grid, which would show through."""
         prj = self.project
+        if hasattr(self, "_own_photo_map") and self._own_photo_map():
+            return True
         plates = [m.id for m in prj.models if str(m.source).startswith(mapphoto.SOURCE_PREFIX)]
         if not plates:
             return False
@@ -944,7 +947,7 @@ class MapPaintTools:
                     return self.paste_model_texture(mids)
 
             if not bids and not mids:
-                self.statusBar().showMessage("Select one or more buildings or 3D models first, then Paste Texture (Ctrl+Shift+V)")
+                self.statusBar().showMessage("Point at a building or 3D model, or select some, then Paste Texture (Ctrl+Shift+V)")
                 return False
 
             res = mtc.apply_sample_to_selection(self.project, bids=bids, mids=mids, sample=sample,

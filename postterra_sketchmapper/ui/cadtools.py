@@ -28,10 +28,20 @@ UNITS = (("Auto (as the file says, else metres)", None), ("Metres", 1.0), ("Cent
          ("Millimetres", 0.001), ("Inches", 0.0254), ("Feet", 0.3048))
 TOGGLES = (("SNAP", "F9", "Snap to the grid step and to corners"), ("GRID", "F7", "Show the ground grid"),
            ("ORTHO", "F8", "Keep lines straight along X or Y"),
-           ("OSNAP", "F3", "Snap to ends, middles, centres and crossings of edges"))
+           ("AXIS", "F6", "Snap lines onto the red, green and blue axes (the arrow keys still hold one)"))
 SNAP_COLOUR = "#22c55e"
 NEAR_GROUND = 1.0  # m: a dot on an edge this near the ground is where a shape drawn on the ground goes
 TYPE_KEYS = set("0123456789@-.,<+/*")  # / and * start SketchUp's /5 and *5 arrays
+
+
+def _saved_axis_snap() -> bool:
+    """AXIS (axis snapping) as it was left last time: on unless it was turned off."""
+    try:
+        from .store import settings
+
+        return bool(settings().value("axis_snap", True, type=bool))
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def model_exts() -> list:
@@ -47,6 +57,16 @@ def export_formats() -> dict:
 def model_filter() -> str:
     globs = " ".join(f"*{e}" for e in model_exts())
     return f"3D models ({globs});;All files (*)"
+
+
+def _map_file(path) -> str | None:
+    """'kmz' for a Google Earth file (KMZ, KML), 'gdb' for an Esri File Geodatabase, else None. Picked in Import 3D
+    model, they come in through their own import, so their models and outlines go to their place on the map."""
+    if Path(path).suffix.lower() in (".kmz", ".kml"):
+        return "kmz"
+    from ..gdb_import import is_gdb_path
+
+    return "gdb" if is_gdb_path(path) else None
 
 
 def _lines(polylines) -> pv.PolyData:
@@ -281,9 +301,10 @@ class CadTools:
             return
         self.selected_models: set = set()
         self.hidden_models: set = set()
-        self.osnap_on = True
+        self.osnap_on = True  # always on (the owner, 19 December: no button, key or command turns it off)
         self.osnap_kinds = cad.ALL_SNAPS - {cad.NEAREST}  # running snaps; Nearest catches every click near a wall
         self.ortho_on = False
+        self.axis_snap_on = _saved_axis_snap()  # the owner, 18 December: axis snapping on/off (AXIS, F6), remembered
         self._cmd = None  # the running command (a generator) and what it waits for
         self._ask = None
         self._cmd_name = None
@@ -328,7 +349,7 @@ class CadTools:
         self.show_ground.toggled.connect(lambda *_: self._sync_toggles())
         self._sync_toggles()
         self.cmd_bar.log("Type a command (HELP lists them all) · while drawing, type points like 10,5 or @4,3 "
-                         "or a length · F3 object snap, F8 ortho, F9 snap")
+                         "or a length · F8 ortho, F9 snap")
         if in_status:  # from now on each answer also shows as the status message (the start hint above does not)
             self.cmd_bar.logged.connect(lambda text: self.statusBar().showMessage(text, 8000))
         from .. import _dev_credits
@@ -344,7 +365,7 @@ class CadTools:
     # ---- toggles
     def _toggle_state(self, name) -> bool:
         return {"SNAP": self._snap_step() > 0, "GRID": self.show_ground.isChecked(), "ORTHO": self.ortho_on,
-                "OSNAP": self.osnap_on}[name]
+                "AXIS": getattr(self, "axis_snap_on", True)}[name]
 
     def _set_toggle(self, name, on):
         if name == "SNAP":
@@ -360,12 +381,16 @@ class CadTools:
             self.show_ground.setChecked(bool(on))
         elif name == "ORTHO":
             self.ortho_on = bool(on)
-        elif name == "OSNAP":
-            self.osnap_on = bool(on)
-            if not on:
-                self._clear_marker()
-                if hasattr(self, "_pp_clear"):
-                    self._pp_clear()
+        elif name == "AXIS":
+            self.axis_snap_on = bool(on)
+            try:
+                from .store import settings
+
+                settings().setValue("axis_snap", bool(on))  # kept for the next start (POSTTERRA_HOME in tests)
+            except Exception:  # noqa: BLE001 (not kept: it still works now)
+                pass
+            if not on and hasattr(self, "_pp_clear"):
+                self._pp_clear()
         self._sync_toggles()
         self.statusBar().showMessage(f"{name} {'on' if self._toggle_state(name) else 'off'}")
 
@@ -1168,16 +1193,37 @@ class CadTools:
             for m in getattr(self.project, "models", []):
                 if m.id in hidden_m or (callable(is_ground) and is_ground(m)):
                     continue
-                lo, hi = m.bounds()
-                corners = [(lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])]
-                segs += list(zip(corners, corners[1:] + corners[:1]))
-                centers.append(((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2))
+                edges, centre = self._model_plan_snap(m)
+                segs += edges
+                centers.append(centre)
             if getattr(self, "guides", None) or getattr(self, "guide_points", None):  # Tape Measure guides
                 gs, gc = self._guide_snap_geometry()
                 segs += gs
                 centers += gc
             self._snap_cache = (cad._segment_array(segs), centers)  # as one array: not converted on each move
         return self._snap_cache
+
+    def _model_plan_snap(self, m) -> tuple:
+        """(edges, centre) of a model for drawing on the ground: the edges of its foot, or of a flat face
+        (model_snap.py). The box round it has corners where the shape has none. Kept for each model until its shape
+        or place changes."""
+        from .. import model_snap
+
+        kept = self.__dict__.setdefault("_model_plan_kept", {})
+        parts = tuple(p.vertices for p in m.parts)
+        key = (tuple(id(v) for v in parts), m.matrix.tobytes())
+        old = kept.get(m.id)
+        if old is not None and old[0] == key:
+            return old[2]
+        try:
+            got = (model_snap.plan_edges(m), model_snap.plan_centre(m))
+        except Exception:  # noqa: BLE001 (a broken mesh: nothing of it to catch but its middle)
+            lo, hi = m.bounds()
+            got = ([], ((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2))
+        if len(kept) > 2 * len(self.project.models) + 50:  # models long gone
+            kept.clear()
+        kept[m.id] = (key, parts, got)  # (the points are held, so the ids in the key stay theirs)
+        return got
 
     def _cad_model_changed(self):
         """render_model() calls this: snapping must look at the new shapes."""
@@ -1373,13 +1419,20 @@ class CadTools:
             self.statusBar().showMessage(message + " (Ctrl+Z to undo)")
 
     def delete_items(self, bids, mids):
-        """Erase buildings and models (one undo step)."""
+        """Erase buildings and models (one undo step). What is locked stays, and the status line says so."""
         if not bids and not mids:
             return False
+        locked_b, locked_m = self.project.locked_items()
+        held = len(set(bids) & locked_b) + len(set(mids) & locked_m)
+        going = len(bids) + len(mids) - held
+        if not going:
+            self.statusBar().showMessage(("It is locked" if held == 1 else f"These {held} are locked")
+                                         + ": right-click > Unlock, then erase")
+            return False
         self.project.remove_items(bids, mids)
-        self.hidden_models -= set(mids)
+        self.hidden_models -= set(mids) - locked_m
         self.placed_list.setCurrentRow(-1)
-        self._items_after_change([], [], f"Erased {len(bids) + len(mids)} object(s)")
+        self._items_after_change([], [], f"Erased {going} object(s)" + (f" · {held} locked, kept" if held else ""))
         return True
 
     # ------------------------------------------------------------------ the commands
@@ -1647,9 +1700,6 @@ class CadTools:
 
     def _cmd_ortho(self):
         self._set_toggle("ORTHO", not self.ortho_on)
-
-    def _cmd_osnap(self):
-        self._set_toggle("OSNAP", not self.osnap_on)
 
     def _cmd_grid(self):
         self._set_toggle("GRID", not self.show_ground.isChecked())
@@ -1960,6 +2010,11 @@ class CadTools:
             for p in self._ask_open_paths("Import 3D models (Ctrl+A picks all)", model_filter()):
                 self.import_model_dialog(p)  # into the import queue, in the order picked
             return
+        if _map_file(path):  # Google Earth or a geodatabase: through its own import, to its place, in the queue
+            self._import_queue.append((str(path), None, None))
+            if not self._importing:
+                self._next_import()
+            return
         up = {0: "auto", 1: "z", 2: "y"}[self.up_axis.currentIndex()]
         unit = self.import_units.currentData()
         if Path(path).suffix.lower() in OWN_EXTS - NO_UNIT:  # its reader gives metres
@@ -1979,9 +2034,19 @@ class CadTools:
         self._importing = True
         path, up, unit = self._import_queue.pop(0)
         prj = self.project
+        kind = _map_file(path)
+        if kind:  # as ☰ Map → Import Google Earth / File Geodatabase do it (ui/maptools.py)
+            if hasattr(self, "cancel_command"):
+                self.cancel_command(quiet=True)
+            spin = getattr(self, "new_h", None)  # outlines with no height in the file get the drawing height
+            height = (float(spin.value()) if spin is not None else 0.0) or 6.0
 
         def work():
             try:
+                if kind == "kmz":
+                    return prj.import_kmz(path, height=height), None
+                if kind == "gdb":
+                    return prj.import_gdb(path, height=height), None
                 if Path(path).suffix.lower() in IFC_EXTS:  # each wall, window ... as a thing of its own
                     from ..ifc_import import bring_in
 
@@ -2000,6 +2065,8 @@ class CadTools:
                 elif err is not None:
                     self.statusBar().clearMessage()
                     self.error(f"Couldn't import {Path(path).name}: {err}")
+                elif kind:  # what came in, its notes and the place, as the map imports say it
+                    self._kmz_imported(model, path)
                 else:
                     self._model_imported(model, path)
             finally:
@@ -2377,6 +2444,8 @@ class CadTools:
         self._sync_model_box()
         if hasattr(self, "render_photo_grips"):
             self.render_photo_grips()
+        if hasattr(self, "_map_timer"):  # a hidden photo isn't the map any more (ui/maplayer.py)
+            self.map_follow()
 
     # ---- layers
     def _build_layers_box(self):

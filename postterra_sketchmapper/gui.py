@@ -26,10 +26,12 @@ from shapely.geometry import Polygon
 
 from . import _vtk as vtk
 from . import demo_data
+from . import depth_order
 from . import group_tags  # a group's own tag
 from . import handoff  # files from a second start (dropped on the icon) come to this window
 from .qt_env import set_windows_app_id
 from . import warehouse as wh
+from . import wide_lines  # lines that pass the eye stay thin
 from .cad import OutlineCorners  # the snap grid's corners, kept until an outline changes
 from .line_align import LineAlignment, classify_line_alignment
 from .loaders import POINT_EXTS, SUPPORTED_EXTS, OutlineFile, PointCloud, load_file
@@ -91,6 +93,7 @@ from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other
 from .ui.arc3 import ThreePointArc  # SketchUp's 3 Point Arc
 from .ui.sketchup_draw_tools import SU_DRAW_MODES, SketchUpDrawTools  # Freehand, Arc (from its centre), Pie
 from .ui.sketchup_pro_panels import SketchUpProPanels  # Outliner, Fog, Two-Point Perspective, Hidden Objects
+from .edge_looks import lines_changed
 from .ui.edge_blocks import EdgeBlocks, joined
 from .ui.facetools import FaceTools
 from .ui.freerect import SHAPE_KINDS, FreeRectangles
@@ -1656,6 +1659,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         p.add_axes(viewport=(0.86, 0.0, 1.0, 0.14))  # lower right: the lower left holds the status chip
         self._draw_as_graphics(graphics.current())  # depth peeling and FXAA, as the graphics quality says
         vtk.vtkMapper.SetResolveCoincidentTopologyToPolygonOffset()
+        self.wide_lines = wide_lines.WideLines(p.ren_win)  # a line that passes the eye stays thin (wide_lines.py)
         self.main_view = _View(p.renderer, "3D")
         self.main_view.fitted = True
         self.order = [self.main_view]
@@ -3426,6 +3430,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                     apply_pbr_to_vtk_property(actor.GetProperty(), pbr)
                 self._style_actor(actor)
                 full = actor.GetMapper().GetInput()
+            if inst is None:  # (copies with one mapper are models: never drawn back)
+                depth_order.place(actor, o.back)  # paint in front of a plain wall in the same place: no flicker
             self.model_actors.append(actor)
             self._model_meta.append((key, full, name, drawn))
             self._model_mids.append(o.model_id)
@@ -3540,6 +3546,12 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         # drawn with the solid things, just after the ground it lies on, still blended at 60 %: a see-through actor
         # would make VTK peel the whole scene in layers every frame (about half of each frame's time)
         grid.ForceOpaqueOn()
+        # behind a model's face lying on the ground (a SketchUp model's site photo, a floor), still in front of the
+        # ground: VTK's usual pull of lines toward the eye drew the grid over those faces. 10 to 14 units hide it under
+        # them and keep it over the ground (20 hides it under the ground too); no slope factor: on lines it hid the
+        # grid under the ground from some angles. A camera far off and low can still see a few lines through those
+        # faces (the GPU pushes faces seen edge-on back more than lines).
+        grid.mapper.SetRelativeCoincidentTopologyLineOffsetParameters(0.0, 12.0)
         if getattr(self, "_map_drawn", None) is not None and self.map_showing():
             grid.SetVisibility(False)  # the street map shows the ground instead
             self._ground_under_map()
@@ -3606,24 +3618,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         elif blds and show:
             on_hidden_layers = self._hidden_now()[0] | set(getattr(self, "_drag_hidden_bids", ()))
             default = np.array(QtGui.QColor(self._edge_colour_hex(vs.outline)).getRgbF()[:3])
-            kept = self.__dict__.setdefault("_edge_blocks", EdgeBlocks())  # each building's lines (ui/edge_blocks.py)
-            kept.keep_only({b.id for b in blds})
-            soft = float(getattr(self, "soften_angle", 20.0))
-            blocks, cols, by_layer = [], [], {}
-            dashes = self._dashed_tags()  # tags with a dash style: their edges apart (ui/tag_dashes.py)
-            for b in blds:
-                if b.id in on_hidden_layers:
-                    continue
-                block = kept.get(b, self._live_solid(b), soft, lambda b=b: self._outline_polylines([b]))
-                layer = group_tags.tag_of(self.project, "building", b.id)  # Untagged in a tagged group: the group's
-                if layer not in by_layer:
-                    c = self._layer_outline_colour(layer)
-                    by_layer[layer] = default if c is None else c
-                if layer in dashes:
-                    dashed.append((dashes[layer], *block, by_layer[layer]))
-                    continue
-                blocks.append(block)
-                cols.append(by_layer[layer])
+            blocks, cols, dashed = self._outline_blocks(blds, on_hidden_layers, default)
             mesh = joined(blocks, cols)
             if mesh is not None:
                 self.outline_actor = self.plotter.add_mesh(mesh, scalars="rgb", rgb=True, line_width=2,
@@ -3663,6 +3658,63 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self._apply_section()
         self.render_plan()
         self.plotter.render()
+
+    def _outline_blocks(self, blds, off, default) -> tuple:
+        """(the lines of each building, their colours, those of dashed tags) of *blds*, without the ones in *off*."""
+        kept = self.__dict__.setdefault("_edge_blocks", EdgeBlocks())  # each building's lines (ui/edge_blocks.py)
+        kept.keep_only({b.id for b in blds})
+        soft = float(getattr(self, "soften_angle", 20.0))
+        blocks, cols, by_layer, dashed = [], [], {}, []
+        dashes = self._dashed_tags()  # tags with a dash style: their edges apart (ui/tag_dashes.py)
+        for b in blds:
+            if b.id in off:
+                continue
+            block = kept.get(b, self._live_solid(b), soft, lambda b=b: self._outline_polylines([b]))
+            layer = group_tags.tag_of(self.project, "building", b.id)  # Untagged in a tagged group: the group's
+            if layer not in by_layer:
+                c = self._layer_outline_colour(layer)
+                by_layer[layer] = default if c is None else c
+            if layer in dashes:
+                dashed.append((dashes[layer], *block, by_layer[layer]))
+                continue
+            blocks.append(block)
+            cols.append(by_layer[layer])
+        return blocks, cols, dashed
+
+    def _live_lines_key(self):
+        """What the lines drawn now depend on besides the shape of the live building; None when they can't just follow."""
+        live = getattr(self, "_live", None)
+        if live is None or self.highlight_actor is None or self.outline_actor is None or self.is_presenting:
+            return None
+        sel = frozenset(self._selected_building_ids())
+        look = self.edge_look() if hasattr(self, "edge_look") else None
+        if (self.back_edges or self.selected_roof_building() is not None or self.project.is_outline_file
+                or live["bid"] not in sel or self._dashed_tags() or (look is not None and lines_changed(look))):
+            return None
+        off = self._hidden_now()[0] | set(getattr(self, "_drag_hidden_bids", ()))
+        vs = self.view_style
+        return (id(self.outline_actor), id(self.highlight_actor), sel, frozenset(off), self.face_style, vs.outline,
+                vs.highlight, self.show_outlines.isChecked(), float(getattr(self, "soften_angle", 20.0)),
+                live["drawn"], self.theme_name)
+
+    def _move_live_lines(self) -> bool:
+        """While one building is drawn live (ui/cuttools.LiveBuilding), its lines and highlight follow in the actors that
+        are there; nothing else that render_outlines draws changes meanwhile. False: draw them all again."""
+        live, now = self._live, self._live_lines_key()
+        if now is None or now != live.get("lines"):
+            return False
+        sel, off = now[2], now[3]
+        vs = self.view_style
+        blds = self.project.buildings
+        default = np.array(QtGui.QColor(self._edge_colour_hex(vs.outline)).getRgbF()[:3])
+        mesh = joined(*self._outline_blocks(blds, off, default)[:2])
+        lines = self._outline_polylines([b for b in blds if b.id in sel])
+        if mesh is None or not lines:
+            return False
+        self.outline_actor.GetMapper().SetInputData(mesh)
+        self.highlight_actor.GetMapper().SetInputData(lines_mesh(lines))
+        self.plotter.render()
+        return True
 
     def _render_dimensions(self, b):
         """Wall lengths and height of the one selected building (typed into with a click: ui/sizeboxes.py)."""
@@ -4679,6 +4731,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
     def _refresh_scene_tree(self):
         if hasattr(self, "_tree_timer"):
             self._tree_timer.stop()
+        if hasattr(self, "_map_timer"):  # a photo locked, unlocked or hidden: the map under it looks again
+            self.map_follow()
         if getattr(self, "_show_hidden_objects", False):  # View > Hidden Objects follows every change
             self._supro_render_hidden_ghosts()
             self.plotter.render()
@@ -4736,6 +4790,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                 tree.addTopLevelItem(rit)
                 rit.setSelected(row["id"] == sel_roof_id)
         self._add_model_tree_items(tree, out)
+        if hasattr(self, "_add_map_tree_item"):  # the satellite map under the design: a tick to show or hide it
+            self._add_map_tree_item(tree)
         if out["other_stickers"]:
             g = QtWidgets.QTreeWidgetItem(["Other stickers", ""])
             g.setData(0, Qt.UserRole, ("group", None))
@@ -4823,6 +4879,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
 
     def _tree_item_changed(self, item, _column):
         kind, bid = self._tree_key(item)
+        if kind == "map":
+            return self._map_tree_item_changed(item)
         if kind == "model":
             return self._model_tree_item_changed(item, bid)
         if kind == "grp":
@@ -4947,6 +5005,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                            lambda: (self.set_model_hidden(mid, mid not in self.hidden_models), self._tree_timer.start()))
             menu.addAction("Rename", lambda: self.scene_tree.editItem(item, 0))
             self._model_lock_action(menu, [mid])  # Lock / Unlock (ui/cadtools.py)
+            self._map_round_photo_action(menu, [mid])  # a photo locked in its place: its map (ui/maplayer.py)
             m = self.project.model(mid)
             if (m is not None and sum(1 for p in m.parts if len(p.faces)) > 1
                     and self.project.owner_of("model", mid) == self.edit_context):
@@ -5686,8 +5745,15 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self.picker.InitializePickList()
         for a in actors:
             self.picker.AddPickList(a)
-        if not self.picker.Pick(x, y, 0, self._renderer_at(x, y)):
+        ren = self._renderer_at(x, y)
+        if not self.picker.Pick(x, y, 0, ren):
             return None
+        front = depth_order.seen_first(self.picker)
+        if front is not None:  # two walls in the same place: the one seen (the painted one) is the one clicked
+            self.picker.InitializePickList()
+            self.picker.AddPickList(front)
+            if not self.picker.Pick(x, y, 0, ren):
+                return None
         n = np.array(self.picker.GetPickNormal())
         length = np.linalg.norm(n)
         if not length:
@@ -6335,7 +6401,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         return self._custom_texture
 
     def _paint_click(self, x, y):
-        if self._alt_held() or getattr(self, "_sample_pick_mode", False):  # SketchUp's Sample Paint (Alt+click or Eyedropper)
+        if self._alt_held() or (getattr(self, "_sample_pick_mode", False)
+                                and not self._ig_pastes_instead(x, y)):  # SketchUp's Sample Paint (Alt+click or Eyedropper)
             was_pick = bool(getattr(self, "_sample_pick_mode", False))
             ok = self.sample_at(x, y)
             if was_pick and ok:
@@ -7775,12 +7842,12 @@ def selftest(screenshot: str) -> int:
     # object snap finds the corner of the drawn rectangle; Ortho keeps a line straight
     xy, snap = win._cad_xy(np.array([300.2, 0.15]))
     assert snap is not None and snap.kind == "endpoint" and np.allclose(xy, (300, 0)), (xy, snap)
-    win._set_toggle("OSNAP", False)
+    win.osnap_on = False
     win._set_toggle("ORTHO", True)
     xy, _ = win._cad_xy(np.array([355.0, 52.0]), base=np.array([340.0, 50.0, 0.0]))
     assert abs(xy[1] - 50.0) < 0.51, xy
     win._set_toggle("ORTHO", False)
-    win._set_toggle("OSNAP", True)
+    win.osnap_on = True
     typed("di", "0,0", "3,4")
     assert "Distance = 5.000 m" in win.cmd_bar.history.toPlainText()
     print("drawing: typed rectangle and polygon, HEIGHT, OFFSET, object snap, Ortho, DISTANCE")
@@ -7878,10 +7945,10 @@ def selftest(screenshot: str) -> int:
     win._end_drag()
     typed("14")
     assert abs(prj.building(circle.id).height - 14.0) < 1e-9
-    win._set_toggle("OSNAP", False)
+    win.osnap_on = False
     xy, _ = win._cad_xy(np.array([620.0, 0.3]), base=np.array([600.0, 0.0, 0.0]))
     assert win._axis_hit == "x" and np.allclose(xy, (620.0, 0.0)), (xy, win._axis_hit)
-    win._set_toggle("OSNAP", True)
+    win.osnap_on = True
     win.add_text_label("Entrance", (600.0, -12.0, 0.0))
     assert "annotations-labels" in win.plotter.actors and len(prj.annotations) == 1
     win.set_mode("eraser")

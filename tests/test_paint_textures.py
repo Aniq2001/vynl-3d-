@@ -74,6 +74,7 @@ def test_the_textures_box_shows_with_the_paint_bucket_and_keeps_each_copy(win, t
     assert box is not None and not box.isVisibleTo(win)
     win.set_mode("paint")
     assert box.isVisibleTo(win) and lst.count() == 0
+    assert win._ptx_none.isVisibleTo(win) and 'No texture' in win._ptx_none.text()  # beside the pictures
     assert win.scene_tree.parentWidget() is box.parentWidget()  # under the Scene list, in the Scene panel
 
     assert win.sample_material(_photo_hit(gm, 10, 6))  # Copy from Map: the piece under the click
@@ -121,7 +122,7 @@ def _roof_key(prj, b):
 
 def test_a_click_on_the_map_then_on_a_roof_gives_the_roof_its_own_place(win, tmp_path):
     """The owner's picture of 18 December: a block drawn on the photo shows the roofs under it, and keeps them when
-    it moves; a turned block too; a wall cannot take the map from above."""
+    it moves; a turned block too; a wall takes the photo of its building's place."""
     prj = win.project
     gm = _add_geotiff_ground_model(prj, tmp_path, img=_gradient(), lock_group=True)
     b = prj.add_building(Point(10, 6).buffer(4, 16), height=7.4, base_z=0.0)
@@ -161,6 +162,208 @@ def test_a_click_on_the_map_then_on_a_roof_gives_the_roof_its_own_place(win, tmp
     img = np.asarray(tex.image)[..., :3].astype(float)
     assert _where(img[img.shape[0] // 2, img.shape[1] // 2]) == pytest.approx((-10, -8), abs=0.6)
 
+    # a wall (the owner, 18 December: "paste the texture on the side faces") takes its building's place too
     walls = [k for k, kind in prj.building_face_keys(b2.id) if kind == "walls"]
-    with pytest.raises(ValueError, match="can't take the map from above"):
-        mp_.paste_on_face(prj, b2.id, walls[0], win._map_piece)
+    wtex = mp_.paste_on_face(prj, b2.id, walls[0], win._map_piece)
+    assert mp_.is_pinned(wtex)
+    wimg = np.asarray(wtex.image)[..., :3].astype(float)
+    assert _where(wimg[wimg.shape[0] // 2, wimg.shape[1] // 2]) == pytest.approx((-8, 8), abs=0.5)
+
+
+def test_no_texture_takes_the_paint_off_and_the_building_is_plain_again(win, tmp_path):
+    """The owner, 18 December: the Textures box has No texture, to put a painted building back to no texture."""
+    prj = win.project
+    gm = _add_geotiff_ground_model(prj, tmp_path, img=_gradient(), lock_group=True)
+    b = prj.add_building(Point(10, 6).buffer(4, 4), height=7.4, base_z=0.0)
+    prj.build_3d()
+    win._after_model_change()
+    win.set_mode("paint")
+    assert win.sample_material(_photo_hit(gm, 10, 6))
+    fk = _roof_key(prj, b)
+    walls = [k for k, kind in prj.building_face_keys(b.id) if kind == "walls"]
+    for k in [fk, *walls]:
+        mp.paste_on_face(prj, b.id, k, win._map_piece)
+    assert len(prj.building_face_textures[b.id]) == 1 + len(walls)
+
+    lst = win._ptx_list
+    win._ptx_none.click()  # No texture (Default), beside the pictures
+    assert win._ig_default and win._ptx_none.isChecked() and not lst.selectedItems()
+    assert "No texture" in win.statusBar().currentMessage()
+    c = b.polygon.centroid
+    roof_hit = {"bid": b.id, "mid": None, "pos": np.array([c.x, c.y, 7.4]), "normal": np.array([0.0, 0.0, 1.0]),
+                "roof": True, "face_key": fk}
+    win._model_hit = lambda x, y: roof_hit
+    win._ground_map_hit_at = lambda x, y: None
+    win._sticker_at = lambda x, y: None
+    steps = len(prj._undo)
+    assert win._paint_click(5, 5)
+    assert fk not in prj.building_face_textures.get(b.id, {})  # the roof is plain again
+    assert len(prj.building_face_textures[b.id]) == len(walls)  # the walls keep theirs
+    assert len(prj._undo) == steps + 1
+
+    iren = win.plotter.iren.interactor  # Ctrl+Shift: every face of the building like the clicked wall
+    wall_hit = dict(roof_hit, face_key=walls[0], roof=False, normal=np.array([1.0, 0.0, 0.0]))
+    win._model_hit = lambda x, y: wall_hit
+    iren.GetControlKey, iren.GetShiftKey = (lambda: True), (lambda: True)
+    try:
+        assert win._paint_click(5, 5)
+    finally:
+        del iren.GetControlKey, iren.GetShiftKey
+    assert not prj.building_face_textures.get(b.id)  # the plain building again
+    assert win.project.face_texture_at(b.id, face_key=walls[0]) is None
+
+    win.undo()
+    assert len(prj.building_face_textures[b.id]) == len(walls)
+    lst.itemClicked.emit(lst.item(0))  # a texture again: it paints, it does not take paint off
+    assert not win._ig_default and win.map_piece_active() and not win._ptx_none.isChecked()
+
+
+def _textured_box_model(prj, x, y):
+    """A 3D model of two parts, both wearing a picture."""
+    import pyvista as pv
+
+    from postterra_sketchmapper.loaders import MeshPart
+    from postterra_sketchmapper.project import ModelObject
+
+    parts = []
+    for z in (0.0, 3.0):
+        c = pv.Box((x - 2, x + 2, y - 2, y + 2, z, z + 3)).triangulate()
+        V = np.asarray(c.points, float)
+        F = np.asarray(c.faces).reshape(-1, 4)[:, 1:]
+        parts.append(MeshPart(V, F, uv=V[:, :2] / 4.0, image=_gradient(), color=(120, 80, 60)))
+    m = ModelObject(id=prj._next_model_id(), name="Kiosk", parts=parts, matrix=np.eye(4))
+    prj.models.append(m)
+    return m
+
+
+def test_no_texture_brings_back_a_3d_models_own_texture(win, tmp_path):
+    """The owner, 18 December: No texture on a 3D model brings back its own texture (the one from its file): the part
+    clicked (Ctrl: the whole model); a model in a group with the group; Save and Open keep what to bring back."""
+    from postterra_sketchmapper import design_materials as dm
+    from postterra_sketchmapper.project import Project
+
+    prj = win.project
+    m = _textured_box_model(prj, 0.0, 0.0)
+    own = [p.image for p in m.parts]
+    own_uv = [np.asarray(p.uv).copy() for p in m.parts]
+    win._after_model_change()
+    brick = np.full((8, 8, 3), (160, 60, 40), np.uint8)
+    brick[::4] = 200
+    dm.paint_part(prj, m.id, 0, brick, (2.0, 2.0))
+    dm.paint_part(prj, m.id, 1, brick, (2.0, 2.0))
+    assert all(p.image is not own[i] for i, p in enumerate(prj.model(m.id).parts))
+
+    win.set_mode("paint")
+    win.use_no_texture()
+    hit = {"bid": None, "mid": m.id, "pos": np.array([0.0, -2.0, 1.0]), "normal": np.array([0.0, -1.0, 0.0]),
+           "part": 0, "roof": False}
+    win._model_hit = lambda x, y: hit
+    win._ground_map_hit_at = lambda x, y: None
+    win._sticker_at = lambda x, y: None
+    iren = win.plotter.iren.interactor
+    keys = {"ctrl": False}
+    iren.GetControlKey, iren.GetShiftKey = (lambda: keys["ctrl"]), (lambda: False)
+    try:
+        steps = len(prj._undo)
+        assert win._paint_click(5, 5)
+        parts = prj.model(m.id).parts
+        assert parts[0].image is own[0] and np.allclose(parts[0].uv, own_uv[0])  # its own texture, as from the file
+        assert parts[1].image is brick or parts[1].image is not own[1]  # only the part clicked
+        assert len(prj._undo) == steps + 1
+        assert "own texture back" in win.statusBar().currentMessage()
+        assert win._paint_click(5, 5)  # again: nothing more to bring back
+        assert len(prj._undo) == steps + 1
+
+        keys["ctrl"] = True  # Ctrl: the whole model
+        assert win._paint_click(5, 5)
+        assert [p.image for p in prj.model(m.id).parts] == own
+        win.undo()
+        win.undo()
+        assert all(p.image is not own[i] for i, p in enumerate(prj.model(m.id).parts))  # painted again
+        keys["ctrl"] = False
+
+        # Save and Open keep the model's own texture to bring back
+        path = tmp_path / "kiosk.ptsm"
+        prj.save(path)
+        back = Project.open(path)
+        bm = back.model(m.id)
+        assert all(p.orig is not None for p in bm.parts)
+        got = [dm.unpainted(p) for p in bm.parts]
+        assert all(np.array_equal(np.asarray(g.image)[..., :3], np.asarray(o)[..., :3]) for g, o in zip(got, own))
+
+        # in a group with a painted building: the group as a whole has its own textures back
+        b = prj.add_building(Point(10, 0).buffer(3, 4), height=4.0, base_z=0.0)
+        prj.build_3d()
+        prj.set_surface_texture("walls", _gradient(), 2.0, 2.0, "Grad", building_ids=[b.id])
+        prj.make_group([b.id], [m.id], name="Stall")
+        win._after_model_change()
+        assert win._paint_click(5, 5)
+        assert [p.image for p in prj.model(m.id).parts] == own
+        assert not prj.building_textures.get(b.id)
+    finally:
+        del iren.GetControlKey, iren.GetShiftKey
+
+
+def test_a_part_reshaped_after_painting_goes_plain():
+    from postterra_sketchmapper import design_materials as dm
+
+    from postterra_sketchmapper.project import Project
+
+    prj = Project()
+    m = _textured_box_model(prj, 0.0, 0.0)
+    p = dm.painted(m.parts[0], np.full((4, 4, 3), 90, np.uint8), (1.0, 1.0), remember=True)
+    from dataclasses import replace
+
+    moved = replace(p, vertices=np.asarray(p.vertices) + 1.0)  # its shape changed since
+    back = dm.unpainted(moved, (250, 250, 250))
+    assert back.image is None and tuple(back.color) == (120, 80, 60)  # its own colour, plain
+    assert dm.unpainted(m.parts[1]) is m.parts[1]  # never painted: as it is
+
+
+def test_no_texture_leaves_the_map_alone(win, tmp_path):
+    prj = win.project
+    gm = _add_geotiff_ground_model(prj, tmp_path, img=_gradient(), lock_group=True)
+    win._after_model_change()
+    win.set_mode("paint")
+    win.use_no_texture()
+    win._model_hit = lambda x, y: _photo_hit(gm, 0, 0)
+    win._sticker_at = lambda x, y: None
+    assert win._paint_click(5, 5)
+    assert prj.model(gm.id).parts[0].image is not None
+    assert "leaves a map" in (getattr(win, "_last_hint", "") or "")
+
+
+def test_the_textures_box_has_plain_colours_to_paint_with(win):
+    """The owner's sketch of 18 December: colours in the empty space under the pictures."""
+    from postterra_sketchmapper.ui.paint_textures import COLOURS
+
+    b = win.project.add_building(Point(0, 0).buffer(4, 16), height=6.0, base_z=0.0)
+    win.project.build_3d()
+    win._after_model_change()
+    win.set_mode("paint")
+    assert win._ptx_colours.isVisibleTo(win) and len(win._ptx_swatches) == len(COLOURS) == 20
+    rgb, btn = win._ptx_swatches[5]  # Brick red
+    btn.click()
+    assert btn.isChecked() and win._ptx_colour_now() == rgb
+    assert win.click_mode == "paint" and win._custom_texture[0] == "Colour #%02x%02x%02x" % rgb
+    assert sum(b.isChecked() for _c, b in win._ptx_swatches) == 1
+    win.use_no_texture()  # another paint: no colour pressed
+    assert not any(b.isChecked() for _c, b in win._ptx_swatches) and win._ptx_none.isChecked()
+    win._ptx_swatches[0][1].click()
+    assert not win._ptx_none.isChecked() and win._ptx_swatches[0][1].isChecked()
+
+
+def test_a_colour_from_the_textures_box_paints_the_wall_clicked(qapp):
+    from shapely.geometry import box as rect
+    from test_single_face_paint import _make_window, _paint_face
+
+    win = _make_window(qapp)
+    b = win.project.add_building(rect(0, 0, 10, 8), 4.0, base_z=0.0)
+    win._after_model_change()
+    win.set_mode("paint")
+    rgb, btn = win._ptx_swatches[14]  # Blue
+    btn.click()
+    assert _paint_face(win, b.id, (5.0, 0.0, 2.0), (0.0, -1.0, 0.0))
+    t = win.project.face_texture_at(b.id, (5.0, 0.0, 2.0), (0.0, -1.0, 0.0))
+    assert t is not None and t.name == "Colour #%02x%02x%02x" % rgb
+    assert tuple(np.asarray(t.image)[0, 0, :3]) == rgb

@@ -90,6 +90,9 @@ class MeshPart:
     image: np.ndarray | None = None  # (H, W, 3|4) uint8
     color: tuple | None = None  # RGB 0..255
     name: str = ""
+    # the part as it looked before it was first painted (its texture from the file): No texture brings it back
+    # (design_materials.remembered / unpainted); None when never painted
+    orig: "MeshPart | None" = field(default=None, repr=False, compare=False)
 
 
 @dataclass

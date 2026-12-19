@@ -22,6 +22,7 @@ from vtkmodules.vtkCommonDataModel import vtkPolyData
 from vtkmodules.vtkFiltersCore import vtkAppendPolyData
 from vtkmodules.vtkRenderingCore import vtkActor, vtkPolyDataMapper
 
+from .. import depth_order
 from .instancing import is_shared
 
 MIN_ACTORS = 40
@@ -47,7 +48,8 @@ def _look(actor) -> tuple:
             round(p.GetOpacity(), 4), round(p.GetAmbient(), 4), round(p.GetDiffuse(), 4), round(p.GetSpecular(), 4),
             round(p.GetSpecularPower(), 2), p.GetInterpolation(), p.GetRepresentation(), p.GetEdgeVisibility(),
             tuple(p.GetEdgeColor()), round(p.GetLineWidth(), 2), p.GetLighting(), p.GetBackfaceCulling(),
-            p.GetFrontfaceCulling(), pd.GetNormals() is not None, tex is not None and pd.GetTCoords() is not None)
+            p.GetFrontfaceCulling(), pd.GetNormals() is not None, tex is not None and pd.GetTCoords() is not None,
+            tuple(depth_order.offset(actor)))  # how far back it is drawn: a plain wall behind a painted one
 
 
 def _eligible(actor) -> bool:
@@ -205,6 +207,7 @@ class MovingBatch:
                 mapper.ScalarVisibilityOff()
             merged = vtkActor()
             merged.SetMapper(mapper)
+            mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(*depth_order.offset(first))
             merged.GetProperty().DeepCopy(first.GetProperty())
             if not plain:
                 merged.SetTexture(first.GetTexture())

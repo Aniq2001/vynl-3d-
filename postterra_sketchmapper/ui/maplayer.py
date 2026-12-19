@@ -28,6 +28,7 @@ from .. import _vtk as vtk
 from .. import mapheights, osm
 from ..photo_ground import MAX_SIDE, PHOTO_FILTER, load_photo, photo_place, side_for_many, world_corners
 from . import graphics, store
+from .photo_grips import is_photo_ground
 
 MAP_NAME = "osm_map"
 MAP_DELAY_MS = 1000
@@ -39,6 +40,10 @@ BIG_MAP = 1000.0  # metres across: from this size on, the status bar says the ma
 NO_MAP = "Couldn't reach the satellite map, and no map of this place is saved yet."
 NO_HEIGHTS = "Couldn't get the heights of this place: the map stays flat."
 OLD_TILES = "Couldn't reach the satellite map: showing the map pieces saved earlier."
+SHOW_AROUND = "Show the satellite map around it"
+MAP_ROW = "Satellite map"  # its row in the Scene list
+PHOTO_IS_MAP = ("Your photo is the map here, so the satellite map is hidden. To see it around the photo, right-click "
+                f"the photo > {SHOW_AROUND}.")
 
 
 class _MapSignals(QtCore.QObject):
@@ -73,6 +78,7 @@ class MapLayer:
         self._map_drawn = None  # (mesh, texture): put back when the view was cleared
         self._map_job = None
         self._map_again = False
+        self._told_photo_map = False  # the status bar said once how to bring the map back round your photo
         self._map_timer = QtCore.QTimer(self, singleShot=True, interval=MAP_DELAY_MS, timeout=self._map_check)
         app = QtCore.QCoreApplication.instance()
         if app is not None:  # Qt waits for background work before the app is gone: a big map stops at its next tile
@@ -142,6 +148,7 @@ class MapLayer:
             self.map_act.blockSignals(True)
             self.map_act.setChecked(on)
             self.map_act.blockSignals(False)
+        self._sync_map_tree_item()
         if not on:
             self._map_timer.stop()
             self._stop_map_on_its_way()
@@ -152,6 +159,90 @@ class MapLayer:
                 self._ask_for_place()
             return
         self.map_follow(now=True)
+
+    # ------------------------------------------------------------------ its row in the Scene list
+    def _map_tree_shown(self) -> bool:
+        """The map's row is in the Scene list once the design has a place on Earth (the map can show then)."""
+        return bool(self.project.location.is_set)
+
+    def _map_tree_ticked(self) -> bool:
+        return bool(getattr(self, "map_wanted", False)) and not self._own_photo_map() and not self._map_plate_here()
+
+    def _add_map_tree_item(self, tree) -> None:
+        """'Satellite map' at the foot of the Scene list (the owner, 18 December): tick shows the map under the
+        design, untick hides it, like Show > Map under the design."""
+        if not self._map_tree_shown():
+            return
+        it = QtWidgets.QTreeWidgetItem([MAP_ROW, "Map under the design"])
+        it.setData(0, QtCore.Qt.UserRole, ("map", None))
+        it.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsUserCheckable)
+        it.setCheckState(0, QtCore.Qt.Checked if self._map_tree_ticked() else QtCore.Qt.Unchecked)
+        it.setToolTip(0, "The satellite map under the design · untick to hide it, tick to show it")
+        tree.addTopLevelItem(it)
+
+    def _map_tree_item(self):
+        tree = getattr(self, "scene_tree", None)
+        if tree is None:
+            return None
+        for i in range(tree.topLevelItemCount()):
+            it = tree.topLevelItem(i)
+            data = it.data(0, QtCore.Qt.UserRole)
+            if data and tuple(data)[0] == "map":
+                return it
+        return None
+
+    def _sync_map_tree_item(self) -> None:
+        """The row's tick follows the map after Show > Map under the design or a photo taking its place."""
+        it = self._map_tree_item()
+        if it is None:
+            return
+        want = QtCore.Qt.Checked if self._map_tree_ticked() else QtCore.Qt.Unchecked
+        if it.checkState(0) != want:
+            tree = self.scene_tree
+            was = tree.blockSignals(True)
+            it.setCheckState(0, want)
+            tree.blockSignals(was)
+
+    def _map_tree_item_changed(self, item) -> None:
+        on = item.checkState(0) == QtCore.Qt.Checked
+        if on == self._map_tree_ticked():
+            return
+        if not on:
+            self.set_map_wanted(False)
+        else:
+            if not self.map_wanted:
+                self.set_map_wanted(True)
+            if self._own_photo_map():  # a locked photo is the map: show the satellite map round it too
+                self.set_map_round_photo(True)
+        self.statusBar().showMessage("Satellite map shown" if on else "Satellite map hidden · tick it in the Scene "
+                                     "list to bring it back", 5000)
+        self._sync_map_tree_item()
+
+    def set_map_round_photo(self, on: bool):
+        """Right-click a photo locked in its place > Show the satellite map around it (kept with the design). Off:
+        the photo is the map and the satellite map steps aside. On turns the map on if it was switched off."""
+        on = bool(on)
+        self.project.map_round_photo = on
+        self._sync_map_tree_item()
+        if on and not self.map_wanted:
+            return self.set_map_wanted(True)
+        self.map_follow(now=True)
+
+    def _map_round_photo_action(self, menu, mids) -> None:
+        """'Show the satellite map around it' (a tick) in the right-click menu of a photo locked in its place, when
+        the design has a place on Earth (an unlocked photo has the map under it anyway, to line it up on)."""
+        prj = self.project
+        if not prj.location.is_set:
+            return
+        locked = prj.locked_items()[1]
+        if not any(i in locked and is_photo_ground(prj.model(i)) for i in mids):
+            return
+        act = menu.addAction(SHOW_AROUND)
+        act.setCheckable(True)
+        act.setChecked(bool(prj.map_round_photo and self.map_wanted))
+        act.setToolTip("Off: your photo is the map and the satellite map is hidden. On: the satellite map shows "
+                       "around it too")
+        act.toggled.connect(self.set_map_round_photo)
 
     def set_map_terrain(self, on: bool):
         """Toggle Terrain: the map with the place's real hills, or flat (kept with the design). Turns the map on."""
@@ -256,6 +347,29 @@ class MapLayer:
 
         return any(str(m.source).startswith(SOURCE_PREFIX) for m in self.project.models)
 
+    def _grid_follows_photo(self):
+        """The 5 m grid steps aside under a photo that is the map, as under the map (render_ground asks
+        map_on_ground): after a photo was locked, unlocked or hidden. Drawn again only when that changed."""
+        if not hasattr(self, "render_ground"):
+            return
+        before = getattr(self, "_ground_key", None)
+        self.render_ground(render=False)
+        if getattr(self, "_ground_key", None) != before:
+            self.plotter.render()
+
+    def _own_photo_map(self) -> bool:
+        """True when a photo of the ground is locked in its place and showing (a TIF laid with Location Lock, or a
+        photo you locked): it is the map then, so the satellite map steps aside, unless the design asks for it
+        around the photo (set_map_round_photo). A photo still being lined up isn't locked: the map stays for that."""
+        prj = self.project
+        if getattr(prj, "map_round_photo", False):
+            return False
+        locked = prj.locked_items()[1]
+        if not locked:
+            return False
+        hidden = set(prj.hidden_items()[1]) | set(getattr(self, "hidden_models", ()))
+        return any(m.id in locked and m.id not in hidden and is_photo_ground(m) for m in prj.models)
+
     def _stop_map_on_its_way(self):
         """A map still being fetched stops at its next tile (it isn't wanted any more)."""
         stop = getattr(self, "_map_stop", None)
@@ -277,7 +391,15 @@ class MapLayer:
         if not self.map_wanted or not self.project.location.is_set:
             self._stop_map_on_its_way()  # e.g. the Location was removed
             return
-        if self._map_plate_here():
+        own = self._own_photo_map()
+        self._grid_follows_photo()
+        if own or self._map_plate_here():
+            if own:
+                self._stop_map_on_its_way()  # nobody sees a map under your photo: no tiles fetched for it
+                if not self._told_photo_map:
+                    self._told_photo_map = True
+                    self.statusBar().showMessage(PHOTO_IS_MAP, 15000)
+                    self.cmd_bar.log(PHOTO_IS_MAP)
             if self._map_drawn is not None or self.plotter.actors.get(MAP_NAME) is not None:
                 self._remove_map()
             return
@@ -367,7 +489,7 @@ class MapLayer:
         if key != self._map_key_now():  # the place changed while the map was on its way
             self._map_again = True
             return
-        if self._map_plate_here():  # the map photo's plate came while ours was on its way
+        if self._map_plate_here() or self._own_photo_map():  # a map photo or your own came while ours was on its way
             return
         m, mesh, picture, hills = result
         if mesh is None:
@@ -429,7 +551,8 @@ class MapLayer:
     # ------------------------------------------------------------------ your own photo
     def add_photo_ground_dialog(self, path=None, max_side=None, interactive=None):
         """Put aerial photos or GeoTIFF maps under the design: each exactly where its world file or its GeoTIFF tags
-        say (turned into the design's coordinate system), else placed interactively on the ground (2-click or drag)
+        say (turned into the design's coordinate system) and locked there, as the TIF Studio's Location Lock does, so
+        the satellite map steps aside for it; else placed interactively on the ground (2-click or drag)
         when picked from a dialog, or placed under the design when called programmatically. Several can be picked at
         once (Ctrl+A: the tiles of one big map); then each is made smaller so all of them fit the graphics card. The
         file is read on a helper thread. Returns the new model when it is made straight away (the self-test)."""
@@ -474,6 +597,8 @@ class MapLayer:
                 m = self.project.add_photo_ground(path, corners, epsg=place.epsg, image=image)
             except ValueError as e:
                 return self.error(str(e))
+            if corners is not None:  # in its place already, nothing to line up: locked, it is the map (_own_photo_map)
+                self.project.set_model_locked([m.id], True, checkpoint=False)  # laid and locked: one undo step
             made.append(m)
             self._after_model_change()
             if hasattr(self, "_set_selection"):
@@ -485,7 +610,7 @@ class MapLayer:
                 self._model_selection_changed()
             if corners is not None:
                 self.reset_view()  # where its file says: maybe far from what was in view
-            how = (f"Placed by {place.how}" if corners is not None
+            how = (f"Placed by {place.how} and locked there (right-click > Unlock to move it)" if corners is not None
                    else "Drag a corner grip to resize, drag inside to move, or Lock its layer")
             self.statusBar().showMessage(f"{m.name}: {how} (Ctrl+Z to undo)")
             self.cmd_bar.log(f"Aerial photo '{m.name}' · {how}")

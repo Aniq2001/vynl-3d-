@@ -14,7 +14,11 @@ Before, Line on open ground switched to the Polygon tool and nothing was kept un
 * a piece **parallel to an earlier line and as long**, or that ends **in line with an earlier corner**, goes exactly
   there, with a dashed line to show it, and every corner shows its **angle** (ui/line_refs.py).
 
-On a building's face the Line works as before (it splits the face: ui/facetools.py).
+On a building's face the Line works as before (it splits the face: ui/facetools.py) while the mouse stays on that
+face; once it goes onto another face, an edge or a corner (the owner's video of 18 December), the line is a free 3D
+line that follows the mouse there, as SketchUp's. Off the ground (a start on a building or a model, or the mouse on
+one) the points are found in 3D, not on the ground at the start's height. A line from corner to corner of an opened
+block fills the flat shape it closes with a face again (face_pick.fill_with_chord).
 """
 from __future__ import annotations
 
@@ -51,6 +55,97 @@ class IngeLine:
         self._last_mouse = (x, y)
         self._il_click(x, y)
         return True
+
+    # ------------------------------------------------------------------ leaving the face it started on
+    def _face_preview(self, x, y):
+        if self._il_leaving_face(x, y):
+            self._il_move(x, y)
+            return None
+        return super()._face_preview(x, y)
+
+    def _face_tool_click(self, mode, x, y):
+        if mode == "line" and self._il_leaving_face(x, y):
+            self._last_mouse = (x, y)
+            self._il_click(x, y)
+            return True
+        return super()._face_tool_click(mode, x, y)
+
+    def _il_leaving_face(self, x, y) -> bool:
+        """While a Line on a face has only its first point, the mouse is on something off that face's plane (another
+        face, an edge or corner of it, a model, the ground): the line goes on as a free 3D line (True)."""
+        fd = getattr(self, "_face_draw", None)
+        if (fd is None or fd.get("mode") != "line" or len(fd.get("path", ())) != 1 or self._il is not None
+                or getattr(self, "click_mode", None) != "line" or self._in_plan(x, y)):
+            return False
+        try:
+            self._line_onto_face_under(fd, x, y)  # onto the face beside it along the start's edge: still on a face
+        except Exception:  # noqa: BLE001
+            pass
+        hit = self._model_hit(x, y)
+        p = None if hit is None else np.asarray(hit["pos"], float)[:3]
+        if p is None:
+            g = self._ground_point(x, y)
+            p = None if g is None else np.asarray(g, float)[:3]
+        if p is None or abs(float((p - np.asarray(fd["pos"], float)) @ np.asarray(fd["normal"], float))) <= 0.05:
+            return False
+        start = np.asarray(fd["path"][0], float)
+        self._face_draw = None
+        self._il = {"project": self.project, "pts": [start], "mid": None, "mids": [], "lock": None, "way": None}
+        self._hint(NEXT)
+        return True
+
+    def _il_over_thing(self, x, y) -> bool:
+        """Is a building or a model (not the map on the ground) under the mouse?"""
+        if self._in_plan(x, y) or not self.model_actors:
+            return False
+        hit = self._model_hit(x, y)
+        return hit is not None and not self._is_ground_model_hit(hit)
+
+    def _il_snap_up(self, x, y) -> bool:
+        """Does the mouse snap to a corner or an edge up off the ground (SketchUp's inference)? At a corner of an
+        opened block the mouse sees through the opening to the ground behind it (the owner's picture of 18 December:
+        the line started 80 m away)."""
+        if self._in_plan(x, y) or not self.model_actors or not hasattr(self, "pinpoint_pick_3d"):
+            return False
+        try:
+            hit = self.pinpoint_pick_3d(x, y, allow_face=False, show=False)
+        except Exception:  # noqa: BLE001
+            return False
+        return hit is not None and hit.kind not in ("on_face", "guide") and not self._il_low(np.asarray(hit.point))
+
+    def _il_low(self, p) -> bool:
+        """Does point *p* lie on the ground, where flat faces are drawn?"""
+        try:
+            return abs(float(p[2]) - float(self._flat_z((float(p[0]), float(p[1]))))) < 0.05
+        except Exception:  # noqa: BLE001
+            return True
+
+    def _il_fill_block(self, a, b) -> bool:
+        """A piece from corner *a* to corner *b* of an opened block fills the flat shapes it closes with faces (one
+        undo step; SketchUp, the owner's video of 18 December). False: it closes nothing."""
+        from .. import face_pick as fp
+        from ..project import _solid_of, _with_solid
+
+        prj = self.project
+        off = set(self._hidden_now()[0]) | set(prj.locked_items()[0])
+        for bld in prj.buildings:
+            if bld.id in off or not bld.exploded or not self._loose(bld.id):
+                continue
+            s = _solid_of(bld)
+            if s is None:
+                continue
+            ns, n = fp.fill_with_chord(s, a, b, tol=0.02)
+            if ns is None:
+                continue
+            prj.checkpoint()
+            prj.buildings = [_with_solid(bld, ns) if x.id == bld.id else x for x in prj.buildings]
+            prj._rebuild()
+            self._after_model_change(select=[])
+            left = len(fp.open_rims(ns))
+            self.statusBar().showMessage(f"{n} face{'s' if n != 1 else ''} filled in" + (
+                " · the block is closed again" if not left else "") + " (Ctrl+Z to undo)")
+            return True
+        return False
 
     def _su_draw_move(self, x, y) -> bool:
         if self._il is None or getattr(self, "click_mode", None) != "line":
@@ -179,6 +274,8 @@ class IngeLine:
             p = base + u * self._md_stepped(line_ray_param(base, u, eye, way))
             return self._lr_point(pts, p, x, y, held=True), lock, False
         on_ground = base is None or abs(float(base[2]) - float(pts[0][2])) < 1e-6 and self._il_flat_start()
+        if on_ground and (self._il_over_thing(x, y) or (pts and not self._il_low(pts[0])) or self._il_snap_up(x, y)):
+            on_ground = False  # on a building or model, or from a point up on one: found in 3D (owner, 18 Dec)
         g = self._ground_point(x, y) if on_ground else None
         if g is None:  # off the ground (after Up): the 3D Line's picking (ui/more_drawing.py)
             got = self._md_point(x, y, base, pts)
@@ -236,6 +333,11 @@ class IngeLine:
         st = self._il
         prj = self.project
         pts = st["pts"] + [np.asarray(p, float)]
+        if len(pts) == 2 and st["mid"] is None and self._il_fill_block(pts[0], pts[1]):
+            self._il = None  # corner to corner of an opened block: the faces are back, the line ends
+            self._cancel_drawing()
+            self._hint(START)
+            return
         before = len(prj._undo)
         old = st["mid"] if st["mid"] is not None and prj.model(st["mid"]) is not None else None
         prj.checkpoint()

@@ -316,8 +316,8 @@ def apply_texture_to_models(
         if checkpoint:
             project.checkpoint()
         for m in valid:
-            base = list(m.parts) if m.color is None else [dm.painted(p, colour=m.color) for p in m.parts]
-            base[idx] = dm.painted(base[idx], image=tex.image, tile=tile, colour=tex.color, fit=fit)
+            base = list(m.parts) if m.color is None else [dm.painted(p, colour=m.color, remember=True) for p in m.parts]
+            base[idx] = dm.painted(base[idx], image=tex.image, tile=tile, colour=tex.color, fit=fit, remember=True)
             m.parts = base
             m.color = None
             m._bounds_cache = None
@@ -334,13 +334,14 @@ def apply_texture_to_models(
             new_parts = []
             for p, pa in zip(m.parts, tex.per_part):
                 p_tile = pa.tile if tile_override is None else tile
-                new_parts.append(dm.painted(p, image=pa.image, tile=p_tile, colour=pa.color, fit=pa.fit))
+                new_parts.append(dm.painted(p, image=pa.image, tile=p_tile, colour=pa.color, fit=pa.fit, remember=True))
             m.parts = new_parts
             m.color = None
             m._bounds_cache = None
             changed += 1
         else:
-            m.parts = [dm.painted(p, image=tex.image, tile=tile, colour=tex.color, fit=fit) for p in m.parts]
+            m.parts = [dm.painted(p, image=tex.image, tile=tile, colour=tex.color, fit=fit, remember=True)
+                       for p in m.parts]
             m.color = None
             m._bounds_cache = None
             changed += 1

@@ -718,7 +718,7 @@ class FreeMoveTools:
             self.freemove_bar._glass_attached = True
 
         # Hotkeys: Alt+Shift+3 toggles the floating Free 3D Move & Tilt bar; Shift+F3 toggles Free 3D snap/move
-        # (Alt+3 is the Stickers step and F3 is OSNAP: a key on two commands works for neither)
+        # (Alt+3 is the Stickers step: a key on two commands works for neither)
         self.freemove_bar_act = QtGui.QAction("3D Move && Tilt Bar", self, checkable=True)
         self.freemove_bar_act.setShortcut(QtGui.QKeySequence("Alt+Shift+3"))
         self.freemove_bar_act.setToolTip("Show or hide the floating 3D Free Move & Tilt bar (Alt+Shift+3)")

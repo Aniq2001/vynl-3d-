@@ -267,7 +267,17 @@ class LineRefs:
             rows = self._lr_rows(pts, np.array([0.0, 0.0, 1.0]) if flat else None)
             held = held or (flat and self._lr_on_a_way())
             end = line_up(base, p, rows, tol * LINE_PX / NEAR_PX, np.asarray(p, float) - base if held else None)
-        return p if end is None or (flat and self._lr_on_a_point(p, x, y)) else end
+        if end is None or self._lr_on_a_point(p, x, y, flat) or (not flat and self._lr_off_the_face(end, p, x, y, tol)):
+            return p
+        return end
+
+    def _lr_off_the_face(self, end, p, x, y, tol) -> bool:
+        """In the air: *p* lies on a wall, roof or model under the mouse, and *end* would leave it."""
+        hit = None if self._in_plan(x, y) else self._model_hit(x, y)
+        if hit is None or hit.get("normal") is None:
+            return False
+        at, normal = np.asarray(hit["pos"], float)[:3], np.asarray(hit["normal"], float)[:3]
+        return float(np.linalg.norm(at - p)) <= tol and abs(float((end - at) @ normal)) > 1e-3
 
     def _lr_on_a_way(self) -> bool:
         """Did the piece snap to a direction (an axis, parallel or square to an edge)? Then it keeps it."""
@@ -278,8 +288,14 @@ class LineRefs:
     def _lr_ground_held(self) -> bool:
         return bool(getattr(self, "ortho_on", False) or getattr(self, "_infer_lock", None) is not None)
 
-    def _lr_on_a_point(self, p, x, y) -> bool:
+    def _lr_on_a_point(self, p, x, y, flat: bool = True) -> bool:
         """Is *p* a corner, middle, crossing or edge the mouse is on (it wins)?"""
+        if not flat:  # found in 3D (ui/more_drawing._md_point)
+            if self._in_plan(x, y) or not hasattr(self, "pinpoint_pick_3d"):
+                return False
+            hit = self.pinpoint_pick_3d(x, y, allow_face=False, show=False)
+            return (hit is not None and hit.kind != "guide"
+                    and float(np.linalg.norm(np.asarray(hit.point, float) - p)) < 1e-6)
         snap = getattr(self, "_snap_hit", None)
         if snap is not None and snap.kind in _HARD:
             return True

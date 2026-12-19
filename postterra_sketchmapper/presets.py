@@ -59,7 +59,7 @@ _ALLOWED = [re.compile(p) for p in (
 _FOLDERS = {"textures/", "content/", "content/models/", "content/parts/", "content/images/"}
 _ONLY_IN = (("theme.pttheme", "theme"), ("content/content.json", "component"), ("content/models/", "component"),
             ("content/images/", "component"), ("content/parts/", "design"))
-_ARRAY = re.compile(r"^(v|f|uv)(\d+)$")
+_ARRAY = re.compile(r"^(v|f|uv)(r?\d+)$")  # r<i>: part i's own look before it was painted (MeshPart.orig)
 _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _ID = re.compile(r"^[a-z0-9-]{0,48}$")
@@ -345,7 +345,7 @@ def _check_npz(name: str, blob: bytes) -> tuple[dict, int]:
         if a.dtype.hasobject:
             raise PresetError(f"{name} holds Python objects (not allowed)")
         kind, i = _ARRAY.match(key).groups()
-        parts.setdefault(int(i), set()).add(kind)
+        parts.setdefault(i if i.startswith("r") else int(i), set()).add(kind)
     for i, kinds in parts.items():
         if not {"v", "f"} <= kinds:
             raise PresetError(f"{name}: part {i} needs points (v{i}) and faces (f{i})")
@@ -577,6 +577,15 @@ def _check_definition(r: dict, files, arrays, names: set) -> tuple[list, dict]:
                                                                   "textures/"))
             if p.get("color") is not None:
                 _colour(p["color"], f"{what} part colour")
+            o = p.get("orig")
+            if o is not None:  # the part's own look before it was painted
+                if not isinstance(o, dict) or f"r{i}" not in arrays.get(fn, {}):
+                    raise PresetError(f"{what}: {fn} has no own look for part {i}")
+                if o.get("image") is not None:
+                    _file(files, o["image"], f"{what} part picture", ("content/models/", "content/images/",
+                                                                      "textures/"))
+                if o.get("color") is not None:
+                    _colour(o["color"], f"{what} part colour")
     for st in _list(c, "stickers", what):
         if not isinstance(st, dict):
             raise PresetError(f"{what}: a sticker is not a sticker")

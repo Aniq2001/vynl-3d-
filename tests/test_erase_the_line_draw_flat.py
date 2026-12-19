@@ -169,8 +169,10 @@ def test_the_videos_draw_stays_flat_pull_erase_the_line(win):  # noqa: F811
     assert win.click_at(*px(win, (4, 0, 6)))
     assert len(prj.buildings) == 1 and prj.buildings[0].area == pytest.approx(140)
     assert "one now" in win.statusBar().currentMessage()
-    assert win.click_at(*px(win, (0, -6, 3)))  # its corner: only that line goes
-    assert len(prj.buildings) == 1 and list(prj.buildings[0].solid.marks.values()) == ["hidden"]
+    k = len(prj.view_solid(prj.buildings[0].id).faces)
+    assert win.click_at(*px(win, (0, -6, 3)))  # its corner: that line goes with its two walls (SketchUp, 18 Dec)
+    assert len(prj.buildings) == 1 and prj.buildings[0].exploded
+    assert len(prj.view_solid(prj.buildings[0].id).faces) == k - 2
     win.undo(), win.undo()
     assert len(prj.buildings) == 2
 
@@ -199,9 +201,10 @@ def test_a_sweep_over_blocks_takes_lines_in_one_step(win):  # noqa: F811
     aim(win, (14, -18, 8), (6, 0, 2))
     win.set_mode("eraser")
     n = len(prj._undo)
+    k = len(prj.view_solid(b.id).faces)
     sweep(win, px(win, (9, 0, 2)), px(win, (10, 1, 2)))
     assert prj.building(b.id) is not None and len(prj._undo) == n + 1
-    assert list(prj.building(b.id).solid.marks.values()) == ["hidden"]
+    assert prj.building(b.id).exploded and len(prj.view_solid(b.id).faces) == k - 2  # the edge took its two walls
 
 
 def test_a_flat_face_in_the_window_loses_a_side(win):  # noqa: F811

@@ -37,6 +37,7 @@ from shapely.geometry import LineString, Point
 
 from ..modeling import line_ray_param
 from ..solid import FaceError, Solid, face_axes, mark_key
+from .smooth_push import SmoothPush
 
 EDGE_PICK_PX = 8  # how near (screen pixels) the mouse must be to grab an edge with Move
 RECT_EDGE_PX = 12  # a Rectangle's corner this near an edge of the face is on it (screen pixels)
@@ -293,7 +294,7 @@ class _FacePushKeys(QtCore.QObject):
         return bool(self.win.toggle_push_vertical())
 
 
-class FaceTools:
+class FaceTools(SmoothPush):
     def _init_faces(self):
         self._face_draw = None  # the Rectangle / Line / Offset on a face under way: {"mode", "bid", "solid", ...}
         self._push_vertical = False
@@ -1222,8 +1223,10 @@ class FaceTools:
             bid = d["ids"][0]
             b0 = d["base"]["buildings"].get(bid) if d.get("base") else prj.building(bid)
             if d.get("push_dir") is None and b0 is not None and b0.roof is not None:
-                v, f, k, s = prj.face_push_preview(bid, d["pos"], d["normal"], t, base=d["base"],
-                                                   soft=d.get("soft"), copy=d.get("pushcopy", False))
+                if self._push_same(d, t):  # the mouse moved less than a snap step (ui/smooth_push.py)
+                    self.plotter.render()
+                    return self._face_push_status(d, t)
+                v, f, k, s = self._push_shape(d, t)
                 d["t"] = t
                 if t:
                     d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way the face was dragged

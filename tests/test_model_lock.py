@@ -197,3 +197,32 @@ def test_line_still_draws_on_a_locked_orthophoto(win, tmp_path):
         assert win.click_at(x, y)
     assert len(win.project.buildings) == 1
     assert np.allclose(win.project.model(photo.id).matrix, photo.matrix) and win.project.model(photo.id).locked
+
+
+def test_delete_on_a_locked_model_says_it_is_locked_not_erased(win):
+    m = _ortho(win.project)
+    win.project.set_model_locked([m.id], True)
+    win._set_selection(set(), {m.id})
+    win.delete_selection()
+    said = win.statusBar().currentMessage()
+    assert win.project.model(m.id) is not None
+    assert "Erased" not in said and "locked" in said and "Unlock" in said, said
+    assert win.selected_models == {m.id}  # still chosen, for Unlock
+
+
+def test_delete_counts_only_what_went(win):
+    kept, gone = _ortho(win.project), _ortho(win.project)
+    win.project.set_model_locked([kept.id], True)
+    win._set_selection(set(), {kept.id, gone.id})
+    win.delete_selection()
+    said = win.statusBar().currentMessage()
+    assert [m.id for m in win.project.models] == [kept.id]
+    assert "Erased 1 object(s)" in said and "1 locked" in said, said
+
+
+def test_a_hidden_locked_model_stays_hidden_when_delete_leaves_it(win):
+    m = _ortho(win.project)
+    win.project.set_model_locked([m.id], True)
+    win.hidden_models = {m.id}
+    win.delete_items([], [m.id])
+    assert win.hidden_models == {m.id}

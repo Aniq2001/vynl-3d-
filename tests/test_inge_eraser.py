@@ -42,7 +42,7 @@ def test_a_sweep_marks_red_and_erases_on_release_in_one_step(win):
     assert len(prj.models) == 1 and len(prj.guides) == 1
 
 
-def test_a_sweep_over_a_building_line_marks_it_then_takes_only_that_line(win):
+def test_a_sweep_over_a_building_line_marks_it_then_takes_it_with_its_faces(win):
     prj = win.project
     b = prj.add_building(box(0, 0, 10, 6), 4.0)
     win._after_model_change()
@@ -51,9 +51,10 @@ def test_a_sweep_over_a_building_line_marks_it_then_takes_only_that_line(win):
     x, y = px(win, (0, 0, 2))
     assert win._begin_eraser_drag(x - 12, y)
     win._drag_update(x + 2, y)
-    assert win._drag["ig_marks"] and not gone_lines(prj, b.id)
+    k = len(prj.view_solid(b.id).faces)
+    assert win._drag["ig_marks"] and not prj.building(b.id).exploded
     win._end_drag()
-    assert prj.building(b.id) is not None and len(gone_lines(prj, b.id)) == 1
+    assert prj.building(b.id).exploded and len(prj.view_solid(b.id).faces) == k - 2
 
 
 def test_the_eraser_draws_no_highlight_lines(win):

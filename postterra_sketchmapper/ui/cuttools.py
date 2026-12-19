@@ -21,6 +21,7 @@ import pyvista as pv
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtCore import Qt
 
+from .. import depth_order
 from .. import wallcut as wc
 from ..solid import FaceError
 from . import store
@@ -153,7 +154,10 @@ class LiveBuilding:
         live["names"] = names
         live["solid"] = solid
         if solid is not None and hasattr(self, "render_outlines"):
-            self.render_outlines()  # it renders
+            if not (hasattr(self, "_move_live_lines") and self._move_live_lines()):
+                self.render_outlines()  # it renders
+                if hasattr(self, "_live_lines_key"):
+                    live["lines"] = self._live_lines_key()
         else:
             self.plotter.render()
 
@@ -171,6 +175,7 @@ class LiveBuilding:
         """The building drawn as it is again (its live mesh removed, the others' meshes put back)."""
         live = getattr(self, "_live", None)
         self._live = None
+        self._live_kept = {}
         if live is None:
             return
         for name in live["names"]:
@@ -201,9 +206,17 @@ class LiveBuilding:
         from ..gui import make_texture, poly_mesh
 
         mesh = poly_mesh(o.vertices, o.faces, o.uv if o.image is not None else None)
-        common = dict(name=name, reset_camera=False, ambient=0.25, diffuse=0.85, pickable=False,
-                      **self._shading_kw())
-        if o.uv is not None and o.image is not None and self.face_style == "textured":
+        shading = self._shading_kw()
+        common = dict(name=name, reset_camera=False, ambient=0.25, diffuse=0.85, pickable=False, **shading)
+        pictured = o.uv is not None and o.image is not None and self.face_style == "textured"
+        look = (self.face_style, o.back, id(o.image) if pictured else str(self._style_colour(o)))
+        kept = self.__dict__.setdefault("_live_kept", {})
+        was = kept.get(name)
+        if not shading.get("smooth_shading") and was is not None and was[0] == look \
+                and self.plotter.actors.get(name) is was[1]:  # the same surface in a new shape: only its mesh is new
+            was[1].GetMapper().SetInputData(mesh)
+            return
+        if pictured:
             kept = self.__dict__.setdefault("_model_textures", {})
             tex = kept.get(id(o.image))
             if tex is None or tex[0] is not o.image:
@@ -212,6 +225,8 @@ class LiveBuilding:
         else:
             actor = self.plotter.add_mesh(mesh, color=self._style_colour(o), **common)
         self._style_actor(actor)
+        depth_order.place(actor, o.back)
+        self._live_kept[name] = (look, actor)
 
 
 def _parse_line_typed(text: str) -> tuple[float, float | None]:

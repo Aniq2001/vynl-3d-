@@ -21,6 +21,8 @@ from vtkmodules.vtkCommonDataModel import vtkImageData
 from vtkmodules.vtkRenderingCore import vtkTexture
 from vtkmodules.vtkRenderingOpenGL2 import vtkOpenGLShaderProperty
 
+from . import wide_lines
+
 MAP = 2048  # pixels each way of the sun's picture
 MAX_TRIANGLES = 2_500_000  # more than this: the simple ground shadow stays
 CARRIER = "coatNormalTex"  # VTK hands a texture of this name to the program of every surface and does not draw it
@@ -254,6 +256,7 @@ class ViewShade:
 
     def _program(self, fog: bool, shade: bool):
         prop = vtkOpenGLShaderProperty()
+        wide_lines.fix(prop)  # the lines that share it stay thin near the eye
         if fog or shade:
             code = "//VTK::TCoord::Impl\n" + _PLACE + (_SHADE.replace("CARRIER", CARRIER) if shade else "") \
                 + (_FOG if fog else "")
@@ -301,6 +304,7 @@ class ViewShade:
             if now is mine:
                 continue
             if now is not self._prop and now is not self._fog_prop:
+                wide_lines.fix(now)  # its own again when this is off
                 self._held[key] = (actor, now, lines)
             else:
                 again = True

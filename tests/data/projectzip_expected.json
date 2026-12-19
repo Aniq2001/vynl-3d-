@@ -1302,7 +1302,16 @@
        52
       ],
       "image": "models/model_2_part0.png",
-      "name": "Palm tree dark timber"
+      "name": "Palm tree dark timber",
+      "orig": {
+       "name": "Palm tree dark timber",
+       "color": [
+        118,
+        74,
+        42
+       ],
+       "image": "models/model_1_part0.png"
+      }
      },
      {
       "color": [

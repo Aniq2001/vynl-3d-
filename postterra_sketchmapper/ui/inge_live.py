@@ -37,7 +37,7 @@ DONE = "Done. Click the ghost of the piece to move or change it"
 EDIT = "Click: edit «{name}»"
 EDITING = "Editing «{name}»: Move, Rotate, Scale or Push/Pull change it and the result follows · Esc puts it back"
 GHOST = (0.35, 0.6, 0.9)  # IngeTrazo's colour of a piece: the blue of glass
-ACTORS = ("ig_live_ghosts", "ig_live_hover", "ig_live_label")
+ACTORS = ("ig_live_ghosts", "ig_live_hover", "ig_live_label", "ig_live_label-labels")
 
 
 class IngeLive:
@@ -174,8 +174,9 @@ class IngeLive:
         return pv.PolyData(np.vstack(V), np.vstack(F).ravel())
 
     def _ig_live_label(self, at, text):
-        if "ig_live_label" in self.plotter.actors:
-            self.plotter.remove_actor("ig_live_label", render=False)
+        for name in ("ig_live_label", "ig_live_label-labels"):  # (pyvista names the labels' actor so)
+            if name in self.plotter.actors:
+                self.plotter.remove_actor(name, render=False)
         if at is None or not text:
             return
         vs = self.view_style

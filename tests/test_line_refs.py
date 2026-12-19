@@ -343,3 +343,22 @@ def test_a_point_on_a_wall_lines_up_with_an_earlier_one(wall):
     fd = {**(win._face_draw or {}), "path": [np.array([3.0, 0, 1.0]), np.array([5.0, 0, 2.0]), np.array([6.0, 0, 3.5])]}
     end, kind = win._line_point(fd, np.array([3.07, 0.0, 5.0]), fd["path"][-1])
     assert end == pytest.approx((3.0, 0.0, 5.0), abs=1e-9) and kind == "inside"  # straight above the first point
+
+
+# ------------------------------------------------------------------ in the air: from a building or a model
+def test_in_the_air_a_corner_and_the_wall_under_the_mouse_win(win):
+    """The owner's 3D pencil (18 December): off the ground the points are found on what the mouse is on."""
+    from types import SimpleNamespace
+
+    pts = [np.array([0.0, 0.0, 3.0]), np.array([4.0, 0.0, 3.0]), np.array([4.0, 2.0, 5.0])]
+    win._gpt_metres_per_px = lambda p: 0.05
+    win._in_plan = lambda x, y: False
+    win._model_hit = lambda x, y: None
+    win.pinpoint_pick_3d = lambda *a, **k: None
+    p = np.array([0.1, 2.05, 5.0])  # near the same length as the first piece, back
+    assert win._lr_point(pts, p, 10, 10) == pytest.approx((0.0, 2.0, 5.0))
+    win.pinpoint_pick_3d = lambda *a, **k: SimpleNamespace(kind="endpoint", point=p.copy())
+    assert win._lr_point(pts, p, 10, 10) == pytest.approx(p)  # a corner is there
+    win.pinpoint_pick_3d = lambda *a, **k: None
+    win._model_hit = lambda x, y: {"pos": p.copy(), "normal": np.array([1.0, 0.0, 0.0])}
+    assert win._lr_point(pts, p, 10, 10) == pytest.approx(p)  # it would leave the wall at x = 0.1

@@ -572,7 +572,7 @@ class ScaleManagerPart:
             cands.append(np.array([box.to_world(box.point((i, j, k)))
                                    for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)]))
         try:
-            snap = self._pp_scene_snap()
+            snap = self._pp_scene_near(x, y, SNAP_PX)
             for pts in (snap.endpoints, snap.midpoints):
                 if len(pts):
                     cands.append(np.asarray(pts, float).reshape(-1, 3))

@@ -201,6 +201,28 @@ class PaintTexturesPart:
         super()._sticker_mode_changed(mode)
         self._ptx_show(mode == "paint")
 
+    def _tool_chosen(self, mode):
+        """B, or a Paint button: the Scene panel comes up by itself with the Textures box (the owner, 19 December)."""
+        super()._tool_chosen(mode)
+        if mode == "paint" and getattr(self, "click_mode", None) == "paint":
+            self._ptx_pop_up()
+
+    def _ptx_pop_up(self) -> None:
+        """Show the Scene panel, on its Scene page, if it was closed, folded away or behind another panel. A panel
+        with materials of its own that is already open there (Materials, the Default Tray) stays."""
+        dock = getattr(self, "scene_dock", None)
+        if self._ptx_box is None or dock is None or self.is_presenting:
+            return
+        if not dock.isVisibleTo(self):
+            tray = getattr(self, "default_tray", None)
+            if tray is not None and tray.isVisibleTo(self) and tray.side == dock.side:
+                return
+            if self.current_panel() == "materials" and self._same_column(dock, self.tray_dock):
+                return
+            self._scene_icon_clicked(True)
+        if self.right_panel.active_page() != "scene":
+            self.right_panel.set_page("scene", emit=True)
+
     def _ptx_show(self, on: bool):
         box = self._ptx_box
         if box is not None and box.isHidden() == bool(on):  # isHidden: its own flag (isVisible needs the window shown)

@@ -1146,7 +1146,11 @@ class CadTools:
         """The next point from *base* with the mouse at *xy*: straight along X or Y when the hand is nearly so, else
         on the snap grid. The lock is judged where the hand is, before the grid (rounded first, a side drawn nearly
         straight flipped between straight and a whole 0.5 m step off), and it holds until the hand is twice as far
-        off (at its edge the smallest wobble flipped it on and off). Only the free coordinate goes on the grid."""
+        off (at its edge the smallest wobble flipped it on and off). Only the free coordinate goes on the grid.
+        AXIS (F6) off: never pulled straight, only on the snap grid."""
+        if not getattr(self, "axis_snap_on", True):
+            self._axis_hit = self._axis_held = None
+            return np.asarray(self._snap_xy(xy), float)
         if hasattr(self, "axes_turned") and self.axes_turned():  # turned drawing axes (ui/rectaxes.py)
             return self._turned_along_axis(xy, base)
         b = np.asarray(base, float)[:2]

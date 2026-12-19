@@ -2020,7 +2020,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             fg = face_guides_2d(guides, gpts, o, u, v, fd["normal"], poly_bounds=poly.bounds, poly=poly)
             guides_2d, guide_pts_2d = fg["lines"], fg["points"]
         xy, kind, label = classify_face_line_snap(
-            poly, prev2, (q.x, q.y), self._line_tol(fd), self._snap_step(),
+            poly, prev2, (q.x, q.y), self._line_tol(fd), self._snap_step(), self._line_lock_deg(),
             guides_2d=guides_2d, guide_pts_2d=guide_pts_2d,
         )
         fd["snap_label"] = label

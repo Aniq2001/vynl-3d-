@@ -24,7 +24,7 @@ from .. import followme as fm
 from .. import lines3d
 
 GUIDE_NAME = "Guide circle"
-GUIDE_RGB = (91, 100, 114)  # the Tape Measure guides' grey (sketchup_extras.GUIDE_COLOUR)
+GUIDE_RGB = (91, 100, 114)  # grey, seen on a light and on a dark sky
 DOUBLE_PX = 6.0  # two clicks this near each other, quickly, are a double-click
 
 

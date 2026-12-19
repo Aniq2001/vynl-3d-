@@ -73,6 +73,7 @@ from .ui.maplayer import MAP_NAME, MapLayer
 from .ui.maptools import MAP_FORMATS, MapTools
 from .ui.skyline_tools import SkylineTools  # Skyline 3DML import (through TerraExplorer Pro's converter)
 from .ui.mappaint import MAP_MATERIALS, MapPaintTools
+from .ui.guide_look import LABEL_SIZE, RULER_WIDTH  # the Tape Measure's lines, as SketchUp's
 from .ui.sketchup_extras import SketchUpExtras, parse_array
 from .ui.sketchup_tools import CLICK_TOOLS as SU_CLICK_TOOLS, SketchUpTools
 from .ui.extension_tools import EXT_CLICK_TOOLS, ExtensionTools
@@ -202,7 +203,7 @@ STEP_HINTS = {
     "outline_file_empty": "No buildings could be made from the lines in this file",
     "outlines": "Check the outlines, delete the wrong ones, then ☰ Tools › Build 3D blocks",
     "built": "Check the heights and names, delete the wrong ones, then go on to Stickers",
-    "model": "Click a building or model to select it · edit with the tool rail or type commands below (HELP)",
+    "model": "Click a building, model, guide or measurement to select it · edit with the tool rail or type commands below (HELP)",
     "empty": "Empty scene · draw with Rectangle (R) or Line (L), import a 3D model (Ctrl+I), or type HELP below",
 }
 
@@ -548,7 +549,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self._tape_start = None
         self._preview_alignment: LineAlignment | None = None
         self._preview_color: str | None = None
-        self._preview_label_color: str | None = None
+        self._preview_label_color: tuple | None = None  # (its box, its text, the text's size)
         self._preview_active_kept = None
         self._preview_active_color: str | None = None
         self._measure_names = []  # the measurements' actors (the project keeps the measurements, ui/labelpick.py)
@@ -1244,6 +1245,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         for patch in self.view_corners.patches:
             patch.update()
         self.render_ground(render=False)
+        self.render_guides(render=False)  # black on a light sky, grey on a dark one (ui/guide_look.py)
         if hasattr(self, "map_credit"):
             self._colour_credit()  # the map's credit in the new theme's label colours
         if getattr(self, "compare", None) is not None and self.compare.active:  # Compare's left: new sky, ground
@@ -1659,6 +1661,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self.order = [self.main_view]
         p.renderer.AddObserver("StartEvent", self._sync_view_props)
         p.renderer.AddObserver("StartEvent", self._wrap_chip)
+        p.renderer.AddObserver("StartEvent", self._guide_dashes_follow)  # (ui/guide_look.py; the other views' too)
         # the status chip: the active tool's hint, or what is selected, in the 3D view's lower-left corner. It is
         # shown by self.view_chip, a pill of frosted glass over the view; this text actor (not drawn) keeps what it
         # says, wrapped as the 3D view's own text would be.
@@ -2760,7 +2763,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                     f"{len(building_walls(b.polygon))} walls")
         if blds:
             return f"{len(blds)} buildings · {sum(b.area for b in blds):,.0f} m²"
-        return None
+        return self._label_chip_text()  # a picked guide, measurement or label (ui/labelpick.py)
 
     def _refresh_wall_bar(self):
         """List the walls of the selected building (or of the selected sticker's building) under the views."""
@@ -3227,7 +3230,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             ren.RemoveActor(self._shadow_actor)
             self._shadow_actor = None
             removed = True
-        for name in ("ground", "grid", "dims", "preview", "preview_active", "preview_label", "shadows"):
+        for name in ("ground", "grid", "dims", "preview", "preview_active", "preview_label", "preview_guide",
+                     "preview_refs", "preview_angle", "preview_angle_label", "shadows"):
             self.plotter.remove_actor(name, render=False)
         self._preview_alignment = None
         self._preview_kept = None
@@ -3753,6 +3757,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         r.SetUseDepthPeeling(True)
         r.SetMaximumNumberOfPeels(6)
         r.SetUseFXAA(True)  # smooth edges, as the 3D view's
+        r.AddObserver("StartEvent", self._guide_dashes_follow)  # guides dashed for this view (ui/guide_look.py)
         return r
 
     def choose_layout(self, n):
@@ -4237,7 +4242,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         handles = {_addr(a) for a in self._handle_props}
         wanted = {k: p for k, p in wanted.items() if k not in handles}  # the handles belong to the main view
         # a plan view shows its own drawing, plus the scan points (when shown), drawing previews and measurements
-        plan_names = {"preview", "preview_active", "preview_label", *self._measure_names}
+        plan_names = {"preview", "preview_active", "preview_label", "preview_guide", "preview_refs", "preview_angle",
+                      "preview_angle_label-labels", *self._measure_names}
         plan_ok = {_addr(a) for name, a in self.plotter.actors.items() if name in plan_names}
         if self.points_actor is not None and self.points_actor.GetVisibility():
             plan_ok.add(_addr(self.points_actor))
@@ -5260,11 +5266,6 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         if hasattr(self, "_clear_label_hover"):
             self._clear_label_hover(render=False)
 
-    def render_guides(self, render=True):
-        """Render both legacy 2D (p, u, z) guides and 3D (p3, u3) on-face angled guides cleanly."""
-        super().render_guides(render=False)
-        self._pg_render_3d_guides(render=render)
-
     def view_menu_at(self, x, y):
         """Right-click menu: adds SketchUp Texture -> Position (4 Pins) & Reset Position on buildings and models."""
         menu = super().view_menu_at(x, y)
@@ -6149,7 +6150,9 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             self._pg_clear(render=False)
         if hasattr(self, "_pp_clear"):
             self._pp_clear()
-        for name in ("preview", "preview_active", "preview_label", "preview_pins"):  # (pins: ui/line_pins.py)
+        # (pins: ui/line_pins.py, the Tape Measure's dragged guide: ui/guide_look.py, the pencil's: ui/line_refs.py)
+        for name in ("preview", "preview_active", "preview_label", "preview_pins", "preview_guide", "preview_refs",
+                     "preview_angle", "preview_angle_label"):
             self.plotter.remove_actor(name, render=False)
         self._preview_alignment = None
         self._preview_kept = None
@@ -6173,8 +6176,12 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         label_color: str = "#00718a",
         active_line=None,
         active_color: str | None = None,
+        line_width: float = 3,
+        label_text: str = "white",
+        label_size: int = 13,
     ):
         mesh = lines_mesh(lines)
+        look = (label_color, label_text, label_size)
         kept_ren, line, label = getattr(self, "_preview_kept", None) or (None, None, None)
         ren = getattr(self.plotter, "renderer", None)
         # the line and label of the last move, if still shown, take the new points and text: taking them out and making
@@ -6184,24 +6191,25 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             if color != getattr(self, "_preview_color", None):
                 line.GetProperty().SetColor(*pv.Color(color).float_rgb)
                 self._preview_color = color
-            if label_color != getattr(self, "_preview_label_color", None) or not set_point_labels(label, label_pts, labels):
+            line.GetProperty().SetLineWidth(line_width)
+            if look != getattr(self, "_preview_label_color", None) or not set_point_labels(label, label_pts, labels):
                 label = self.plotter.add_point_labels(np.asarray(label_pts, float), labels, name="preview_label",
-                                                      font_size=13, text_color="white", shape_color=label_color,
-                                                      shape_opacity=0.85, show_points=False, always_visible=True,
-                                                      reset_camera=False, render=False)
+                                                      font_size=label_size, text_color=label_text,
+                                                      shape_color=label_color, shape_opacity=0.85, show_points=False,
+                                                      always_visible=True, reset_camera=False, render=False)
                 self._preview_kept = (ren, line, label)
-                self._preview_label_color = label_color
+                self._preview_label_color = look
         else:  # both pieces first, then one frame (each add would otherwise draw a whole frame of its own)
-            line = self.plotter.add_mesh(mesh, color=color, line_width=3, pickable=False, name="preview",
+            line = self.plotter.add_mesh(mesh, color=color, line_width=line_width, pickable=False, name="preview",
                                          reset_camera=False, lighting=False, render=False)
             self._pull_line_in_front(line)
             label = self.plotter.add_point_labels(np.asarray(label_pts, float), labels, name="preview_label",
-                                                  font_size=13, text_color="white", shape_color=label_color,
+                                                  font_size=label_size, text_color=label_text, shape_color=label_color,
                                                   shape_opacity=0.85, show_points=False, always_visible=True,
                                                   reset_camera=False, render=False)
             self._preview_kept = (ren, line, label)
             self._preview_color = color
-            self._preview_label_color = label_color
+            self._preview_label_color = look
 
         if active_line:
             act_color = active_color or color
@@ -6246,11 +6254,13 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                 dist = float(np.linalg.norm(b_arr - a))
                 lbl = f"{dist:.2f} m · {align.label}" if align.aligned and align.label else f"{dist:.2f} m"
                 self._show_preview(
-                    [np.vstack([a, b_arr])],
+                    self._ruler_lines(a, b_arr),  # thin, with an arrow (ui/guide_look.py)
                     [(a + b_arr) / 2.0],
                     [lbl],
-                    color=align.color,
+                    color=align.color if align.aligned else self._guide_ink(),
                     label_color=align.badge_color,
+                    line_width=self._guide_wide(RULER_WIDTH),
+                    label_size=LABEL_SIZE,
                 )
             return
         p = self._ground_point(x, y)

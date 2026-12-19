@@ -10,7 +10,9 @@ Before, Line on open ground switched to the Polygon tool and nothing was kept un
 * a click on the last point again does nothing; **Esc** or **Enter** ends the line (what was drawn stays);
 * **Ctrl+Z** while drawing takes the last piece back and the line goes on from the point before;
 * **Right / Left / Up** hold the next piece on the red / green / blue direction (the same arrow again lets go);
-* typed: a **length** (along the mouse; negative goes the other way) or **dx;dy;dz**.
+* typed: a **length** (along the mouse; negative goes the other way) or **dx;dy;dz**;
+* a piece **parallel to an earlier line and as long**, or that ends **in line with an earlier corner**, goes exactly
+  there, with a dashed line to show it, and every corner shows its **angle** (ui/line_refs.py).
 
 On a building's face the Line works as before (it splits the face: ui/facetools.py).
 """
@@ -174,7 +176,8 @@ class IngeLine:
 
             u = np.eye(3)[{"x": 0, "y": 1, "z": 2}[lock]]
             eye, way = self._display_ray(x, y)
-            return base + u * self._md_stepped(line_ray_param(base, u, eye, way)), lock, False
+            p = base + u * self._md_stepped(line_ray_param(base, u, eye, way))
+            return self._lr_point(pts, p, x, y, held=True), lock, False
         on_ground = base is None or abs(float(base[2]) - float(pts[0][2])) < 1e-6 and self._il_flat_start()
         g = self._ground_point(x, y) if on_ground else None
         if g is None:  # off the ground (after Up): the 3D Line's picking (ui/more_drawing.py)
@@ -182,6 +185,8 @@ class IngeLine:
             if got is None:
                 return None
             p, axis, closes = got
+            if base is not None and not closes:  # (ui/line_refs.py)
+                p = self._lr_point(pts, p, x, y, held=axis is not None)
             return np.asarray(p, float), axis, bool(closes)
         anchor = None if base is None else np.array([base[0], base[1], g[2]], float)
         xy = np.asarray(self._cad_xy(g[:2], anchor, (x, y))[0], float)[:2]  # the same snaps as the Polygon had
@@ -189,6 +194,8 @@ class IngeLine:
         p = np.array([xy[0], xy[1], z], float)
         if len(pts) >= 3 and self._il_near(pts[0], p, x, y):
             return np.asarray(pts[0], float), None, True
+        if pts:
+            p = self._lr_point(pts, p, x, y, held=self._lr_ground_held(), flat=True)
         return p, None, False
 
     def _il_flat_start(self) -> bool:
@@ -324,11 +331,16 @@ class IngeLine:
         last = pts[-1] + up  # (drawn just over a ground photo)
         self._lp_preview([q + up for q in pts] + ([] if to is None else [to + up]))  # start / finish pins
         if to is None:
+            self._lr_clear()
             self._show_preview([np.array([last, last])], [last], [""])
             return
         size = float(np.linalg.norm(to - pts[-1]))
+        flat = self._il_flat_start() and abs(float(to[2] - pts[0][2])) < 1e-6
+        # the dashed references and the angle (ui/line_refs.py)
+        same = self._lr_show(pts, to, up, np.array([0.0, 0.0, 1.0]) if flat else None)
         to = to + up
         word = "Close" if closes else (f"on the {AXIS_WORD[axis]} axis" if axis in AXIS_WORD else "")
+        word = " · ".join(w for w in (word, same) if w)
         self._show_preview([np.array([last, to])], [(to + last) / 2.0],
                            [self._md_len(size) + (f" · {word}" if word else "")],
                            active_line=[np.array([last, to])], active_color=AXIS_RGB.get(axis, AXIS_RGB[None]))

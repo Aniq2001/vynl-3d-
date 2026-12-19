@@ -35,6 +35,8 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from .guide_look import GuideLook
+
 _ARRAY = re.compile(r"^\s*(?:(\d+)\s*[x*×]|[x*×]\s*(\d+)|/\s*(\d+))\s*$", re.IGNORECASE)
 COPY_TOOLS = ("movebld", "rotatebld")
 LOCK_TOOLS = ("movebld", "line", "poly", "tape")  # the tools the arrow keys lock an axis in
@@ -53,7 +55,6 @@ STANDARD_VIEWS = {
     "Iso": ((1.0, 1.0, 1.0), (0.0, 0.0, 1.0)),
 }
 GUIDE_REACH = 500.0  # m each way: how far a guide line reaches for snapping
-GUIDE_COLOUR = "#5b6472"
 HISTORY_LIMIT = 50  # camera positions kept for Previous / Next
 CLICK_PX = 4  # a right press and release closer than this is a click (the menu), not a pan
 
@@ -199,7 +200,7 @@ class _SelectBox(QtWidgets.QWidget):
         p.end()
 
 
-class SketchUpExtras:
+class SketchUpExtras(GuideLook):
     # Tape Measure guides live in the project (project.guides / guide_points): undone, and gone with File > New/Open
     guides = property(lambda self: self.project.guides, lambda self, v: setattr(self.project, "guides", list(v)))
     guide_points = property(lambda self: self.project.guide_points,
@@ -1893,10 +1894,9 @@ class SketchUpExtras:
             p_off = anchor3 + np.asarray(perp3, float) * float(v)
             face_n = g.get("face_n")
             lift = (np.asarray(face_n, float) * 0.008) if face_n is not None else np.array([0.0, 0.0, 0.008])
-            reach = self._guide_reach()
-            guide_seg = np.vstack([p_off - u3 * reach + lift, p_off + u3 * reach + lift])
-            ruler_seg = np.vstack([anchor3 + lift, p_off + lift])
-            self._show_preview([guide_seg, ruler_seg], [p_off + lift], [f"Guide {abs(float(v)):.2f} m"])
+            reach = self._guide_drag_reach(g)
+            self._guide_show_drag(anchor3 + lift, p_off + lift, v,
+                                  guide=(p_off - u3 * reach + lift, p_off + u3 * reach + lift))
             return
         if g["kind"] == "line":
             raw = float(g.get("_raw_val", v))
@@ -1910,18 +1910,12 @@ class SketchUpExtras:
             face_n = g.get("face_n")
             if g.get("up") and face_n is not None:
                 lift = np.asarray(face_n, float)[:3] * 0.008
-                reach = self._guide_reach()
-                u3 = np.array([g["u"][0], g["u"][1], 0.0], float)
-                p3 = np.array([p[0], p[1], z1], float) + lift
-                a3 = np.array([anchor[0], anchor[1], z], float) + lift
-                lines = [np.vstack([p3 - u3 * reach, p3 + u3 * reach]), np.vstack([a3, p3])]
-                lbl_pos = p3
             else:
-                lines = [self._guide_line_points(p, g["u"], z1, self._guide_reach()),
-                         np.array([[*anchor, z + 0.03], [*p, z1 + 0.03]])]
-                lbl_pos = [*p, z1 + 0.03]
-            lbl = f"Guide {abs(v):.2f} m" + ((" up" if v >= 0 else " down") if g.get("up") else "")
-            self._show_preview(lines, [lbl_pos], [lbl])
+                lift = np.array([0.0, 0.0, 0.03])
+            along = np.array([g["u"][0], g["u"][1], 0.0], float) * self._guide_drag_reach(g)
+            p3 = np.array([p[0], p[1], z1], float) + lift
+            a3 = np.array([anchor[0], anchor[1], z], float) + lift
+            self._guide_show_drag(a3, p3, v, guide=(p3 - along, p3 + along))
         else:
             a, q = np.asarray(g["start"], float), np.asarray(v, float)
             d = q - a
@@ -1929,7 +1923,14 @@ class SketchUpExtras:
             if record and dist > 1e-3:
                 g["last_dir"] = d / dist
                 g["last_pos"] = q.copy()
-            self._show_preview([np.vstack([a, q])], [(a + q) / 2], [f"{dist:.2f} m"])
+            self._guide_show_drag(a, q, dist, at=(a + q) / 2)
+
+    def _guide_drag_reach(self, g) -> float:
+        """How far each way the guide being dragged is drawn: as at its first move (in an empty design the guide drawn
+        would itself count as the design, and reach further with every move)."""
+        if "reach" not in g:
+            g["reach"] = self._guide_reach()
+        return g["reach"]
 
     def _guide_finish(self, value) -> bool:
         g = self._guide
@@ -2072,35 +2073,13 @@ class SketchUpExtras:
         return np.asarray(xy, float) - np.array([-gl["u"][1], gl["u"][0]]) * off
 
     def render_guides(self, render=True):
-        """Guides as thin dashed lines (and crosses for guide points), like SketchUp's construction lines."""
-        from ..gui import lines_mesh
-
+        """Guides as thin dashed lines (and crosses for guide points), like SketchUp's construction lines
+        (ui/guide_look.py): those of the Tape Measure on the ground and on walls, and the Protractor's."""
         self._snap_cache = None  # drawing snaps to the guides as they are now (after an undo too)
         self.plotter.remove_actor("guides", render=False)
         reach = self._guide_reach() if self.guides else 0.0
-        ground_z = float(self.project.ground_z()) if hasattr(getattr(self, "project", None), "ground_z") else 0.0
-        dashes = []
-        for gl in self.guides:
-            if gl.get("p3") is not None and gl.get("u3") is not None:
-                from ..project import guide_endpoints_3d
-
-                a, b = guide_endpoints_3d(gl, reach=reach)
-            else:
-                z_lift = 0.0 if abs(float(gl.get("z", 0.0)) - ground_z) > 0.05 else 0.03
-                a, b = self._guide_line_points(gl["p"], gl["u"], gl["z"], reach, z_lift=z_lift)
-            n = 160
-            for k in range(n):
-                t0, t1 = k / n, (k + 0.55) / n
-                dashes.append(np.vstack([a + (b - a) * t0, a + (b - a) * t1]))
-        for q in self.guide_points:
-            r = 0.3
-            for v in ((r, 0, 0), (0, r, 0), (0, 0, r)):
-                dashes.append(np.vstack([q - v, q + v]))
-        if dashes:
-            actor = self.plotter.add_mesh(lines_mesh(dashes), color=GUIDE_COLOUR, line_width=1.5, name="guides",
-                                          pickable=False, reset_camera=False, lighting=False)
-            if hasattr(self, "_pull_line_in_front"):
-                self._pull_line_in_front(actor)
+        self._guide_ends = [self._guide_drawn_ends(gl, reach) for gl in self.guides]
+        self._guides_plain()
         if render:
             self.plotter.render()
 

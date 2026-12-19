@@ -54,6 +54,8 @@ without glass and animations, for old laptops, virtual machines and Remote Deskt
 unpacking a zip takes longer while Windows' virus check reads the new files; the setup gets that done while it
 installs (`postterra_sketchmapper/warmup.py`), so the first start is as quick as any. `python tools/build_package.py --check`
 checks a build: every DLL it needs is in it, and it starts with a bare PATH and no Python settings.
+`--no-updates` makes a setup of changes that are only on your PC: the copy it installs never takes live updates, which
+would put the published app in their place.
 
 ### Live updates
 
@@ -374,10 +376,19 @@ fold the left / right panels · **Ctrl+Space** command line.
 * **Paint Bucket keys**: **Shift**+click paints every surface in the model that has the clicked surface's material,
   **Ctrl**+click those of the buildings connected to it (touching), **Ctrl+Shift**+click those of that building;
   **Alt**+click samples.
+* **Line references**: while you draw with the pencil, a piece that gets parallel to an earlier line and as long as it
+  snaps exactly there, with a pink dashed line from that line's end to the mouse (the fourth side, when you draw the
+  third side of a rectangle). The dashes also show, for any shape and length, as long as the mouse is in line with an
+  earlier corner of it: straight along one of its sides, square to the side there, or along an axis. Each corner shows
+  its angle, with a small square at 90°. On the ground and on walls; Object Snap off stops the snapping.
 * **Tape Measure guides**: in Measure tap **Ctrl** (or hold it on the first click). Click by a building's edge, then
   where the guide goes or type its distance: a dashed guide line parallel to the edge. Click by a corner for a guide
   point (an arrow key holds its direction). Drawing snaps to guides, to where they cross walls and each other, and to
-  guide points; Edit › Delete Guides removes them. Guides are saved with the design.
+  guide points; Edit › Delete Guides removes them. Guides are saved with the design. They look as SketchUp's: thin black
+  dashes of one size on the screen at any zoom (grey in the dark themes). With Select a click picks one: it turns bold and
+  bright blue (**Ctrl**+click adds or takes out more, guides and measurements alike; **Delete** removes them). While you
+  drag, the thin measuring line with its arrow is red, green or blue when it runs along that axis, else black.
+  ☰ View › **Guide thickness** (or type `GUIDETHICKNESS medium`) makes them thicker: Thin, Medium or Thick.
 
 ### Follow Me, 3D Text, Walk, Sandbox and more SketchUp tools
 

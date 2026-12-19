@@ -279,7 +279,7 @@ class FaceSelect:
             return False
         if self._fs_clicks is not None and self._fs_clicks[4]:  # a size label (one that only the first click of a
             return False  # double click brought up does not count)
-        return self._sticker_at(x, y) is None
+        return self._sticker_at(x, y) is None and self.label_at(x, y) is None  # (a guide or label lies over the faces)
 
     def _fs_click_at(self, x, y, ctrl=False, shift=None, keys=True):
         if self._fs_inside or self.click_mode != "select" or self.is_presenting:

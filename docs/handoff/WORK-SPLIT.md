@@ -6,9 +6,11 @@ Auto-sync commits every 5 minutes and live update ships each commit to installed
 ## Done, 2026-12-19, by Claude (line pins session): object snap is always on
 - The owner had the OSNAP button removed; F3 and the typed `osnap` / `os` went with it, so nothing in the window turns it
   off. Don't add a switch again. `win.osnap_on` stays, for tests only. F3 is free.
-- `CadTools._model_plan_snap`: ground drawing snaps to a face's or simple model's own edges, no longer to the corners of
-  the box round it; detailed models (over 200 points) still give their box. A flat face's Center is its own middle.
-  Tests: `tests/test_osnap_always_on.py`.
+- Models snap at their own corners, never at the box round them (`model_snap.py`, no Qt). On the ground: the edges of
+  the foot, or of a flat face (`CadTools._model_plan_snap`; Move's drag uses it too). In 3D: models of over 2,000 points
+  are in `_pp_scene_snap()` only as their boxes (Push/Pull's level snap still reads those); for a point of the view use
+  `_pp_scene_near(x, y)`, which has the real sharp edges of the models under the mouse. A flat face's Center is its own
+  middle. Tests: `tests/test_osnap_always_on.py`, `tests/test_model_snap.py`.
 
 ## Done, 2026-12-18, by Claude (line pins session): every new line shows a start pin and a finish pin
 - New `ui/line_pins.py` (mixin `LinePins`, in `ui/more_tools.PARTS`) and `tests/test_line_pins.py`. One-line hooks in

@@ -132,13 +132,17 @@ class MapPiecePart:
             if m is not None and mtc.is_ground_map_model(m):
                 self._hint("This is the map: click a wall or roof to paste the piece (Alt+click copies another piece)")
                 return True
+            if self._map_piece.place is not None and m is not None:
+                return self._mpc_place_on_models(hit, m)  # the map itself: the photo of the model's own place
             return False  # a 3D model: painted with the whole picture, as any photo (the Paint Bucket's own way)
         ctrl, shift = self._mpc_keys()
         if ctrl or shift:  # IngeTrazo's Ctrl (joined), Ctrl+Shift (this object), Shift (the whole model)
             return self._mpc_paste_matching(hit, "connected" if ctrl and not shift else ("object" if ctrl else "model"))
         if hasattr(self, "_ig_closed_target") and self._ig_closed_target(hit):  # a closed group as a whole
             prj = self.project
-            hb, _hm = self._hit_items(hit.get("bid"), None)
+            hb, hm = self._hit_items(hit.get("bid"), None)
+            if self._map_piece.place is not None and hm:
+                return self._mpc_place_on_group(hb, hm)
             faces = {int(b): [fk for fk, _k in prj.building_face_keys(int(b))
                               if fk not in prj.building_face_textures.get(int(b), {})] for b in hb}
             n = self.paste_map_piece_on({b: f for b, f in faces.items() if f})
@@ -147,6 +151,64 @@ class MapPiecePart:
                                              "it and paste on the faces", 10000)
             return True
         return self.paste_map_piece(hit)
+
+    def _mpc_place_on_models(self, hit, m) -> bool:
+        """A click on 3D model *m* with the whole map held: the part clicked takes the photo of its own place, seen
+        from above, as a roof does (Shift+click: the whole model). In a closed group: the group as a whole."""
+        hb, hm = self._hit_items(None, m.id) if self.project.groups else ([], [m.id])
+        if hb or set(hm) - {m.id}:
+            return self._mpc_place_on_group(hb, hm, clicked=m.id)
+        part = hit.get("part")
+        whole = part is None or len(m.parts) <= 1 or self._mpc_keys()[1]
+        self._apply_projected_to_targets(self._map_piece.place, [], [m.id], part_index=None if whole else int(part),
+                                         all_parts=whole)
+        return True
+
+    def _mpc_plain_models(self, mids, clicked=None) -> list:
+        """The 3D models of *mids* a group's paint may go on: those with no colour or picture of their own, and the
+        one clicked; never a map or a locked one."""
+        prj = self.project
+        locked = prj.locked_items()[1]
+        out = []
+        for i in sorted(int(i) for i in mids):
+            m = prj.model(i)
+            if m is None or i in locked or mtc.is_ground_map_model(m):
+                continue
+            if i == clicked or (m.color is None and all(p.image is None and p.color is None for p in m.parts)):
+                out.append(i)
+        return out
+
+    def _mpc_place_on_group(self, bids, mids, clicked=None) -> bool:
+        """The whole map on a closed group, one undo step: each face and model of it with no paint of its own takes
+        the photo of its own place."""
+        prj = self.project
+        faces = {int(b): [fk for fk, _k in prj.building_face_keys(int(b))
+                          if fk not in prj.building_face_textures.get(int(b), {})] for b in bids}
+        n, k = self._mpc_place_on({b: f for b, f in faces.items() if f}, self._mpc_plain_models(mids, clicked))
+        if not n and not k:
+            self.statusBar().showMessage("Every face of the group has its own material, so nothing changed — open "
+                                         "it and paste on the faces", 10000)
+        return True
+
+    def _mpc_place_on(self, faces: dict, mids) -> tuple:
+        """The held map on building *faces* and on the whole of models *mids*, each its own place: one undo step.
+        (faces, models) that took it."""
+        from ..solid_ops import _OneStep
+
+        prj, piece = self.project, self._map_piece
+        n = k = 0
+        if not mids and not any(faces.values()):
+            return 0, 0
+        with _OneStep(prj):
+            if any(faces.values()):
+                n = self.paste_map_piece_on(faces)
+            for i in mids:
+                k += bool(mtc.apply_sample_to_model(prj, i, piece.place, all_parts=True, checkpoint=not k))
+        if k:
+            self._after_model_change()
+            on = ([f"{n} face{'s' if n != 1 else ''}"] if n else []) + [f"{k} 3D model{'s' if k != 1 else ''}"]
+            self.statusBar().showMessage(f"Pasted {piece.name} on {' and '.join(on)} (Ctrl+Z to undo)")
+        return n, k
 
     def _mpc_keys(self) -> tuple:
         """(Ctrl, Shift) held with the click."""
@@ -272,6 +334,17 @@ class MapPiecePart:
             bids, _m = self._selection_with_groups()
         prj = self.project
         locked = prj.locked_items()[0]
+        if piece.place is not None and mids:  # 3D models take the photo of their own place, as roofs do
+            faces = {}
+            for b in bids:
+                if prj.building(int(b)) is not None and int(b) not in locked:
+                    faces[int(b)] = [fk for fk, kind in prj.building_face_keys(int(b)) if kind == surface]
+            held = prj.locked_items()[1]
+            on = [int(i) for i in mids if int(i) not in held and prj.model(int(i)) is not None
+                  and not mtc.is_ground_map_model(prj.model(int(i)))]
+            if any(faces.values()) or on:
+                n, k = self._mpc_place_on(faces, on)
+                return bool(n or k)
         todo = [(int(b), fk) for b in bids if prj.building(int(b)) is not None and int(b) not in locked
                 for fk, kind in prj.building_face_keys(int(b)) if kind == surface]
         if not todo:

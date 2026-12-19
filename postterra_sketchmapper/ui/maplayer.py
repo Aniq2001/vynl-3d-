@@ -551,7 +551,8 @@ class MapLayer:
     # ------------------------------------------------------------------ your own photo
     def add_photo_ground_dialog(self, path=None, max_side=None, interactive=None):
         """Put aerial photos or GeoTIFF maps under the design: each exactly where its world file or its GeoTIFF tags
-        say (turned into the design's coordinate system), else placed interactively on the ground (2-click or drag)
+        say (turned into the design's coordinate system) and locked there, as the TIF Studio's Location Lock does, so
+        the satellite map steps aside for it; else placed interactively on the ground (2-click or drag)
         when picked from a dialog, or placed under the design when called programmatically. Several can be picked at
         once (Ctrl+A: the tiles of one big map); then each is made smaller so all of them fit the graphics card. The
         file is read on a helper thread. Returns the new model when it is made straight away (the self-test)."""
@@ -596,6 +597,8 @@ class MapLayer:
                 m = self.project.add_photo_ground(path, corners, epsg=place.epsg, image=image)
             except ValueError as e:
                 return self.error(str(e))
+            if corners is not None:  # in its place already, nothing to line up: locked, it is the map (_own_photo_map)
+                self.project.set_model_locked([m.id], True, checkpoint=False)  # laid and locked: one undo step
             made.append(m)
             self._after_model_change()
             if hasattr(self, "_set_selection"):
@@ -607,7 +610,7 @@ class MapLayer:
                 self._model_selection_changed()
             if corners is not None:
                 self.reset_view()  # where its file says: maybe far from what was in view
-            how = (f"Placed by {place.how}" if corners is not None
+            how = (f"Placed by {place.how} and locked there (right-click > Unlock to move it)" if corners is not None
                    else "Drag a corner grip to resize, drag inside to move, or Lock its layer")
             self.statusBar().showMessage(f"{m.name}: {how} (Ctrl+Z to undo)")
             self.cmd_bar.log(f"Aerial photo '{m.name}' · {how}")

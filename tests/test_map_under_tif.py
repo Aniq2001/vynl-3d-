@@ -6,7 +6,7 @@ import io
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, TiffImagePlugin
 from PySide6 import QtWidgets
 
 from postterra_sketchmapper.photo_ground import ground_part
@@ -215,3 +215,70 @@ def test_no_satellite_map_tick_for_a_photo_being_lined_up_or_a_design_with_no_pl
     win._set_selection(set(), {m.id})
     monkeypatch.setattr(win, "_model_hit", lambda *_: None)
     assert SHOW_AROUND not in _texts(win.view_menu_at(10, 10)), "an unlocked photo has the map under it anyway"
+
+
+# ------------------------------------------------------------- a TIF opened from its file, which says its own place
+def _geotiff(path, colour=(90, 120, 80), x=426948.0):
+    """A small GeoTIFF in Kuching (UTM 49N): 40 x 20 pixels of half a metre."""
+    ifd = TiffImagePlugin.ImageFileDirectory_v2()
+    for tag, value in ((33550, (0.5, 0.5, 0.0)), (33922, (0.0, 0.0, 0.0, x, 172200.0, 0.0))):
+        ifd[tag] = value
+        ifd.tagtype[tag] = 12
+    ifd[34735] = (1, 1, 0, 3, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, 32649)
+    ifd.tagtype[34735] = 3
+    Image.fromarray(np.full((20, 40, 3), colour, np.uint8)).save(path, tiffinfo=ifd)
+    return path
+
+
+def test_opening_a_tif_that_knows_its_place_leaves_no_satellite_map_under_it(win, tmp_path):
+    win.open_data(str(_geotiff(tmp_path / "ortho.tif")))
+    win.map_follow(now=True)
+
+    (m,) = win.project.models
+    assert win.project.location.is_set
+    assert m.id in win.project.locked_items()[1]
+    assert not _map_on(win)
+
+
+def test_unlocking_an_opened_tif_brings_the_satellite_map_back(win, tmp_path):
+    win.open_data(str(_geotiff(tmp_path / "ortho.tif")))
+    (m,) = win.project.models
+    win.set_models_locked([m.id], False)
+    win.map_follow(now=True)
+    assert _map_on(win)
+
+
+def test_opening_a_tif_is_still_one_undo_step(win, tmp_path):
+    win.open_data(str(_geotiff(tmp_path / "ortho.tif")))
+    win.undo()
+    assert not win.project.models
+    win.redo()
+    (m,) = win.project.models
+    assert m.id in win.project.locked_items()[1]
+
+
+def test_several_tifs_opened_together_are_all_locked_in_their_places(win, tmp_path):
+    tiles = [_geotiff(tmp_path / f"tile{i}.tif", x=426948.0 + 20 * i) for i in range(3)]
+    for t in tiles:
+        win.add_photo_ground_dialog(str(t), interactive=False)
+    win.map_follow(now=True)
+    assert len(win.project.models) == 3
+    assert {m.id for m in win.project.models} <= set(win.project.locked_items()[1])
+    assert not _map_on(win)
+
+
+def test_a_photo_that_doesnt_know_its_place_comes_in_unlocked_to_be_lined_up(win, tmp_path):
+    _somewhere(win)
+    plain = tmp_path / "plain.tif"
+    Image.fromarray(np.full((20, 40, 3), 90, np.uint8)).save(plain)
+    m = win.add_photo_ground_dialog(str(plain))
+    win.map_follow(now=True)
+    assert m.id not in win.project.locked_items()[1]
+    assert _map_on(win)
+
+
+def test_the_app_says_the_tif_is_locked_and_how_to_move_it(win, tmp_path):
+    said = []
+    win.cmd_bar.log = said.append
+    win.open_data(str(_geotiff(tmp_path / "ortho.tif")))
+    assert any("locked" in t and "Unlock" in t for t in said), said

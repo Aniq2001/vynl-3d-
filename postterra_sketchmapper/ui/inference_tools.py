@@ -210,10 +210,9 @@ class InferenceTools:
         for m in getattr(self.project, "models", []):
             if m.id in hidden_m or m.id in ex_m or (callable(is_ground) and is_ground(m)):
                 continue
-            lo, hi = m.bounds()
-            corners = [(lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])]
-            segs += list(zip(corners, corners[1:] + corners[:1]))
-            centers.append(((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0))
+            edges, centre = self._model_plan_snap(m)  # its own edges, as drawing has (ui/cadtools.py)
+            segs += edges
+            centers.append(centre)
         if (getattr(self, "guides", None) or getattr(self, "guide_points", None)) and hasattr(
             self, "_guide_snap_geometry"
         ):

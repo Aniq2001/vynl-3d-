@@ -1204,10 +1204,10 @@ class CadTools:
         return self._snap_cache
 
     def _model_plan_snap(self, m) -> tuple:
-        """(edges, centre) of a model seen from above. A face or a simple solid gives its own edges: the box round it
-        has corners where the shape has none (a triangle, an L). A detailed model gives its box, as before. Kept for
-        each model until its shape or place changes."""
-        from ..pinpoint3d import MODEL_MESH_VERTEX_LIMIT, _extract_model_snap
+        """(edges, centre) of a model for drawing on the ground: the edges of its foot, or of a flat face
+        (model_snap.py). The box round it has corners where the shape has none. Kept for each model until its shape
+        or place changes."""
+        from .. import model_snap
 
         kept = self.__dict__.setdefault("_model_plan_kept", {})
         parts = tuple(p.vertices for p in m.parts)
@@ -1215,20 +1215,11 @@ class CadTools:
         old = kept.get(m.id)
         if old is not None and old[0] == key:
             return old[2]
-        lo, hi = m.bounds()
-        corners = [(lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])]
-        got = (list(zip(corners, corners[1:] + corners[:1])), ((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2))
-        most = MODEL_MESH_VERTEX_LIMIT if hi[2] - lo[2] < 0.01 else 200  # points: flat shapes, other models
-        if sum(len(v) for v in parts) <= most:
-            try:
-                _ends, A, B, mid = _extract_model_snap(m, ("m", int(m.id)))
-                rows = {tuple(sorted(((round(float(a[0]), 6), round(float(a[1]), 6)),
-                                      (round(float(b[0]), 6), round(float(b[1]), 6))))) for a, b in zip(A, B)}
-                edges = [r for r in sorted(rows) if math.dist(*r) > 1e-4]  # (an upright edge is a point from above)
-                if edges:
-                    got = (edges, (float(mid[0][0]), float(mid[0][1])) if len(mid) else got[1])
-            except Exception:  # noqa: BLE001 (its box then)
-                pass
+        try:
+            got = (model_snap.plan_edges(m), model_snap.plan_centre(m))
+        except Exception:  # noqa: BLE001 (a broken mesh: nothing of it to catch but its middle)
+            lo, hi = m.bounds()
+            got = ([], ((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2))
         if len(kept) > 2 * len(self.project.models) + 50:  # models long gone
             kept.clear()
         kept[m.id] = (key, parts, got)  # (the points are held, so the ids in the key stay theirs)

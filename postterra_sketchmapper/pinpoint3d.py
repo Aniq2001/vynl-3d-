@@ -85,6 +85,8 @@ class SceneSnap3D:
     edge_owners: tuple = ()
     center_owners: tuple = ()
     guide_owners: tuple = ()
+    detailed: tuple = ()  # owners of the models of many points: here only as their boxes (model_snap.near_scene)
+    detailed_boxes: np.ndarray = field(default_factory=lambda: np.zeros((0, 8, 3)))  # (D, 8, 3) their corners
 
 
 # --------------------------------------------------------------------------- geometry helpers
@@ -228,6 +230,11 @@ def _box_corners_and_edges(lo: np.ndarray, hi: np.ndarray, matrix: np.ndarray | 
     idx_b = np.array([1, 2, 3, 0, 5, 6, 7, 4, 4, 5, 6, 7], dtype=np.int64)
     center = corners.mean(axis=0).reshape(1, 3)
     return corners, corners[idx_a], corners[idx_b], center
+
+
+def _is_detailed(m) -> bool:
+    """Too many points to have them all in the scene: the models under the mouse give theirs (model_snap.py)."""
+    return sum(len(getattr(p, "vertices", ())) for p in getattr(m, "parts", None) or ()) > MODEL_MESH_VERTEX_LIMIT
 
 
 def _extract_model_snap(m, owner: tuple):
@@ -515,7 +522,9 @@ def extract_scene_snap_3d(project, hidden_bids=(), hidden_mids=()) -> SceneSnap3
             cen_owners.extend([owner] * len(fc_arr))
 
     # 2. Imported 3D models (full feature edges for clean meshes <= 2000 verts; oriented box for huge meshes)
-    for m in getattr(project, "models", ()) or ():
+    detailed, boxes = [], []
+    # (models of many points last: a real corner at the same place as a box's is then the one that is kept)
+    for m in sorted(getattr(project, "models", ()) or (), key=_is_detailed):
         mid = getattr(m, "id", None)
         if mid in hm or _is_flat_ground_model(m):
             continue
@@ -524,6 +533,9 @@ def extract_scene_snap_3d(project, hidden_bids=(), hidden_mids=()) -> SceneSnap3
             m_ep, m_ea, m_eb, m_cen = _extract_model_snap(m, owner)
         except Exception:
             continue
+        if _is_detailed(m) and len(m_ep) == 8:
+            detailed.append(owner)
+            boxes.append(m_ep)
         if len(m_ep):
             ep_chunks.append(m_ep)
             ep_owners.extend([owner] * len(m_ep))
@@ -587,11 +599,13 @@ def extract_scene_snap_3d(project, hidden_bids=(), hidden_mids=()) -> SceneSnap3
     centers, cen_own = _dedup_points(cen_chunks, cen_owners)
     guide_pts, gp_own = _dedup_points(gp_chunks, gp_owners)
 
+    set_detailed = set(detailed)
     if guide_ea_list:
         all_ea, all_eb, all_edge_owners = _dedup_edges(ea_chunks, eb_chunks, edge_owners)
         g_ea = np.vstack(guide_ea_list)
         g_eb = np.vstack(guide_eb_list)
-        intersections = _guide_intersections_3d(g_ea, g_eb, scene_ea, scene_eb)
+        real = np.fromiter((o not in set_detailed for o in scene_edge_owners), bool, len(scene_edge_owners))
+        intersections = _guide_intersections_3d(g_ea, g_eb, scene_ea[real], scene_eb[real])  # (a box has no edges)
     else:
         all_ea, all_eb, all_edge_owners = scene_ea, scene_eb, scene_edge_owners
         intersections = _empty_pts()
@@ -609,6 +623,8 @@ def extract_scene_snap_3d(project, hidden_bids=(), hidden_mids=()) -> SceneSnap3
         edge_owners=all_edge_owners,
         center_owners=cen_own,
         guide_owners=gp_own,
+        detailed=tuple(detailed),
+        detailed_boxes=np.array(boxes, float).reshape(-1, 8, 3),
     )
 
 

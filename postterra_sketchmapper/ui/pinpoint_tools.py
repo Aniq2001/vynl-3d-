@@ -302,6 +302,21 @@ class PinpointTools:
         self._pp_cache_sig = sig
         return snap
 
+    def _pp_scene_near(self, x, y, reach: float = 11.0) -> SceneSnap3D:
+        """The scene for a point of the view: detailed models under the mouse with their real corners and edges, the
+        others without their boxes' (model_snap.near_scene)."""
+        from ..model_snap import near_scene
+
+        scene = self._pp_scene_snap()
+        if not scene.detailed:
+            return scene
+        try:
+            ren = self._renderer_at(x, y) if hasattr(self, "_renderer_at") else self.plotter.renderer
+            return near_scene(scene, self.project, self._pp_make_projector(ren), (x, y), reach,
+                              self.__dict__.setdefault("_pp_near_kept", {}))
+        except Exception:  # noqa: BLE001 (the boxes, as before, rather than no snapping)
+            return scene
+
     def _pp_make_projector(self, ren):
         """Return a fast vectorized ``world_to_screen(pts_Nx3) -> (xy_Nx2, front_N)`` for VTK renderer *ren*."""
         if ren is None:
@@ -496,7 +511,7 @@ class PinpointTools:
 
         from ..pinpoint3d import find_pinpoint_3d
 
-        snap = self._pp_scene_snap()
+        snap = self._pp_scene_near(x, y, float(px_tol) * dpr)
         projector = self._pp_make_projector(ren)
         res = find_pinpoint_3d(
             ray_o,

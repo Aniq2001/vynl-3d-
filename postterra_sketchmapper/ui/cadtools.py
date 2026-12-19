@@ -1405,13 +1405,20 @@ class CadTools:
             self.statusBar().showMessage(message + " (Ctrl+Z to undo)")
 
     def delete_items(self, bids, mids):
-        """Erase buildings and models (one undo step)."""
+        """Erase buildings and models (one undo step). What is locked stays, and the status line says so."""
         if not bids and not mids:
             return False
+        locked_b, locked_m = self.project.locked_items()
+        held = len(set(bids) & locked_b) + len(set(mids) & locked_m)
+        going = len(bids) + len(mids) - held
+        if not going:
+            self.statusBar().showMessage(("It is locked" if held == 1 else f"These {held} are locked")
+                                         + ": right-click > Unlock, then erase")
+            return False
         self.project.remove_items(bids, mids)
-        self.hidden_models -= set(mids)
+        self.hidden_models -= set(mids) - locked_m
         self.placed_list.setCurrentRow(-1)
-        self._items_after_change([], [], f"Erased {len(bids) + len(mids)} object(s)")
+        self._items_after_change([], [], f"Erased {going} object(s)" + (f" · {held} locked, kept" if held else ""))
         return True
 
     # ------------------------------------------------------------------ the commands

@@ -3613,24 +3613,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         elif blds and show:
             on_hidden_layers = self._hidden_now()[0] | set(getattr(self, "_drag_hidden_bids", ()))
             default = np.array(QtGui.QColor(self._edge_colour_hex(vs.outline)).getRgbF()[:3])
-            kept = self.__dict__.setdefault("_edge_blocks", EdgeBlocks())  # each building's lines (ui/edge_blocks.py)
-            kept.keep_only({b.id for b in blds})
-            soft = float(getattr(self, "soften_angle", 20.0))
-            blocks, cols, by_layer = [], [], {}
-            dashes = self._dashed_tags()  # tags with a dash style: their edges apart (ui/tag_dashes.py)
-            for b in blds:
-                if b.id in on_hidden_layers:
-                    continue
-                block = kept.get(b, self._live_solid(b), soft, lambda b=b: self._outline_polylines([b]))
-                layer = group_tags.tag_of(self.project, "building", b.id)  # Untagged in a tagged group: the group's
-                if layer not in by_layer:
-                    c = self._layer_outline_colour(layer)
-                    by_layer[layer] = default if c is None else c
-                if layer in dashes:
-                    dashed.append((dashes[layer], *block, by_layer[layer]))
-                    continue
-                blocks.append(block)
-                cols.append(by_layer[layer])
+            blocks, cols, dashed = self._outline_blocks(blds, on_hidden_layers, default)
             mesh = joined(blocks, cols)
             if mesh is not None:
                 self.outline_actor = self.plotter.add_mesh(mesh, scalars="rgb", rgb=True, line_width=2,
@@ -3670,6 +3653,57 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self._apply_section()
         self.render_plan()
         self.plotter.render()
+
+    def _outline_blocks(self, blds, off, default) -> tuple:
+        """(the lines of each building, their colours, those of dashed tags) of *blds*, without the ones in *off*."""
+        kept = self.__dict__.setdefault("_edge_blocks", EdgeBlocks())  # each building's lines (ui/edge_blocks.py)
+        kept.keep_only({b.id for b in blds})
+        soft = float(getattr(self, "soften_angle", 20.0))
+        blocks, cols, by_layer, dashed = [], [], {}, []
+        dashes = self._dashed_tags()  # tags with a dash style: their edges apart (ui/tag_dashes.py)
+        for b in blds:
+            if b.id in off:
+                continue
+            block = kept.get(b, self._live_solid(b), soft, lambda b=b: self._outline_polylines([b]))
+            layer = group_tags.tag_of(self.project, "building", b.id)  # Untagged in a tagged group: the group's
+            if layer not in by_layer:
+                c = self._layer_outline_colour(layer)
+                by_layer[layer] = default if c is None else c
+            if layer in dashes:
+                dashed.append((dashes[layer], *block, by_layer[layer]))
+                continue
+            blocks.append(block)
+            cols.append(by_layer[layer])
+        return blocks, cols, dashed
+
+    def _move_live_lines(self) -> bool:
+        """While one building is drawn live (ui/cuttools.LiveBuilding), its lines and highlight follow in the actors that
+        are there; nothing else that render_outlines draws changes meanwhile. False: draw them all again."""
+        live = getattr(self, "_live", None)
+        rb = self.selected_roof_building()
+        sel = frozenset(self._selected_building_ids())
+        look = self.edge_look() if hasattr(self, "edge_look") else None
+        plain = not (self.is_presenting or self.back_edges or rb is not None or self.project.is_outline_file
+                     or self.highlight_actor is None or self.outline_actor is None or live["bid"] not in sel
+                     or self._dashed_tags() or (look is not None and lines_changed(look)))
+        off = self._hidden_now()[0] | set(getattr(self, "_drag_hidden_bids", ()))
+        vs = self.view_style
+        now = (id(self.outline_actor), id(self.highlight_actor), sel, frozenset(off), self.face_style, vs.outline,
+               vs.highlight, self.show_outlines.isChecked(), float(getattr(self, "soften_angle", 20.0)),
+               live["drawn"], self.theme_name) if plain else None
+        was, live["lines"] = live.get("lines"), now
+        if now is None or now != was:
+            return False
+        blds = self.project.buildings
+        default = np.array(QtGui.QColor(self._edge_colour_hex(vs.outline)).getRgbF()[:3])
+        mesh = joined(*self._outline_blocks(blds, off, default)[:2])
+        lines = self._outline_polylines([b for b in blds if b.id in sel])
+        if mesh is None or not lines:
+            return False
+        self.outline_actor.GetMapper().SetInputData(mesh)
+        self.highlight_actor.GetMapper().SetInputData(lines_mesh(lines))
+        self.plotter.render()
+        return True
 
     def _render_dimensions(self, b):
         """Wall lengths and height of the one selected building (typed into with a click: ui/sizeboxes.py)."""

@@ -2153,6 +2153,9 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                 try:
                     b0 = d["base"]["buildings"].get(bid) if d.get("base") else prj.building(bid)
                     if d.get("push_dir") is None and b0 is not None and b0.roof is not None:
+                        if d.get("limited") and self._push_same(d, limit):  # at the limit already (ui/smooth_push.py)
+                            self.plotter.render()
+                            return f"Offset limited to {limit:.2f} m (carved through)"
                         v, f, k, s = prj.face_push_preview(bid, d["pos"], d["normal"], limit, base=d["base"],
                                                            soft=d.get("soft"), copy=d.get("pushcopy", False))
                         d["t"] = limit

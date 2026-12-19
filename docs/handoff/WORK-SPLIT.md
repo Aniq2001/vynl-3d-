@@ -3,6 +3,13 @@
 Read this first, and write your line here before you edit. One writer per file at a time.
 Auto-sync commits every 5 minutes and live update ships each commit to installed copies, so every save must leave the app working.
 
+## Done, 2026-12-19, by Claude (line pins session): object snap is always on
+- The owner had the OSNAP button removed; F3 and the typed `osnap` / `os` went with it, so nothing in the window turns it
+  off. Don't add a switch again. `win.osnap_on` stays, for tests only. F3 is free.
+- `CadTools._model_plan_snap`: ground drawing snaps to a face's or simple model's own edges, no longer to the corners of
+  the box round it; detailed models (over 200 points) still give their box. A flat face's Center is its own middle.
+  Tests: `tests/test_osnap_always_on.py`.
+
 ## Done, 2026-12-18, by Claude (line pins session): every new line shows a start pin and a finish pin
 - New `ui/line_pins.py` (mixin `LinePins`, in `ui/more_tools.PARTS`) and `tests/test_line_pins.py`. One-line hooks in
   `ui/inge_line.py` (`_il_add`, `_il_show`), `ui/more_drawing.py` (`_md_finish_line`, `_md_show_line`), `gui.py`
@@ -44,6 +51,10 @@ Auto-sync commits every 5 minutes and live update ships each commit to installed
 - Colours in the Textures box (owner's sketch, 18 Dec): `ui/paint_textures.py` COLOURS (20 plain colours) + More…
   under the pictures, in a wrapping `_FlowLayout`; `use_paint_colour(rgb)` paints via `_set_colour_material`; the
   colour painting stays pressed (`_ptx_sync_none` / `_ptx_colour_now`). Tests in `tests/test_paint_textures.py`.
+- Paste on a roof that is not selected (owner, 19 Dec): B with a texture already held still opens in copy mode, but a
+  click on a face with no paint pastes (`IngePaint._ig_pastes_instead`, used by `gui._paint_click`); before, it took
+  Default and the next click took paint off. Choosing any material ends No texture. Ctrl+Shift+V with nothing selected
+  uses the thing under the mouse (`MapPiecePart._paste_targets`). Tests: `tests/test_paint_paste_unselected.py`.
 
 ## Done, 2026-12-17, by Claude (second session): IngeTrazo's tools first, and batch 5
 The owner finds the app hard to use because it shows too much. Keep the everyday tools short; new extras go under More.

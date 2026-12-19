@@ -28,7 +28,6 @@ UNITS = (("Auto (as the file says, else metres)", None), ("Metres", 1.0), ("Cent
          ("Millimetres", 0.001), ("Inches", 0.0254), ("Feet", 0.3048))
 TOGGLES = (("SNAP", "F9", "Snap to the grid step and to corners"), ("GRID", "F7", "Show the ground grid"),
            ("ORTHO", "F8", "Keep lines straight along X or Y"),
-           ("OSNAP", "F3", "Snap to ends, middles, centres and crossings of edges"),
            ("AXIS", "F6", "Snap lines onto the red, green and blue axes (the arrow keys still hold one)"))
 SNAP_COLOUR = "#22c55e"
 NEAR_GROUND = 1.0  # m: a dot on an edge this near the ground is where a shape drawn on the ground goes
@@ -302,7 +301,7 @@ class CadTools:
             return
         self.selected_models: set = set()
         self.hidden_models: set = set()
-        self.osnap_on = True
+        self.osnap_on = True  # always on (the owner, 19 December: no button, key or command turns it off)
         self.osnap_kinds = cad.ALL_SNAPS - {cad.NEAREST}  # running snaps; Nearest catches every click near a wall
         self.ortho_on = False
         self.axis_snap_on = _saved_axis_snap()  # the owner, 18 December: axis snapping on/off (AXIS, F6), remembered
@@ -350,7 +349,7 @@ class CadTools:
         self.show_ground.toggled.connect(lambda *_: self._sync_toggles())
         self._sync_toggles()
         self.cmd_bar.log("Type a command (HELP lists them all) · while drawing, type points like 10,5 or @4,3 "
-                         "or a length · F3 object snap, F8 ortho, F9 snap")
+                         "or a length · F8 ortho, F9 snap")
         if in_status:  # from now on each answer also shows as the status message (the start hint above does not)
             self.cmd_bar.logged.connect(lambda text: self.statusBar().showMessage(text, 8000))
         from .. import _dev_credits
@@ -366,7 +365,7 @@ class CadTools:
     # ---- toggles
     def _toggle_state(self, name) -> bool:
         return {"SNAP": self._snap_step() > 0, "GRID": self.show_ground.isChecked(), "ORTHO": self.ortho_on,
-                "OSNAP": self.osnap_on, "AXIS": getattr(self, "axis_snap_on", True)}[name]
+                "AXIS": getattr(self, "axis_snap_on", True)}[name]
 
     def _set_toggle(self, name, on):
         if name == "SNAP":
@@ -392,12 +391,6 @@ class CadTools:
                 pass
             if not on and hasattr(self, "_pp_clear"):
                 self._pp_clear()
-        elif name == "OSNAP":
-            self.osnap_on = bool(on)
-            if not on:
-                self._clear_marker()
-                if hasattr(self, "_pp_clear"):
-                    self._pp_clear()
         self._sync_toggles()
         self.statusBar().showMessage(f"{name} {'on' if self._toggle_state(name) else 'off'}")
 
@@ -1200,16 +1193,46 @@ class CadTools:
             for m in getattr(self.project, "models", []):
                 if m.id in hidden_m or (callable(is_ground) and is_ground(m)):
                     continue
-                lo, hi = m.bounds()
-                corners = [(lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])]
-                segs += list(zip(corners, corners[1:] + corners[:1]))
-                centers.append(((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2))
+                edges, centre = self._model_plan_snap(m)
+                segs += edges
+                centers.append(centre)
             if getattr(self, "guides", None) or getattr(self, "guide_points", None):  # Tape Measure guides
                 gs, gc = self._guide_snap_geometry()
                 segs += gs
                 centers += gc
             self._snap_cache = (cad._segment_array(segs), centers)  # as one array: not converted on each move
         return self._snap_cache
+
+    def _model_plan_snap(self, m) -> tuple:
+        """(edges, centre) of a model seen from above. A face or a simple solid gives its own edges: the box round it
+        has corners where the shape has none (a triangle, an L). A detailed model gives its box, as before. Kept for
+        each model until its shape or place changes."""
+        from ..pinpoint3d import MODEL_MESH_VERTEX_LIMIT, _extract_model_snap
+
+        kept = self.__dict__.setdefault("_model_plan_kept", {})
+        parts = tuple(p.vertices for p in m.parts)
+        key = (tuple(id(v) for v in parts), m.matrix.tobytes())
+        old = kept.get(m.id)
+        if old is not None and old[0] == key:
+            return old[2]
+        lo, hi = m.bounds()
+        corners = [(lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])]
+        got = (list(zip(corners, corners[1:] + corners[:1])), ((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2))
+        most = MODEL_MESH_VERTEX_LIMIT if hi[2] - lo[2] < 0.01 else 200  # points: flat shapes, other models
+        if sum(len(v) for v in parts) <= most:
+            try:
+                _ends, A, B, mid = _extract_model_snap(m, ("m", int(m.id)))
+                rows = {tuple(sorted(((round(float(a[0]), 6), round(float(a[1]), 6)),
+                                      (round(float(b[0]), 6), round(float(b[1]), 6))))) for a, b in zip(A, B)}
+                edges = [r for r in sorted(rows) if math.dist(*r) > 1e-4]  # (an upright edge is a point from above)
+                if edges:
+                    got = (edges, (float(mid[0][0]), float(mid[0][1])) if len(mid) else got[1])
+            except Exception:  # noqa: BLE001 (its box then)
+                pass
+        if len(kept) > 2 * len(self.project.models) + 50:  # models long gone
+            kept.clear()
+        kept[m.id] = (key, parts, got)  # (the points are held, so the ids in the key stay theirs)
+        return got
 
     def _cad_model_changed(self):
         """render_model() calls this: snapping must look at the new shapes."""
@@ -1686,9 +1709,6 @@ class CadTools:
 
     def _cmd_ortho(self):
         self._set_toggle("ORTHO", not self.ortho_on)
-
-    def _cmd_osnap(self):
-        self._set_toggle("OSNAP", not self.osnap_on)
 
     def _cmd_grid(self):
         self._set_toggle("GRID", not self.show_ground.isChecked())

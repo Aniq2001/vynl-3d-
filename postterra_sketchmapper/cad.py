@@ -487,8 +487,6 @@ COMMANDS: tuple[CommandSpec, ...] = (
     _cmd("paint", "b", "Paint a color or material onto a face."),
     _cmd("sticker", "st", "Place an image sticker on a face."),
     _cmd("ortho", "or", "Turn ortho on or off: lines then only run along the X and Y directions."),
-    _cmd("osnap", "os", "Choose which points the cursor snaps to, such as endpoints and midpoints.",
-         "Object Snap"),
     _cmd("grid", "gr", "Turn the snap grid on or off, or change its spacing."),
     _cmd("select", "sel", "Pick the objects the next command will work on."),
     _cmd("circle", "c ci", "Draw a round building: pick the centre, then pick or type the radius."),

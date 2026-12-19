@@ -306,6 +306,9 @@ def _extract_model_snap(m, owner: tuple):
 
     lo, hi = Vw.min(axis=0), Vw.max(axis=0)
     center = (0.5 * (lo + hi)).reshape(1, 3)
+    if bool(np.all(np.abs(fn @ fn[int(np.argmax(fn_len))]) > _COPLANAR_DOT)):
+        # a flat face: its own middle, not its box's (a triangle's box has its middle on the side or past it)
+        center = np.average(Vw[Fw].mean(axis=1), axis=0, weights=fn_len).reshape(1, 3)
     return endpoints, ea, eb, center
 
 

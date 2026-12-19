@@ -300,7 +300,7 @@ EXPECTED_COMMANDS = {
     "move": ("m",), "copy": ("co", "cp", "cop"), "rotate": ("ro",), "tilt": (), "turnscan": (), "scale": ("sc",), "mirror": ("mi",),
     "array": ("ar",), "offset": ("o",), "erase": ("e", "del"), "undo": ("u",), "redo": ("re",),
     "distance": ("di", "dist"), "area": ("aa",), "zoom": ("z",), "layer": ("la",), "import": ("imp", "i"),
-    "export": ("exp",), "paint": ("b",), "sticker": ("st",), "ortho": ("or",), "osnap": ("os",),
+    "export": ("exp",), "paint": ("b",), "sticker": ("st",), "ortho": ("or",),
     "grid": ("gr",), "select": ("sel",), "circle": ("c", "ci"), "ngon": (), "arc3": ("3parc",), "curve": ("cv", "arc", "cur"), "shapes": ("shp",), "text": ("tx",), "section": ("sec",),
     "scene": ("scn",), "style": ("sty",), "line": ("ln",), "around": ("band",), "inset": ("in", "f"),
     "auto": ("auto3d",),
@@ -330,7 +330,7 @@ def test_command_list():
 @pytest.mark.parametrize("text, name", [
     ("move", "move"), ("M", "move"), (" Move ", "move"), ("re", "redo"), ("rec", "rectangle"),
     ("rect", "rectangle"), ("recta", "rectangle"), ("red", "redo"), ("rot", "rotate"), ("pus", "pushpull"),
-    ("?", "help"), ("DEL", "erase"), ("osn", "osnap"), ("ort", "ortho"), ("or", "ortho"), ("i", "import"),
+    ("?", "help"), ("DEL", "erase"), ("ort", "ortho"), ("or", "ortho"), ("i", "import"),
 ])
 def test_resolve_command(text, name):
     assert cad.resolve_command(text).name == name
@@ -354,7 +354,7 @@ def test_suggestions():
     assert [s.name for s in cad.suggestions("re")] == ["redo", "rectangle"]
     assert [s.name for s in cad.suggestions("r")] == ["rectangle", "redo", "rotate", "round", "box"]  # box: rotrect
     assert [s.name for s in cad.suggestions("o")][:1] == ["offset"]  # exact alias first
-    assert [s.name for s in cad.suggestions("O")] == ["offset", "open", "ornament", "ortho", "osnap"]
+    assert [s.name for s in cad.suggestions("O")] == ["offset", "open", "ornament", "ortho"]
     assert [s.name for s in cad.suggestions("ex")] == ["explode", "export"]
     assert [s.name for s in cad.suggestions("p")] == ["pushpull", "paint", "pipe", "polygon", "purge", "angle"]
     assert len(cad.suggestions("s", limit=2)) == 2

@@ -121,7 +121,7 @@ rail │ ┌ the 3D view, the whole width ────────────�
      │ │ │ ← Back Next →│    as cards of liquid glass)     │            │ │ │ Tags …)
      │ │ ╰──────────────╯  status chip               axes  ╰────────────╯ │ │
  Sun │ └────────────────────────────────────────────────────────────────────┘ │
-Memory 12.4 / 15.7 GB  ▴ Command: [            ]  SNAP GRID ORTHO OSNAP   messages   pet
+Memory 12.4 / 15.7 GB  ▴ Command: [            ]  SNAP GRID ORTHO         messages   pet
 ```
 
 * **Compact, so the 3D view is big** (2026-12-11): the **3D | Plan + 3D | 3 views** switch and **Scenes** sit in the top
@@ -345,7 +345,7 @@ sticker · **J** Move sticker. SketchUp's Shift+Space (Lasso) and I (Image Igloo
 Other keys: **Ctrl+Z / Ctrl+Y** undo / redo · **Delete** removes the selection · **Enter** finishes a polygon ·
 **Ctrl+I** import · **Ctrl+E** export · **V** top view · **Shift+P** points on/off · **Shift+O** edges on/off ·
 **Ctrl+1 / 2 / 3** views · **F2** rename in the Scene list · **F5** Present · **Ctrl+N** new · **Ctrl+O** open ·
-**Ctrl+S** save · **Ctrl+Shift+S** save as · **F1** quick guide · **F3 / F7 / F8 / F9** object snap, grid, ortho, snap · **Ctrl+B / Ctrl+Alt+B**
+**Ctrl+S** save · **Ctrl+Shift+S** save as · **F1** quick guide · **F7 / F8 / F9** grid, ortho, snap · **Ctrl+B / Ctrl+Alt+B**
 fold the left / right panels · **Ctrl+Space** command line.
 
 ### More of SketchUp's ways (what its tutorials teach first)
@@ -602,7 +602,7 @@ and press Enter.
 **Points**: `10,5` absolute · `@3,4` from the last point · `@10<30` 10 m at 30° · `d<a` from the origin ·
 lengths can have units and sums (`2.5m`, `1200mm`, `3+4.5`).
 **Drafting aids** (buttons on the command bar): **SNAP** F9 (grid step and corners) · **GRID** F7 · **ORTHO** F8 (only
-along X or Y) · **OSNAP** F3: snaps to the **endpoint**, **midpoint**, **centre** and **intersection** of edges and to the
+along X or Y). **Object snap** is always on: it snaps to the **endpoint**, **midpoint**, **centre** and **intersection** of edges and to the
 **perpendicular** from the base point; a green marker shows which.
 
 ## Auto 3D model (one click, no AI)

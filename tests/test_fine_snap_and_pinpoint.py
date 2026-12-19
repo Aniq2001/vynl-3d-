@@ -460,9 +460,9 @@ def test_osnap_off_disables_pinpoint_snapping_cleanly(win):
     assert win._pp_last is not None and win._pp_last.kind == "endpoint"
     assert win._pp_overlay is not None and win._pp_overlay.isVisible()
 
-    # Turn OSNAP off via cadtools toggle -> hides overlay & disables pinpoint_pick_3d
-    win._set_toggle("OSNAP", False)
-    assert win.osnap_on is False
+    # Off in code only (nothing in the window turns it off: tests/test_osnap_always_on.py)
+    win.osnap_on = False
+    win._pp_clear()
     assert win._pp_last is None
     assert win._pp_overlay.isHidden() is True
 
@@ -477,8 +477,7 @@ def test_osnap_off_disables_pinpoint_snapping_cleanly(win):
         assert not np.allclose(p_off, top_corner, atol=1e-2)
 
     # Turning OSNAP back on re-enables pinpoint snapping immediately
-    win._set_toggle("OSNAP", True)
-    assert win.osnap_on is True
+    win.osnap_on = True
     hit = win.pinpoint_pick_3d(tx - 3, ty + 2, show=True)
     assert hit is not None and hit.kind == "endpoint"
     assert np.allclose(hit.point, top_corner, atol=1e-4)

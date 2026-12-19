@@ -236,8 +236,7 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                     "Polygon, Circle, Arc, Protractor, Move, Rotate, Push/Pull, Cut, Text, or Import Image on Face "
                     "displays a live color-coded SketchUp pinpoint dot &amp; badge—<b>Endpoint</b> (green), "
                     "<b>Midpoint</b> (cyan), <b>On Edge</b> (red), <b>On Face</b> (blue), <b>Intersection</b> (dark), "
-                    "and <b>Center</b> (sky blue)—snapping clicks to the exact 3D coordinate. Toggle anytime with "
-                    "[[F3]] (OSNAP).",
+                    "and <b>Center</b> (sky blue)—snapping clicks to the exact 3D coordinate. It is always on.",
                     "<b>Fine Snap Increments</b>: The <b>Drawing › Snap</b> dropdown offers fine precision steps from "
                     "<code>0.01 m</code> to <code>1 m</code> (default <code>0.05 m</code> / 5 cm) plus <code>Off</code>, "
                     "so Push/Pull walls, roofs, and drawn outlines step smoothly in 5 cm increments (or down to 1 cm) "
@@ -252,7 +251,7 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                     "(Y), [[Up Arrow]] to lock Blue (Z / vertical), and [[Down Arrow]] to release the lock.",
                     "<b>Held Inference Locks</b>: Hold [[Shift]] during a Move drag or [[Shift]]/[[Alt]] while drawing "
                     "a Line/Polygon to lock to the dominant axis until released.",
-                    "<b>CAD Drafting Toggles</b>: Toggle Object Snaps ([[F3]] OSNAP), Grid ([[F7]] GRID), Ortho "
+                    "<b>CAD Drafting Toggles</b>: Toggle Grid ([[F7]] GRID), Ortho "
                     "([[F8]] ORTHO), and Snap ([[F9]] SNAP), or type exact coordinates like <code>10,5</code>, "
                     "<code>@3,4</code>, or <code>@10&lt;30</code>.",
                 ],
@@ -657,7 +656,7 @@ SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
             ("Tab", "Cycle Tool Variant", "Cycle Roof presets, Cut shapes, or rotated Rectangle mode"),
             ("Enter", "Finish / Apply", "Finish Polygon / Roof Wing drawing or submit typed VCB measurement"),
             ("Esc", "Cancel / Back", "Cancel current drag or drawing; press again to return to Select"),
-            ("F3 / F7 / F8 / F9", "CAD Drafting Toggles", "Toggle 3D Pinpoint OSNAP (F3), GRID (F7), ORTHO (F8), and Fine SNAP (F9, 0.01 m–1 m, default 0.05 m)"),
+            ("F7 / F8 / F9", "CAD Drafting Toggles", "Toggle GRID (F7), ORTHO (F8), and Fine SNAP (F9, 0.01 m–1 m, default 0.05 m)"),
         ],
     ),
     (

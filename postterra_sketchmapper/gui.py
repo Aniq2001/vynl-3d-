@@ -7779,12 +7779,12 @@ def selftest(screenshot: str) -> int:
     # object snap finds the corner of the drawn rectangle; Ortho keeps a line straight
     xy, snap = win._cad_xy(np.array([300.2, 0.15]))
     assert snap is not None and snap.kind == "endpoint" and np.allclose(xy, (300, 0)), (xy, snap)
-    win._set_toggle("OSNAP", False)
+    win.osnap_on = False
     win._set_toggle("ORTHO", True)
     xy, _ = win._cad_xy(np.array([355.0, 52.0]), base=np.array([340.0, 50.0, 0.0]))
     assert abs(xy[1] - 50.0) < 0.51, xy
     win._set_toggle("ORTHO", False)
-    win._set_toggle("OSNAP", True)
+    win.osnap_on = True
     typed("di", "0,0", "3,4")
     assert "Distance = 5.000 m" in win.cmd_bar.history.toPlainText()
     print("drawing: typed rectangle and polygon, HEIGHT, OFFSET, object snap, Ortho, DISTANCE")
@@ -7882,10 +7882,10 @@ def selftest(screenshot: str) -> int:
     win._end_drag()
     typed("14")
     assert abs(prj.building(circle.id).height - 14.0) < 1e-9
-    win._set_toggle("OSNAP", False)
+    win.osnap_on = False
     xy, _ = win._cad_xy(np.array([620.0, 0.3]), base=np.array([600.0, 0.0, 0.0]))
     assert win._axis_hit == "x" and np.allclose(xy, (620.0, 0.0)), (xy, win._axis_hit)
-    win._set_toggle("OSNAP", True)
+    win.osnap_on = True
     win.add_text_label("Entrance", (600.0, -12.0, 0.0))
     assert "annotations-labels" in win.plotter.actors and len(prj.annotations) == 1
     win.set_mode("eraser")

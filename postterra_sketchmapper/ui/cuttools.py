@@ -156,8 +156,8 @@ class LiveBuilding:
         if solid is not None and hasattr(self, "render_outlines"):
             if not (hasattr(self, "_move_live_lines") and self._move_live_lines()):
                 self.render_outlines()  # it renders
-                if hasattr(self, "_move_live_lines"):
-                    live["lines"] = None
+                if hasattr(self, "_live_lines_key"):
+                    live["lines"] = self._live_lines_key()
         else:
             self.plotter.render()
 

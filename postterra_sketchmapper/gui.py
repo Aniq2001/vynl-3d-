@@ -92,6 +92,7 @@ from .ui.su_keys import SuKeys  # SketchUp's Quick Reference Card keys the other
 from .ui.arc3 import ThreePointArc  # SketchUp's 3 Point Arc
 from .ui.sketchup_draw_tools import SU_DRAW_MODES, SketchUpDrawTools  # Freehand, Arc (from its centre), Pie
 from .ui.sketchup_pro_panels import SketchUpProPanels  # Outliner, Fog, Two-Point Perspective, Hidden Objects
+from .edge_looks import lines_changed
 from .ui.edge_blocks import EdgeBlocks, joined
 from .ui.facetools import FaceTools
 from .ui.freerect import SHAPE_KINDS, FreeRectangles
@@ -3676,24 +3677,30 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             cols.append(by_layer[layer])
         return blocks, cols, dashed
 
+    def _live_lines_key(self):
+        """What the lines drawn now depend on besides the shape of the live building; None when they can't just follow."""
+        live = getattr(self, "_live", None)
+        if live is None or self.highlight_actor is None or self.outline_actor is None or self.is_presenting:
+            return None
+        sel = frozenset(self._selected_building_ids())
+        look = self.edge_look() if hasattr(self, "edge_look") else None
+        if (self.back_edges or self.selected_roof_building() is not None or self.project.is_outline_file
+                or live["bid"] not in sel or self._dashed_tags() or (look is not None and lines_changed(look))):
+            return None
+        off = self._hidden_now()[0] | set(getattr(self, "_drag_hidden_bids", ()))
+        vs = self.view_style
+        return (id(self.outline_actor), id(self.highlight_actor), sel, frozenset(off), self.face_style, vs.outline,
+                vs.highlight, self.show_outlines.isChecked(), float(getattr(self, "soften_angle", 20.0)),
+                live["drawn"], self.theme_name)
+
     def _move_live_lines(self) -> bool:
         """While one building is drawn live (ui/cuttools.LiveBuilding), its lines and highlight follow in the actors that
         are there; nothing else that render_outlines draws changes meanwhile. False: draw them all again."""
-        live = getattr(self, "_live", None)
-        rb = self.selected_roof_building()
-        sel = frozenset(self._selected_building_ids())
-        look = self.edge_look() if hasattr(self, "edge_look") else None
-        plain = not (self.is_presenting or self.back_edges or rb is not None or self.project.is_outline_file
-                     or self.highlight_actor is None or self.outline_actor is None or live["bid"] not in sel
-                     or self._dashed_tags() or (look is not None and lines_changed(look)))
-        off = self._hidden_now()[0] | set(getattr(self, "_drag_hidden_bids", ()))
-        vs = self.view_style
-        now = (id(self.outline_actor), id(self.highlight_actor), sel, frozenset(off), self.face_style, vs.outline,
-               vs.highlight, self.show_outlines.isChecked(), float(getattr(self, "soften_angle", 20.0)),
-               live["drawn"], self.theme_name) if plain else None
-        was, live["lines"] = live.get("lines"), now
-        if now is None or now != was:
+        live, now = self._live, self._live_lines_key()
+        if now is None or now != live.get("lines"):
             return False
+        sel, off = now[2], now[3]
+        vs = self.view_style
         blds = self.project.buildings
         default = np.array(QtGui.QColor(self._edge_colour_hex(vs.outline)).getRgbF()[:3])
         mesh = joined(*self._outline_blocks(blds, off, default)[:2])

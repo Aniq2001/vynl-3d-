@@ -3,6 +3,13 @@
 Read this first, and write your line here before you edit. One writer per file at a time.
 Auto-sync commits every 5 minutes and live update ships each commit to installed copies, so every save must leave the app working.
 
+## Done, 2026-12-19, by Claude (map piece session): two walls in the same place no longer flicker
+- `depth_order.py` (no Qt): a plain building surface is drawn a hair behind a painted one in the same place; of two
+  paints the later wins. `Project._mesh_objects` sets `SceneObject.back`; whoever makes an actor from it calls
+  `depth_order.place(actor, o.back)` (gui, live drag, Cut / Push/Pull preview, sheets' 3D picture; `ui/batch.py` keeps
+  it). `MainWindow._pick` finds the wall that is seen. Keep the ground further back than `PLAIN` steps.
+  Tests: `tests/test_shared_wall_paint.py`.
+
 ## Done, 2026-12-19, by Claude (line pins session): object snap is always on
 - The owner had the OSNAP button removed; F3 and the typed `osnap` / `os` went with it, so nothing in the window turns it
   off. Don't add a switch again. `win.osnap_on` stays, for tests only. F3 is free.

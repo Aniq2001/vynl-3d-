@@ -12,6 +12,7 @@ gives it to everything in a window, new things too, before they are first drawn.
 from __future__ import annotations
 
 _FRONT = """layout(lines) in;
+#define PT_ENDS
 // PostTerra: how far along the line end k is, once the part not in front of the eye is cut off
 float ptCut(int k)
 {
@@ -37,7 +38,8 @@ _CHANGES = [
     ("((j + 1) % 2 - 0.5) * gl_in[i].gl_Position.w,", True, "((j + 1) % 2 - 0.5) * ptEnd(i).w,"),
     ("gl_in[i].gl_Position.z,", True, "ptEnd(i).z,"),
     ("gl_in[i].gl_Position.w);", True, "ptEnd(i).w);"),
-    *((f"{name}[i]", False, f"mix({name}[0], {name}[1], ptCut(i))")
+    # (VTK's program for a surface with its edges drawn has these names too: there they stay as they are)
+    *((f"{name}[i]", False, f"\n#ifdef PT_ENDS\nmix({name}[0], {name}[1], ptCut(i))\n#else\n{name}[i]\n#endif\n")
       for name in ("vertexVCVSOutput", "vertexColorVSOutput", "fcolorVSOutput", "normalVCVSOutput",
                    "tangentVCVSOutput", "tcoordVCVSOutput", "clipVertexMC")),
 ]

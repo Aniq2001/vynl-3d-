@@ -21,6 +21,7 @@ import pyvista as pv
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtCore import Qt
 
+from .. import depth_order
 from .. import wallcut as wc
 from ..solid import FaceError
 from . import store
@@ -212,6 +213,7 @@ class LiveBuilding:
         else:
             actor = self.plotter.add_mesh(mesh, color=self._style_colour(o), **common)
         self._style_actor(actor)
+        depth_order.place(actor, o.back)
 
 
 def _parse_line_typed(text: str) -> tuple[float, float | None]:

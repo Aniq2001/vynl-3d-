@@ -18,6 +18,7 @@ try:
 except (AttributeError, OSError):
     pass
 import pyvista as pv
+from vtkmodules.vtkCommonCore import vtkOutputWindow, vtkStringOutputWindow
 from postterra_sketchmapper import view_shade, wide_lines
 
 p = pv.Plotter(off_screen=True, window_size=(900, 570))
@@ -41,6 +42,8 @@ def thickness(reach):
     return float(red.sum() / max(1, red.any(0).sum(), red.any(1).sum()) / width)
 
 print(thickness(2000))
+said = vtkStringOutputWindow()
+vtkOutputWindow.SetInstance(said)
 wide_lines.WideLines(p.ren_win)
 print(*(thickness(r) for r in (20, 400, 2000)))
 shade = view_shade.ViewShade(p.ren_win)
@@ -48,6 +51,21 @@ shade.set_fog(500, 9000, (1, 1, 1))
 print(thickness(2000))
 shade.off()
 print(thickness(2000))
+# every other kind of thing is still drawn, with no word from VTK
+p.remove_actor("line")
+for more in ({"show_edges": True}, {"show_edges": True, "lighting": False}, {"style": "wireframe"}, {"opacity": 0.5},
+             {"show_edges": True, "opacity": 0.5}, {"scalars": "z", "show_edges": True}, {"style": "points", "point_size": 20}):
+    box = pv.Box((0, 17.5, 0, 11.65, 0, 10))
+    box["z"] = box.points[:, 2]
+    if "scalars" not in more:
+        box.clear_data()
+    p.clear_actors()
+    p.add_mesh(box, color=None if "scalars" in more else "navy", line_width=width, name="box", reset_camera=False,
+               show_scalar_bar=False, **more)
+    p.render()
+    if (p.screenshot(return_img=True) < 200).any(2).mean() < 0.0005:
+        print("not drawn:", more)
+print((said.GetOutput() or "").strip()[:600] or "quiet")
 """
 
 
@@ -57,7 +75,9 @@ def test_a_line_that_passes_the_eye_is_not_a_band():
     assert got.returncode == 0, got.stderr[-800:]
     if got.stdout.strip() == "by itself":
         pytest.skip("this computer's graphics draws wide lines by itself")
-    before, after, fog, off = ([float(v) for v in line.split()] for line in got.stdout.strip().splitlines())
+    *numbers, last = got.stdout.strip().splitlines()
+    assert last == "quiet" and len(numbers) == 4, got.stdout
+    before, after, fog, off = ([float(v) for v in line.split()] for line in numbers)
     assert before[0] > 2.5  # what VTK's program does alone
     assert all(0.3 < v <= 1.25 for v in after + fog + off), got.stdout
 

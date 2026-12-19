@@ -30,6 +30,7 @@ class SceneObject:
     instance: tuple | None = None
     source: object = None
     pbr: object = None  # optional pbr_materials.PBRProperties override for viewport rendering
+    back: int = 0  # steps behind a surface in the same place the view draws it (depth_order.py): paint over plain
 
 
 # =========================================================================== outlines

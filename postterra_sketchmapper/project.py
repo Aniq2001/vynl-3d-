@@ -23,6 +23,7 @@ from . import compact as compacting
 from . import animation as anim_engine
 from . import dimensions as dims
 from . import round_dims  # noqa: F401 - teaches dimensions.py the radius, diameter and angle kinds
+from . import depth_order
 from . import dims_follow
 from . import export as exp
 from . import features
@@ -5751,7 +5752,7 @@ class Project(GroupOps):
             shown = shown & ~((parts == 1) & np.isin(bm.building_ids, list(hidden_roofs)))
         fks = getattr(bm, "face_keys", None)
         face_ov_all = {} if plain else getattr(self, "building_face_textures", {})
-        out = []
+        out, paints = [], {}  # paints: texture id -> its number, in the order they come (depth_order.py)
         for kind, kname in KIND_NAMES.items():
             kmask = (bm.kinds == kind) & shown
             if not kmask.any():
@@ -5797,7 +5798,10 @@ class Project(GroupOps):
                     if fks is not None:
                         obj.face_keys = fks[sub_mask].copy()
                     obj.pbr = pbr_props
+                    obj.back = -1 if key is None else paints.setdefault(key, len(paints))
                     out.append(obj)
+        for obj in out:  # walls in the same place: the paint is seen, not a flicker of both
+            obj.back = depth_order.PLAIN if obj.back < 0 else depth_order.steps_back(obj.back, len(paints))
         return out
 
     def _split_mask_by_pbr(self, bm, kname: str, mask, fks, plain: bool) -> list:

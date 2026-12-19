@@ -26,6 +26,7 @@ from shapely.geometry import Polygon
 
 from . import _vtk as vtk
 from . import demo_data
+from . import depth_order
 from . import group_tags  # a group's own tag
 from . import handoff  # files from a second start (dropped on the icon) come to this window
 from .qt_env import set_windows_app_id
@@ -3424,6 +3425,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                     apply_pbr_to_vtk_property(actor.GetProperty(), pbr)
                 self._style_actor(actor)
                 full = actor.GetMapper().GetInput()
+            if inst is None:  # (copies with one mapper are models: never drawn back)
+                depth_order.place(actor, o.back)  # paint in front of a plain wall in the same place: no flicker
             self.model_actors.append(actor)
             self._model_meta.append((key, full, name, drawn))
             self._model_mids.append(o.model_id)
@@ -5700,8 +5703,15 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self.picker.InitializePickList()
         for a in actors:
             self.picker.AddPickList(a)
-        if not self.picker.Pick(x, y, 0, self._renderer_at(x, y)):
+        ren = self._renderer_at(x, y)
+        if not self.picker.Pick(x, y, 0, ren):
             return None
+        front = depth_order.seen_first(self.picker)
+        if front is not None:  # two walls in the same place: the one seen (the painted one) is the one clicked
+            self.picker.InitializePickList()
+            self.picker.AddPickList(front)
+            if not self.picker.Pick(x, y, 0, ren):
+                return None
         n = np.array(self.picker.GetPickNormal())
         length = np.linalg.norm(n)
         if not length:

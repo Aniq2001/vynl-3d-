@@ -2,6 +2,7 @@
 
     python tools/build_package.py              # dist/PostTerra SketchMapper/ + zip + setup (with Inno Setup)
     python tools/build_package.py --no-setup --no-zip
+    python tools/build_package.py --no-updates     # a build of your own changes: live updates never replace it
     python tools/build_package.py --check      # only check an existing build: its DLLs and a start with a bare PATH
     python tools/build_package.py --check --folder <unpacked copy>   # the same for a copy unpacked from the zip
 
@@ -543,6 +544,15 @@ def compile_launcher(work: Path, safe: bool = False) -> Path:
     return work / f"{name}.exe"
 
 
+def turn_updates_off(out: Path):
+    """--no-updates: the installed copy never looks for live updates. They carry the published app, so they would take
+    the place of changes that are only on this PC. Python runs this file at each start; a later setup replaces it."""
+    (out / "runtime" / "Lib" / "site-packages" / "sitecustomize.py").write_text(
+        "# a build of local changes (tools/build_package.py --no-updates)\n"
+        "import os\n\nos.environ.setdefault(\"POSTTERRA_NO_UPDATES\", \"1\")\n", encoding="utf-8")
+    log("  live updates: off in this build")
+
+
 def build_launchers(out: Path):
     work = DIST / "_build"
     shutil.rmtree(work, ignore_errors=True)
@@ -578,6 +588,8 @@ def build(args):
     log(f"Building {OUT}")
     build_runtime(OUT)
     build_libraries(OUT)
+    if args.no_updates:
+        turn_updates_off(OUT)
     build_app(OUT)
     (OUT / "runtime" / "runtime-id.txt").write_text(runtime_id(OUT / "runtime") + "\n", encoding="ascii")
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -720,6 +732,7 @@ def main(argv=None) -> int:
     ap.add_argument("--folder", help="with --check: the build to check, e.g. one unpacked from the zip elsewhere")
     ap.add_argument("--no-zip", action="store_true")
     ap.add_argument("--no-setup", action="store_true")
+    ap.add_argument("--no-updates", action="store_true", help="the installed copy never takes live updates")
     args = ap.parse_args(argv)
     if sys.version_info[:2] != (3, 13) or struct.calcsize("P") != 8:
         log(f"note: the package gets this Python ({sys.version.split()[0]}); the launcher expects 3.13, 64-bit")

@@ -3,6 +3,29 @@
 Read this first, and write your line here before you edit. One writer per file at a time.
 Auto-sync commits every 5 minutes and live update ships each commit to installed copies, so every save must leave the app working.
 
+## Done, 2026-12-19, by Claude (tape measure session): the pencil shows parallel lines of the same length, and the angle
+- New `ui/line_refs.py` (mixin `LineRefs`, in `ui/more_tools.PARTS`) and `tests/test_line_refs.py`. `_lr_point` moves the
+  end of a piece to where it matches (hooks in `ui/inge_line.py`; walls: `_line_point`), `_lr_show` draws the dashes and the
+  angle. `lineups` / `line_up` / `in_line`: in line with a corner of the shape under way. Corners, middles and held directions win. Preview actors: `preview_refs`, `preview_angle`, `preview_angle_label`.
+
+## Done, 2026-12-19, by Claude (tape measure session): a picked guide looks picked
+- A click did pick a guide, but it got duller than under the mouse. `tests/test_guide_select.py`. The actor `guides` holds
+  only the guides that are neither picked nor under the mouse (`_guides_plain`); it is gone when there are none of those,
+  so look in `project.guides`, not for the actor. `_guide_shown_ends(i)` says where guide i is drawn.
+- Ctrl / Shift + click works on guides too; the view's hint says what is picked (`_label_chip_text`).
+
+## Done, 2026-12-18, by Claude (tape measure session): the Tape Measure's lines look like SketchUp's
+- New `ui/guide_look.py` (mixin `GuideLook`, a base of `SketchUpExtras`) and `tests/test_guide_look.py`. Guides are drawn
+  in ONE place now, `SketchUpExtras.render_guides`; the Protractor's second copy (`_pg_render_3d_guides`) is gone.
+- `_guide_dashes_show(name, lines, colour)` draws lines in dashes of 5 px on the screen; every view lays them out again
+  at the start of a frame that looks from somewhere else (`_guide_dashes_follow`, in `gui.py`). The dragged guide is the
+  actor `preview_guide`: a list that names the previews must name it too.
+- `_show_preview` takes `line_width`, `label_text` and `label_size`; the other tools' previews are as before.
+- View > Guide thickness (`set_guide_thickness`, setting `guides/thickness`): a line drawn with the guides takes its width
+  from `_guide_wide(pixels)`, so it grows with them.
+- `tools/build_package.py --no-updates` makes a setup of changes that are not pushed yet: its copy takes no live updates.
+  Never use it for the setup that `publish_update.py --setup` uploads.
+
 ## Done, 2026-12-19, by Claude (map piece session): two walls in the same place no longer flicker
 - `depth_order.py` (no Qt): a plain building surface is drawn a hair behind a painted one in the same place; of two
   paints the later wins. `Project._mesh_objects` sets `SceneObject.back`; whoever makes an actor from it calls

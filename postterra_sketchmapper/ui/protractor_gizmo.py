@@ -16,7 +16,6 @@ import math
 import numpy as np
 from PySide6.QtCore import Qt
 
-from ..project import guide_endpoints_3d
 from .cadtools import _lines
 
 _PG_ACTOR_NAMES = ("pg_ring", "pg_arm", "pg_label", "pg_axis")
@@ -31,7 +30,6 @@ _PG_AXIS_LABELS = {
     "z": "On Blue Axis",
 }
 _PG_LOCK_MAGENTA = (0.85, 0.18, 0.72)
-_PG_GUIDE_COLOUR = "#455264"
 
 
 # ------------------------------------------------------------------------------ pure 3D geometry helpers
@@ -620,51 +618,3 @@ class ProtractorGizmoTools:
         self._pg_axis_override = None
         self._pg_last_plane = None
         self._pg_clear(render=False)
-
-    def _pg_render_3d_guides(self, render: bool = True):
-        """Render both legacy 2D and 3D on-face guides cleanly into the ``'guides'`` VTK actor."""
-        guides = getattr(self, "guides", None)
-        if guides is None:
-            guides = getattr(getattr(self, "project", None), "guides", [])
-        if not any(g.get("p3") is not None and g.get("u3") is not None for g in guides):
-            if render and getattr(self, "plotter", None) is not None:
-                self.plotter.render()
-            return
-        plotter = getattr(self, "plotter", None)
-        if plotter is None:
-            return
-        guide_points = getattr(self, "guide_points", None)
-        if guide_points is None:
-            guide_points = getattr(getattr(self, "project", None), "guide_points", [])
-        plotter.remove_actor("guides", render=False)
-        reach = self._guide_reach() if hasattr(self, "_guide_reach") else 100.0
-        ground_z = float(self.project.ground_z()) if hasattr(getattr(self, "project", None), "ground_z") else 0.0
-        dashes = []
-        for gl in guides:
-            z_lift = 0.0 if abs(float(gl.get("z", 0.0)) - ground_z) > 0.05 else 0.03
-            a, b = guide_endpoints_3d(gl, reach=reach, z_lift=z_lift)
-            n = 160
-            for k in range(n):
-                t0, t1 = k / n, (k + 0.55) / n
-                dashes.append(np.vstack([a + (b - a) * t0, a + (b - a) * t1]))
-        for q in guide_points:
-            q3 = np.asarray(q, float)[:3]
-            r = 0.3
-            for v in ((r, 0, 0), (0, r, 0), (0, 0, r)):
-                v3 = np.asarray(v, float)
-                dashes.append(np.vstack([q3 - v3, q3 + v3]))
-        if dashes:
-            actor = plotter.add_mesh(
-                _lines(dashes),
-                color=_PG_GUIDE_COLOUR,
-                line_width=1.5,
-                name="guides",
-                pickable=False,
-                reset_camera=False,
-                lighting=False,
-                render=False,
-            )
-            if hasattr(self, "_pull_line_in_front"):
-                self._pull_line_in_front(actor)
-        if render:
-            plotter.render()

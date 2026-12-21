@@ -11,7 +11,8 @@ from PySide6.QtCore import Qt
 from .. import big_picture, line_drawing, view_shade
 from ..soft_shading import SoftShading
 
-EDITING = ("highlight", "dims", "preview", "preview_active", "preview_label", "dimension_preview")  # not part of a picture
+EDITING = ("highlight", "dims", "preview", "preview_active", "preview_label", "preview_guide",
+           "preview_refs", "preview_angle", "preview_angle_label-labels", "dimension_preview")  # not part of a picture
 GROUND = ("ground", "grid", "draw_axes_red", "draw_axes_green", "draw_axes_blue", "shadows")
 KINDS = "PNG picture (*.png);;JPG picture (*.jpg);;TIFF picture (*.tif)"
 PAGES = (("A4 wide", 297.0), ("A3 wide", 420.0), ("A2 wide", 594.0), ("A1 wide", 841.0), ("A4 upright", 210.0))

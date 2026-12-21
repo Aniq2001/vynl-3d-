@@ -1,4 +1,6 @@
 """tools/build_package.py: what goes into the package for PCs without Python (quick checks, nothing is built)."""
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -258,3 +260,13 @@ def test_the_source_zip_holds_the_source_and_nothing_else(tmp_path):
             "rust/Cargo.toml", "rust/src/lib.rs", "tools/build_package.py", "tools/package/setup.iss")]
         assert z.read("postterra-sketchmapper/postterra_sketchmapper/a.py") == b"A = 1\n"
     assert bp.not_shipped(["pkg/SOURCE-CODE.zip", "pkg/other.zip"]) == ["pkg/other.zip"]
+
+
+def test_a_build_of_local_changes_never_takes_live_updates(tmp_path):
+    site = tmp_path / "runtime" / "Lib" / "site-packages"
+    site.mkdir(parents=True)
+    bp.turn_updates_off(tmp_path)
+    env = {k: v for k, v in os.environ.items() if k != "POSTTERRA_NO_UPDATES"}
+    r = subprocess.run([sys.executable, "-c", "import sitecustomize, os; print(os.environ['POSTTERRA_NO_UPDATES'])"],
+                       env={**env, "PYTHONPATH": str(site)}, capture_output=True, text=True)
+    assert r.stdout.strip() == "1", r.stderr

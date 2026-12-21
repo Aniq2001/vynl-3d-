@@ -741,11 +741,16 @@ class FaceTools(SmoothPush):
         x0, y0, x1, y1 = fd["solid"].polygon2d(fd["face"])[0].bounds
         return min(max(0.4, self._snap_step()), 0.2 * max(min(x1 - x0, y1 - y0), 0.05))
 
+    def _line_lock_deg(self) -> float:
+        """How near level or upright a line on a face is made exactly so; with AXIS (F6) off, never."""
+        return LINE_LOCK_DEG if getattr(self, "axis_snap_on", True) else 0.0
+
     def _line_point(self, fd, p, prev):
         """(3D point, "edge" | "inside") where a Line click at *p* (on the face's plane) lands, or (None, None)."""
         poly, o, u, v, q = self._face_2d(fd, p)
         prev2 = None if prev is None else np.array([(prev - o) @ u, (prev - o) @ v])
-        xy, kind = line_point_on_face(poly, prev2, (q.x, q.y), self._line_tol(fd), self._snap_step())
+        xy, kind = line_point_on_face(poly, prev2, (q.x, q.y), self._line_tol(fd), self._snap_step(),
+                                      self._line_lock_deg())
         if xy is None:
             return None, None
         return o + xy[0] * u + xy[1] * v, kind

@@ -31,6 +31,7 @@ class SceneObject:
     source: object = None
     pbr: object = None  # optional pbr_materials.PBRProperties override for viewport rendering
     back: int = 0  # steps behind a surface in the same place the view draws it (depth_order.py): paint over plain
+    reach: float = 0.0  # how far from 0,0 the buildings of its design go: how big a step has to be
 
 
 # =========================================================================== outlines

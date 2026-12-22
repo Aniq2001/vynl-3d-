@@ -9,7 +9,11 @@ from __future__ import annotations
 
 PAINTS = 4  # paints take turns at this many depths, nearest first
 PLAIN = PAINTS  # a surface with no paint: behind every paint
-FACTOR, UNITS = 0.25, 2.5  # one step back: of the surface's slope, and of the smallest depth the card can tell
+# One step back: this much of the depth the surface gains in a pixel, and of VTK's depth unit. That unit is 1/65000 of
+# the whole depth, 258 times the smallest the card can tell: 2.5 of them drew a plain roof half a metre and more behind
+# from 40 m, and the painted walls under it showed through (the owner's video of 22 December). 0.01 is 2 to 3 of the
+# card's own steps: enough on Intel and NVIDIA from 8 to 80 m, and a few cm at most from there.
+FACTOR, UNITS = 0.1, 0.01
 
 
 def steps_back(i: int, n: int) -> int:

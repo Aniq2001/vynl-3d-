@@ -4259,6 +4259,7 @@ def check_select_a_roof_and_delete_it(win, files):
     import math
 
     from shapely.geometry import box
+    from vtkmodules.util.numpy_support import vtk_to_numpy
 
     from .gui import _world_to_display
     from .roofs import RoofSpec
@@ -4292,7 +4293,7 @@ def check_select_a_roof_and_delete_it(win, files):
     assert win.selected_roof == b.id, f"the roof was not selected: {win.selected_roof}"
     assert list(win._selected_building_ids()) == [b.id], "the building's row was not selected with its roof"
     win.render_outlines()
-    pts = np.asarray(win.highlight_actor.mapper.dataset.points)
+    pts = vtk_to_numpy(win.highlight_actor.GetMapper().GetInput().GetPoints().GetData())
     low = float(b.roof.solid.vertices[:, 2].min())  # its overhanging eaves: below the walls' top
     assert len(pts) and pts[:, 2].min() >= low - 0.01, f"the highlight reaches below the roof: {pts[:, 2].min()}"
 

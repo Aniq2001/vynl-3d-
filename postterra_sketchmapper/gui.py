@@ -3639,7 +3639,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                 self.highlight_actor = self.plotter.add_mesh(lines_mesh(lines), color=vs.highlight,
                                                              line_width=2.5, pickable=False, name="highlight",  # thin, as SketchUp
                                                              reset_camera=False, lighting=False)
-                self._keep_line_on_its_face(self.highlight_actor)
+                self._keep_line_on_its_face(self.highlight_actor, chosen=True)
         if getattr(self, "_in_fast_drag", False):
             if "dims" in self.plotter.actors:
                 self.plotter.remove_actor("dims", render=False)
@@ -5896,10 +5896,10 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         return z + float(lift)
 
     @staticmethod
-    def _keep_line_on_its_face(actor) -> None:
+    def _keep_line_on_its_face(actor, chosen: bool = False) -> None:
         """Building lines are drawn only a little nearer to the eye than their faces: VTK's usual 4 units are 40 cm at
         30 m from the eye, and the edges under a roof showed through its tiles (depth_order.py)."""
-        depth_order.line_on_face(actor)
+        depth_order.line_on_face(actor, chosen)
 
     @staticmethod
     def _pull_line_in_front(actor) -> None:

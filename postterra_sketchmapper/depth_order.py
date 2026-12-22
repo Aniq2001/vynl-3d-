@@ -6,7 +6,8 @@ one a hair further back, so the paint is what is seen. Two different paints keep
 Only the depth the card compares is moved, never a point of the surface. It stays in front of the ground, which is
 drawn (2, 12) back (gui.render_ground).
 
-A step back is a fraction of a millimetre, however far the surface is. VTK's own offset is a step of the card's depth
+A step back is a fraction of a millimetre near the eye, and further away as little as the card can still tell apart.
+VTK's own offset is a step of the card's depth
 number instead, and that is metres of the design when the eye is far away and the near clipping plane is close to it:
 the windows on the far walls of a house were drawn over its roof (the owner's video of 22 December). So :func:`fix`
 changes the line of VTK's program that adds the offset. The two numbers VTK hands to that line for each surface carry

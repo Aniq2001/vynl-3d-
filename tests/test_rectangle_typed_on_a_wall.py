@@ -21,7 +21,7 @@ def test_a_typed_size_goes_towards_the_mouse(win, x, z, mx, mz, want):  # noqa: 
     assert win._rect_click(*screen(win, (x, Y, z)))
     win._update_preview(*screen(win, (mx, Y, mz)))
     assert win._face_draw is not None
-    win.run_command("3,2")
+    win._cmd_submit("3,2")
     assert win._face_draw is None
     assert drawn(win, b) == pytest.approx(want, abs=.03)
 
@@ -39,7 +39,7 @@ def test_both_walls_of_a_corner_take_it(win, wall, start, mouse):  # noqa: F811
     win.plotter.render()
     assert win._rect_click(*screen(win, start))
     win._update_preview(*screen(win, mouse))
-    win.run_command("5,4")
+    win._cmd_submit("5,4")
     s = win.project.view_solid(b.id)
     n = [(0, -1), (1, 0)][wall]
     on = [s.vertices[s.faces[f][0]] for f in range(len(s.faces)) if np.dot(s.normal(f)[:2], n) > .9]
@@ -52,7 +52,7 @@ def test_where_there_is_no_room_it_goes_the_other_way(win):  # noqa: F811
     """The mouse on its way to the command line, or not moved yet, does not lose the rectangle."""
     b = scene(win)
     assert win._rect_click(*screen(win, (R, Y, 0)))
-    win.run_command("3,2")  # the mouse was not moved
+    win._cmd_submit("3,2")  # the mouse was not moved
     assert drawn(win, b) == pytest.approx((R - 3, 0, R, 2), abs=.03)
 
 
@@ -60,5 +60,5 @@ def test_a_minus_turns_it_round(win):  # noqa: F811
     b = scene(win)
     assert win._rect_click(*screen(win, (7, Y, 2.5)))
     win._update_preview(*screen(win, (4, Y, 1)))
-    win.run_command("-3,2")
+    win._cmd_submit("-3,2")
     assert drawn(win, b) == pytest.approx((7, .5, 10, 2.5), abs=.03)

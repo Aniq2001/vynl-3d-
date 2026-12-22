@@ -663,6 +663,23 @@ class FaceTools(SmoothPush):
         u, v = face_axes(fd["normal"])
         return fd["start"] - du * u - dv * v, 2 * du, 2 * dv
 
+    @staticmethod
+    def _typed_rect_way(fd, w, h) -> list:
+        """The typed *w* and *h* along the face's axes, out from the first click the way the mouse went, as on the
+        ground (a minus turns that side round). A side with no room there goes the other way if it fits there: the
+        mouse may be on its way to the command line. (They always went right and up: from a wall's right-hand corner
+        that is off the wall, and nothing was drawn.)"""
+        ring = fd["solid"].vertices[fd["solid"].faces[fd["face"]][0]] - fd["start"]
+        out = []
+        for size, axis, way in zip((w, h), face_axes(fd["normal"]), fd.get("mouse_way") or (0.0, 0.0)):
+            along = ring @ axis
+            room = {1.0: float(along.max()) + 1e-3, -1.0: -float(along.min()) + 1e-3}
+            side = -1.0 if way < -1e-6 else 1.0
+            if size > 0 and size > room[side] and size <= room[-side]:
+                side = -side
+            out.append(side * size)
+        return out
+
     def _finish_face_rect(self, size):
         fd = self._face_draw
         du, dv = size
@@ -898,6 +915,8 @@ class FaceTools(SmoothPush):
                     raise ValueError("Type the width and height, e.g. 3,2")
                 if fd.get("centre"):  # from the centre: the typed size is the whole rectangle
                     parts = [p / 2.0 for p in parts]
+                else:
+                    parts = self._typed_rect_way(fd, *parts)
                 return self._finish_face_rect(parts) or True
             if fd["mode"] == "offset":
                 return self._finish_offset(cad.parse_length(text)) or True
@@ -924,6 +943,7 @@ class FaceTools(SmoothPush):
         lift = fd["normal"] * 0.03  # just in front of the face
         if fd["mode"] == "rect":
             du, dv = self._face_rect_size(fd, p, (x, y))
+            fd["mouse_way"] = (du, dv)  # a typed size goes this way too
             a, du, dv = self._face_rect_corner(fd, du, dv)  # from the centre with Alt
             u, v = face_axes(fd["normal"])
             a = a + lift

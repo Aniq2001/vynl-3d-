@@ -225,7 +225,7 @@ class LiveBuilding:
         else:
             actor = self.plotter.add_mesh(mesh, color=self._style_colour(o), **common)
         self._style_actor(actor)
-        depth_order.place(actor, o.back, o.reach)
+        depth_order.place(actor, o.back)
         self._live_kept[name] = (look, actor)
 
 

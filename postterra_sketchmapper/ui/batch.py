@@ -208,7 +208,7 @@ class MovingBatch:
             merged = vtkActor()
             merged.SetMapper(mapper)
             mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(*depth_order.offset(first))
-            depth_order.fix(merged.GetShaderProperty())
+            depth_order.from_its_middle(merged)
             merged.GetProperty().DeepCopy(first.GetProperty())
             if not plain:
                 merged.SetTexture(first.GetTexture())

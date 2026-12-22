@@ -31,7 +31,7 @@ def shows_through(back, away, near, far, tilt=0.0, parallel=False, **how):
     pl.set_background("black")
     try:
         wall = pl.add_mesh(pv.Plane(i_size=60, j_size=60), color="white", lighting=False, **how)
-        depth_order.place(wall, back, 30.0)
+        depth_order.place(wall, back)
         thing = pl.add_mesh(pv.Plane(i_size=400, j_size=400), color="red", lighting=False)
         t = np.radians(tilt)
         pl.camera.position, pl.camera.focal_point = (0, -away * np.sin(t), away * np.cos(t)), (0, 0, 0)
@@ -73,7 +73,7 @@ def drawn(pl, objs):
         mesh = pv.PolyData.from_regular_faces(np.asarray(o.vertices, float), np.asarray(o.faces, np.int64).reshape(-1, 3))
         rgb = tuple(c / 255 for c in (ORANGE if o.image is not None else (160, 160, 160)))
         a = pl.add_mesh(mesh, color=rgb, ambient=1.0, diffuse=0.0, name=f"s{len(pl.actors)}_{i}")
-        depth_order.place(a, o.back, o.reach)
+        depth_order.place(a, o.back)
         out.append(a)
     return out
 
@@ -158,8 +158,8 @@ def test_far_from_the_origin_in_a_shallow_view_without_perspective(by_offset):
     pl.set_background("black")
     pl.render_window.SetMultiSamples(0)
     try:
-        wall(0, 17.5, 7, ((0, 2, 3), (0, 3, 1)), "red")
-        depth_order.place(wall(6.03, 12.11, 4, ((0, 2, 1), (2, 3, 1)), "blue"), 1, 3150.0)
+        depth_order.place(wall(0, 17.5, 7, ((0, 2, 3), (0, 3, 1)), "red"), 0)
+        depth_order.place(wall(6.03, 12.11, 4, ((0, 2, 1), (2, 3, 1)), "blue"), 1)
         pl.enable_parallel_projection()
         for turn in (33, 45, 47, 49, 61):
             a = np.radians(turn)
@@ -308,7 +308,6 @@ def test_with_sun_shadows_or_fog_both_still_hold(scene):  # noqa: F811
 
 
 def test_every_kind_of_surface_takes_it_without_a_word_from_the_card(by_offset):
-    """(If a new VTK words its program differently nothing would be drawn back at all: this and the paint tests tell.)"""
     said, was = vtkStringOutputWindow(), vtkOutputWindow.GetInstance()
     vtkOutputWindow.SetInstance(said)
     try:
@@ -329,7 +328,7 @@ def test_surfaces_drawn_as_one_keep_how_far_back_they_are(by_offset):
             pl.add_mesh(pv.Plane(center=(2 * i, 0, 0)), color="white", name=str(i))
         acts = [pl.actors[str(i)] for i in range(6)]
         for a in acts[:3]:
-            depth_order.place(a, depth_order.PLAIN, 300.0)
+            depth_order.place(a, depth_order.PLAIN)
         for a in acts[3:]:
             a.GetMapper().SetRelativeCoincidentTopologyPolygonOffsetParameters(2.0, 8.0)
         kinds = {tuple(depth_order.offset(a)) for a in acts}

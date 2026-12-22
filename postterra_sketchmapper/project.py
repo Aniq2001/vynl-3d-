@@ -5753,9 +5753,6 @@ class Project(GroupOps):
         fks = getattr(bm, "face_keys", None)
         face_ov_all = {} if plain else getattr(self, "building_face_textures", {})
         out, paints = [], {}  # paints: texture id -> its number, in the order they come (depth_order.py)
-        # (the whole design's, also when *bm* is one building being moved: a step back is as big as for the others)
-        reach = max((float(np.abs(m.vertices).max()) for m in (bm, self.building_mesh)
-                     if m is not None and len(m.vertices)), default=0.0)
         for kind, kname in KIND_NAMES.items():
             kmask = (bm.kinds == kind) & shown
             if not kmask.any():
@@ -5805,7 +5802,6 @@ class Project(GroupOps):
                     out.append(obj)
         for obj in out:  # walls in the same place: the paint is seen, not a flicker of both
             obj.back = depth_order.PLAIN if obj.back < 0 else depth_order.steps_back(obj.back, len(paints))
-            obj.reach = reach
         return out
 
     def _split_mask_by_pbr(self, bm, kname: str, mask, fks, plain: bool) -> list:

@@ -67,7 +67,7 @@ def picture(img) -> np.ndarray | None:
         a = np.repeat(a, 3, axis=2)
     elif a.shape[2] == 2:  # grey and alpha
         a = np.concatenate([np.repeat(a[..., :1], 3, axis=2), a[..., 1:]], axis=2)
-    return np.ascontiguousarray(a[..., :4])
+    return a[..., :4]  # not a copy: a hundred trees may show one picture
 
 
 def see_through(img) -> bool:
@@ -92,9 +92,15 @@ def clean(V, F, uv=None) -> tuple:
     return V[used], np.asarray(inv, np.int64).reshape(-1, 3), uv
 
 
-def _piece(o, faces=None) -> Piece | None:
-    """A scene object (export.SceneObject), or only its *faces*, as a Piece."""
-    img = picture(o.image) if o.uv is not None else None
+def _piece(o, faces=None, pictures=None) -> Piece | None:
+    """A scene object (export.SceneObject), or only its *faces*, as a Piece. *pictures*: those of the pieces made so
+    far, so that pieces with the same picture get the same array (a writer then writes it once)."""
+    img = None
+    if o.uv is not None and o.image is not None:
+        pictures = {} if pictures is None else pictures
+        if id(o.image) not in pictures:
+            pictures[id(o.image)] = (o.image, picture(o.image))  # (it is held: its id is not used again)
+        img = pictures[id(o.image)][1]
     V, F, uv = clean(o.vertices, o.faces if faces is None else np.asarray(o.faces)[faces], o.uv if img is not None
                      else None)
     if not len(F):
@@ -163,6 +169,7 @@ def scene_nodes(project, stickers: bool = True, rooms: bool = True) -> list:
     by_id = {b.id: b for b in project.buildings}
     models = {m.id: m for m in project.models}
     nodes: dict = {}
+    pictures: dict = {}
     extra = []
 
     def put(key, name, item, piece):
@@ -176,7 +183,8 @@ def scene_nodes(project, stickers: bool = True, rooms: bool = True) -> list:
     for o in _surfaces(project):
         if o.model_id is not None:
             m = models.get(o.model_id)
-            put(("model", int(o.model_id)), (m.name if m is not None else "") or f"Model {o.model_id}", m, _piece(o))
+            put(("model", int(o.model_id)), (m.name if m is not None else "") or f"Model {o.model_id}", m,
+                _piece(o, None, pictures))
         elif o.building_ids is not None:
             ids = np.asarray(o.building_ids)
             order = np.argsort(ids, kind="stable")
@@ -186,9 +194,10 @@ def scene_nodes(project, stickers: bool = True, rooms: bool = True) -> list:
                     continue
                 bid = int(ids[part[0]])
                 b = by_id.get(bid)
-                put(("building", bid), building_name(b) if b is not None else f"Building {bid}", b, _piece(o, part))
+                put(("building", bid), building_name(b) if b is not None else f"Building {bid}", b,
+                    _piece(o, part, pictures))
         else:
-            p = _piece(o)
+            p = _piece(o, None, pictures)
             if p is not None:
                 extra.append(Node(("scan", len(extra) + 1), str(o.name) or "Scan", [p]))
     rank = {b.id: i for i, b in enumerate(project.buildings)}
@@ -198,7 +207,7 @@ def scene_nodes(project, stickers: bool = True, rooms: bool = True) -> list:
         out += _room_nodes(project)
     if stickers:
         for i, o in enumerate(project.sticker_objects(), 1):
-            p = _piece(o)
+            p = _piece(o, None, pictures)
             if p is not None:
                 out.append(Node(("sticker", i), str(o.name).removeprefix("sticker_") or f"Sticker {i}", [p]))
     return out

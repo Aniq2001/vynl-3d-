@@ -296,6 +296,12 @@ def load_xyz_text(path) -> PointCloud:
 
 
 # --------------------------------------------------------------------------- meshes
+def lowest_row_first(img):
+    """The same picture, its lowest row first in memory as the graphics card wants it: the view then shows this very
+    memory (gui.make_texture) and keeps no copy of its own."""
+    return np.ascontiguousarray(img[::-1])[::-1]
+
+
 def _material_image(visual):
     mat = getattr(visual, "material", None)
     if mat is None:
@@ -306,7 +312,36 @@ def _material_image(visual):
     if img is None:
         return None
     img = img.convert("RGBA") if img.mode not in ("RGB", "RGBA") else img
-    return np.asarray(img)
+    return lowest_row_first(np.asarray(img))
+
+
+def _take_looks(scene) -> dict:
+    """name -> (uv, picture, colour) of the meshes of a trimesh *scene*, taken off them: scene.dump() copies a mesh's
+    material for every object that shows it, with all its pictures unpacked. Parts that show the same picture get the
+    same array, and so one texture on the graphics card."""
+    import hashlib
+
+    from trimesh import Trimesh
+    from trimesh.visual import ColorVisuals
+
+    looks, by_image, by_pixels = {}, {}, {}
+    for name, g in scene.geometry.items():
+        if not isinstance(g, Trimesh):
+            continue
+        vis, uv, img = g.visual, None, None
+        if getattr(vis, "kind", None) == "texture" and getattr(vis, "uv", None) is not None:
+            mat = getattr(vis, "material", None)
+            pil = getattr(mat, "image", None)
+            pil = getattr(mat, "baseColorTexture", None) if pil is None else pil
+            if pil is not None:
+                if id(pil) not in by_image:  # (some files are read once for each material: then the pixels tell)
+                    a = _material_image(vis)
+                    look = a.shape, hashlib.blake2b(np.ascontiguousarray(a), digest_size=16).digest()
+                    by_image[id(pil)] = pil, by_pixels.setdefault(look, a)
+                uv, img = np.asarray(vis.uv, dtype=np.float64), by_image[id(pil)][1]
+        looks[name] = uv, img, _material_color(g)
+        g.visual = ColorVisuals()
+    return looks
 
 
 def _material_color(geom):
@@ -371,50 +406,96 @@ def declared_unit_scale(path) -> float | None:
     return None
 
 
+_AT_ONCE = 1 << 17  # faces looked at in one go
+
+
+def _mixed(h):
+    """64-bit numbers stirred so that near ones come out far apart (splitmix64)."""
+    h = (h ^ (h >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    h = (h ^ (h >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+    return h ^ (h >> np.uint64(31))
+
+
+def _drawn_order_sums(rows):
+    """(size, centre) of all corners of the faces in *rows*, a piece at a time: the same sums, added in the same order,
+    as over one array of them all, which takes 72 bytes a face."""
+    lo = hi = total = None
+    n = 0
+    for _pi, V, F in rows:
+        for a in range(0, len(F), _AT_ONCE):
+            T = V[F[a:a + _AT_ONCE]].reshape(-1, 3)
+            low, high = T.min(axis=0), T.max(axis=0)
+            lo = low if lo is None else np.minimum(lo, low)
+            hi = high if hi is None else np.maximum(hi, high)
+            total = T.sum(axis=0) if total is None else np.vstack([total[None], T]).sum(axis=0)
+            n += len(T)
+    return float(np.linalg.norm(hi - lo)) or 1.0, total / n
+
+
 def drop_back_twins(parts: list, keep_empty: bool = False) -> list:
     """*parts* with each face that comes twice (a two-sided export writes it again, reversed, with its back material:
     SketchUp's Collada, Sketchfab's glTF) kept once: the textured copy, else the one facing out of the model, else the
     first. Both copies drawn fight for the same pixels (speckled patches of the back colour on Oggy's purple roof,
-    owner 14 Dec). Faces that come once stay; a part left with no faces goes."""
-    rows = []
-    for pi, p in enumerate(parts):
-        if len(p.faces):
-            T = np.asarray(p.vertices, float)[np.asarray(p.faces)]
-            rows.append((pi, T))
+    owner 14 Dec). Faces that come once stay; a part left with no faces goes.
+
+    Each face gets a number from its corners, the same whichever comes first and whichever way round they go. Only
+    faces that share theirs are looked at closely, so a big model needs little more memory than it has."""
+    rows = [(pi, np.asarray(p.vertices, float), np.asarray(p.faces)) for pi, p in enumerate(parts) if len(p.faces)]
     if not rows:
         return parts
-    allv = np.vstack([T.reshape(-1, 3) for _pi, T in rows])
-    size = float(np.linalg.norm(allv.max(axis=0) - allv.min(axis=0))) or 1.0
-    centre = allv.mean(axis=0)
-    keys, owner, index, score = [], [], [], []
-    for pi, T in rows:
-        corners = np.round((T - centre) / (size * 1e-6)).astype(np.int64)
-        order = np.lexsort((corners[:, :, 2], corners[:, :, 1], corners[:, :, 0]), axis=-1)  # corners in one order
-        keys.append(np.take_along_axis(corners, order[:, :, None], axis=1).reshape(-1, 9))
-        n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
-        out = np.einsum("ij,ij->i", n, T.mean(axis=1) - centre)
-        textured = parts[pi].uv is not None and parts[pi].image is not None
-        score.append(np.column_stack([np.full(len(T), 2.0 if textured else 0.0) + (out >= 0)]).ravel())
-        owner.append(np.full(len(T), pi))
-        index.append(np.arange(len(T)))
-    K, owner, index, score = np.vstack(keys), np.concatenate(owner), np.concatenate(index), np.concatenate(score)
-    _u, group = np.unique(K, axis=0, return_inverse=True)
-    group = group.ravel()
-    if len(_u) == len(K):
+    size, centre = _drawn_order_sums(rows)
+    unit = size * 1e-6
+    starts = np.cumsum([0] + [len(F) for _pi, _V, F in rows])
+    number, at = np.empty(starts[-1], np.uint64), 0
+    for _pi, V, F in rows:
+        c = np.round((V - centre) / unit).astype(np.int64).view(np.uint64)
+        corner = _mixed(_mixed(_mixed(c[:, 0] + np.uint64(0x9E3779B97F4A7C15)) + c[:, 1]) + c[:, 2])
+        del c
+        for a in range(0, len(F), _AT_ONCE):
+            t = corner[F[a:a + _AT_ONCE]]
+            number[at:at + len(t)] = t[:, 0] + t[:, 1] + t[:, 2]
+            at += len(t)
+    s = np.sort(number)
+    shared = np.unique(s[1:][s[1:] == s[:-1]])
+    del s
+    if not len(shared):
         return parts
-    seq = np.arange(len(K))
-    best = np.lexsort((seq, -score, group))  # per group: best score first, then the first written
-    first = np.ones(len(K), bool)
-    first[1:] = group[best][1:] != group[best][:-1]
-    keep = np.zeros(len(K), bool)
-    keep[best[first]] = True
+    k = np.minimum(np.searchsorted(shared, number), len(shared) - 1)
+    twins = np.flatnonzero(shared[k] == number)
+    del k
+    # a second number, made another way (two different faces do not share both), and which copy is the one to keep
+    second, score, at = np.empty(len(twins), np.uint64), np.empty(len(twins)), 0
+    for j, (pi, V, F) in enumerate(rows):
+        mine = twins[np.searchsorted(twins, starts[j]):np.searchsorted(twins, starts[j + 1])] - starts[j]
+        textured = parts[pi].uv is not None and parts[pi].image is not None
+        for a in range(0, len(mine), _AT_ONCE):
+            T = V[F[mine[a:a + _AT_ONCE]]]
+            c = np.round((T - centre) / unit).astype(np.int64).view(np.uint64)
+            t = _mixed(_mixed(_mixed(c[:, :, 2] ^ np.uint64(0xD6E8FEB86659FD93)) ^ c[:, :, 0]) ^ c[:, :, 1])
+            second[at:at + len(t)] = t[:, 0] + t[:, 1] + t[:, 2]
+            n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+            out = np.einsum("ij,ij->i", n, T.mean(axis=1) - centre)
+            score[at:at + len(t)] = (2.0 if textured else 0.0) + (out >= 0)
+            at += len(t)
+    first_number = number[twins]
+    del number
+    best = np.lexsort((-score, second, first_number))  # per face: best score first, then the first written
+    x, y = first_number[best], second[best]
+    first = np.ones(len(best), bool)
+    first[1:] = (x[1:] != x[:-1]) | (y[1:] != y[:-1])
+    if first.all():
+        return parts
+    keep = np.ones(starts[-1], bool)
+    keep[twins] = False
+    keep[twins[best[first]]] = True
+    where = {pi: j for j, (pi, _V, _F) in enumerate(rows)}
     out_parts = []
     for pi, p in enumerate(parts):
-        m = owner == pi
-        if not m.any():
+        if pi not in where:
             out_parts.append(p)
             continue
-        kept = np.asarray(p.faces)[index[m][keep[m]]]
+        j = where[pi]
+        kept = np.asarray(p.faces)[keep[starts[j]:starts[j + 1]]]
         if len(kept) or keep_empty:  # (*keep_empty*: a saved model keeps its parts in order)
             out_parts.append(MeshPart(vertices=p.vertices, faces=kept, uv=p.uv, image=p.image, color=p.color,
                                       name=p.name))
@@ -422,8 +503,6 @@ def drop_back_twins(parts: list, keep_empty: bool = False) -> list:
 
 
 def load_mesh(path, up_axis: str = "auto"):
-    import trimesh
-
     ext = Path(path).suffix.lower()
     if ext == ".skp":  # SketchUp (Z up, metres): skp.py picks the built-in reader; the SDK is the last try
         from .skp import load_skp
@@ -451,8 +530,11 @@ def load_mesh(path, up_axis: str = "auto"):
             raise RuntimeError("it is glTF 1.0, and only glTF 2.0 can be read: upgrade it first (for example with "
                                "Cesium's gltf-pipeline), then import it")
 
+    import trimesh  # only here: it brings scipy and networkx, and .skp and our own readers need none of it
+
     scene = trimesh.load_scene(str(path))
-    geoms = scene.dump(concatenate=False) if hasattr(scene, "dump") else [scene]
+    looks = _take_looks(scene)
+    geoms = scene.dump(concatenate=False)
 
     parts, clouds = [], []
     for i, g in enumerate(geoms):
@@ -462,14 +544,13 @@ def load_mesh(path, up_axis: str = "auto"):
         if not isinstance(g, trimesh.Trimesh) or len(g.faces) == 0:
             continue
         v = np.asarray(g.vertices, dtype=np.float64)
-        uv = img = None
-        if getattr(g.visual, "kind", None) == "texture" and getattr(g.visual, "uv", None) is not None:
-            uv = np.asarray(g.visual.uv, dtype=np.float64)
-            img = _material_image(g.visual)
-            if img is None:
-                uv = None
+        uv, img, color = looks[g.metadata["name"]]
         parts.append(MeshPart(vertices=v, faces=np.asarray(g.faces, dtype=np.int64), uv=uv, image=img,
-                              color=_material_color(g), name=f"part{i}"))
+                              color=color, name=f"part{i}"))
+    # a mesh and its look hold each other: hundreds of MB would stay until Python's next full collection
+    for mesh in [*geoms, *scene.geometry.values()]:
+        vars(mesh).clear()
+    geoms = scene = g = None
 
     if auto and ext == ".obj" and up_axis == "y" and parts:
         mean = np.mean([p.vertices[:: max(1, len(p.vertices) // 2000)].mean(axis=0) for p in parts], axis=0)

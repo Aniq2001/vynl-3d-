@@ -492,6 +492,7 @@ def _assemble(reader, definitions, model, materials):
                   depth + 1)
 
     place("model", model, np.eye(4), -1, 0)
+    place = None  # it names itself: all it used would stay in memory until Python's next full collection
 
     parts = []
     for mat, pieces in out.items():

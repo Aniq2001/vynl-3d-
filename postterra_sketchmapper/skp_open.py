@@ -52,9 +52,11 @@ def _image(data: bytes) -> np.ndarray | None:
     """(H, W, 4) uint8 RGBA of a texture's image bytes, as Pillow opens it; None when Pillow can't decode it."""
     from PIL import Image
 
+    from .loaders import lowest_row_first
+
     try:
         with Image.open(io.BytesIO(data)) as im:
-            return np.asarray(im.convert("RGBA"), dtype=np.uint8)
+            return lowest_row_first(np.asarray(im.convert("RGBA"), dtype=np.uint8))
     except MemoryError:
         raise
     except Exception:  # not an image, a damaged one or a kind Pillow doesn't read
@@ -258,7 +260,10 @@ class _Assembler:
         from .loaders import MeshPart
 
         parts = []
-        for key, pieces in self.out.items():
+        self.triangles.clear()
+        self.groups.clear()
+        for key in list(self.out):
+            pieces = self.out.pop(key)
             verts, faces, uvs, base = [], [], [], 0
             for pts, tris, uv in pieces:
                 verts.append(pts)
@@ -298,6 +303,7 @@ def load(path):
     if work.count(model.root) > MAX_PLACEMENTS:
         raise SkpOpenError(f"it places groups and components inside each other more than {MAX_PLACEMENTS:,} times")
     work.place(model.root, np.eye(4), None, 0)
+    model = work.model = None  # every face is a triangle now: the file's own objects go before the parts are made
     parts = work.parts()
     if not parts:
         if n > 0:  # part of the file could not be read: the visible part may be in what was lost, not "no surfaces"

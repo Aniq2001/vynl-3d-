@@ -139,6 +139,10 @@ class LevelOfDetail(QtCore.QObject):
         for key in [k for k in self._items if k.startswith(prefix)]:
             self._put_back(self._items.pop(key))
 
+    def drop_copies(self) -> None:
+        """The light copies kept for data that may be drawn again go (each scan of a closed file has some)."""
+        self._cache.clear()
+
     def _put_back(self, item) -> None:
         mapper = item["actor"].GetMapper()
         if mapper.GetInput() is not item["full"]:

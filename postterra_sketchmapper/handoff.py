@@ -24,6 +24,33 @@ import time
 
 from PySide6 import QtCore, QtNetwork
 
+
+def _lean_imports() -> None:
+    """PySide6 looks through the source text of every module imported after it for the word PySide6, and Python keeps
+    all that text (60 MB for this app). Here it looks in the same way without keeping it."""
+    try:
+        import shibokensupport.feature as feature
+
+        if not callable(getattr(feature, "_mod_uses_pyside", None)):
+            return
+
+        def uses_pyside(module) -> bool:
+            name = getattr(module, "__file__", None)
+            if not name or not name.endswith((".py", ".pyw")):
+                return False
+            try:
+                with open(name, "rb") as f:
+                    return b"PySide6" in f.read()
+            except OSError:
+                return False
+
+        feature._mod_uses_pyside = uses_pyside
+    except Exception:  # noqa: BLE001 - another PySide6: as it does it
+        pass
+
+
+_lean_imports()
+
 MAX_MESSAGE = 64 * 1024  # bytes: the longest message the listener reads
 MAX_PATHS = 32  # paths in one message
 CONNECT_MS = 500  # how long a second start waits for an open PostTerra to pick up

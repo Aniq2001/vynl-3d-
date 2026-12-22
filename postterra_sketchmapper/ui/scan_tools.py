@@ -438,13 +438,18 @@ class ScanTools(EarthworkTools):
         self.scantool_set_snap(t in ("on", "1", "yes") if t else not self._scantool_snap_on)
         self.cmd_bar.log(f"Snap to scan points: {'on' if self._scantool_snap_on else 'off'}")
 
+    def _scantool_drop_pickers(self) -> list:
+        """The points of the scans that show. The pickers of others (turned, hidden or removed) go, and so their
+        points are freed."""
+        rows, have = [pc.points for _k, _n, pc, _c in scans.shown(self.project)], self._scantool_pickers
+        for k in [k for k, (P, _p) in (have or {}).items() if not any(P is q for q in rows)]:
+            have.pop(k, None)
+        return rows
+
     def _scantool_get_pickers(self, wait=False) -> list:
         """[(points, PointPicker)] of the scans that show. One that is not ready yet is made on a helper thread and
         left out until then (*wait*: made here and now, for work that is on a helper thread already)."""
-        rows = [pc.points for _k, _n, pc, _c in scans.shown(self.project)]
-        have = self._scantool_pickers
-        for k in [k for k, (P, _p) in have.items() if not any(P is q for q in rows)]:
-            have.pop(k, None)  # turned, hidden or removed: its points are freed
+        rows, have = self._scantool_drop_pickers(), self._scantool_pickers
         out = []
         for P in rows:
             got = have.get(id(P))

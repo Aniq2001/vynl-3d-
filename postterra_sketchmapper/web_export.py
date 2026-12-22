@@ -47,16 +47,20 @@ def _data(nodes) -> tuple:
     lo = np.min([p.vertices.min(axis=0) for n in nodes for p in n.pieces], axis=0)
     hi = np.max([p.vertices.max(axis=0) for n in nodes for p in n.pieces], axis=0)
     middle = (lo + hi) / 2
-    looks: dict = {}  # (picture, colour, opacity) -> {"rows": [(node number, corners (n, 8))]}
-    pictures, lines, n_lines = {}, [], 0
+    looks: dict = {}  # (picture, colour, opacity, piece) -> [(node number, corners (n, 8))]
+    pictures, clear, lines, n_lines = {}, {}, [], 0
     for i, node in enumerate(nodes):
         V, F = node.mesh()
         normals, at = en.corner_normals(V, F), 0
         for p in node.pieces:
             n = len(p.faces)
-            key = (id(p.image) if p.image is not None else 0, p.color, round(p.opacity, 3))
+            alone = 0
             if p.image is not None:
-                pictures.setdefault(id(p.image), p.image)
+                if id(p.image) not in pictures:
+                    pictures[id(p.image)], clear[id(p.image)] = p.image, en.see_through(p.image)
+                if clear[id(p.image)] or p.opacity < 0.999:
+                    alone = id(p)  # the page draws see-through batches farthest first: each tree is one of its own
+            key = (id(p.image) if p.image is not None else 0, p.color, round(p.opacity, 3), alone)
             uv = p.uv if p.uv is not None else np.zeros((len(p.vertices), 2))
             if p.image is not None and n:  # whole turns taken off, so big numbers don't blur the picture
                 uv = uv - np.floor(uv.min(axis=0))
@@ -77,7 +81,7 @@ def _data(nodes) -> tuple:
         blob.write(b"\x00" * (-blob.tell() % 4))
         return at
 
-    for (pic, colour, opacity), rows in looks.items():
+    for (pic, colour, opacity, _alone), rows in looks.items():
         all_ = np.vstack([c for _i, c in rows])
         pos = all_[:, :3].astype("<f4")
         nor = np.clip(np.round(all_[:, 3:6] * 127), -127, 127).astype(np.int8)
@@ -98,7 +102,7 @@ def _data(nodes) -> tuple:
             "nor": put(np.column_stack([nor[first], np.zeros(len(first), np.int8)])),
             "uv": put(uv[first]) if img is not None else -1, "idx": put(idx),
             "pic": order.index(pic) if img is not None else -1, "col": [c / 255 for c in colour], "a": opacity,
-            "mix": bool(opacity < 0.999 or en.see_through(img)), "spans": spans})
+            "mix": bool(opacity < 0.999 or clear.get(pic, False)), "spans": spans})
     edge = np.vstack(lines).astype("<f4") if lines and n_lines <= MAX_LINES else np.zeros((0, 3), "<f4")
     info = {"batches": batches, "lines": {"at": put(edge), "n": len(edge)}, "names": [n.name for n in nodes],
             "half": ((hi - lo) / 2).tolist(), "pictures": [_picture_url(pictures[k]) for k in order]}

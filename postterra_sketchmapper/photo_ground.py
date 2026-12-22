@@ -186,9 +186,35 @@ def _as_grey(im):
     return Image.fromarray(g.astype(np.uint8))
 
 
+_STRIP = 512  # rows of a big picture unpacked at a time
+
+
+def _to_rgb(im):
+    """*im* in red, green and blue; a map's no-data in soft grey, not black."""
+    from PIL import Image
+
+    if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:
+        im = Image.alpha_composite(Image.new("RGBA", im.size, NO_DATA + (255,)), im.convert("RGBA"))
+    return im.convert("RGB")
+
+
+def _smaller(im, size):
+    """*im* (one byte a pixel: a palette, or black and white) in colour at *size*: first each strip less wide, then all
+    of it less high, as Pillow itself does. Unpacked whole, a map of 21,000 x 15,000 pixels takes 1.3 GB."""
+    from PIL import Image
+
+    tall = Image.new("RGB", (size[0], im.height))
+    for y in range(0, im.height, _STRIP):
+        strip = _to_rgb(im.crop((0, y, im.width, min(im.height, y + _STRIP))))
+        tall.paste(strip.resize((size[0], strip.height), Image.LANCZOS), (0, y))
+    return tall.resize(size, Image.LANCZOS)
+
+
 def load_photo(path, max_side: int = MAX_SIDE) -> np.ndarray:
     """The photo as an (H, W, 3) uint8 array, scaled down to *max_side* pixels at most."""
     from PIL import Image
+
+    from .loaders import lowest_row_first
 
     Image.MAX_IMAGE_PIXELS = None  # aerial photos are big on purpose
     with Image.open(path) as im:
@@ -197,10 +223,11 @@ def load_photo(path, max_side: int = MAX_SIDE) -> np.ndarray:
             im = im.reduce(factor)  # still at least max_side long: the resize below makes it exact
         if im.mode in ("F", "I", "I;16", "I;16B", "I;16L", "I;16N"):
             im = _as_grey(im)
-        if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:  # a map's no-data: soft grey, not black
-            im = Image.alpha_composite(Image.new("RGBA", im.size, NO_DATA + (255,)), im.convert("RGBA"))
-        im = im.convert("RGB")
-        if max(im.size) > max_side:
-            k = max_side / max(im.size)
-            im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
-        return np.asarray(im).copy()
+        k = max_side / max(im.size)
+        size = (max(1, round(im.width * k)), max(1, round(im.height * k)))
+        if k < 1 and im.mode in ("P", "1"):
+            im = _smaller(im, size)
+        else:
+            im = _to_rgb(im)
+            im = im.resize(size, Image.LANCZOS) if k < 1 else im
+        return lowest_row_first(np.asarray(im))

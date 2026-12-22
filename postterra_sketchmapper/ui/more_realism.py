@@ -101,6 +101,8 @@ class MoreRealism(SeeThroughPart, SunShadowPart, PicturePart, PhotoPart, EdgePar
 
     def _rl_draw_model(self, usual, *args, **kwargs):
         out = usual(*args, **kwargs)
+        if getattr(self, "_view_shade", None) is not None:
+            self._view_shade.forget_gone()  # the surfaces that this drawing replaced
         self._rl_sky_sync()
         self._rl_plain_looks()
         self._rl_photo_check()

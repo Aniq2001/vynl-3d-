@@ -219,6 +219,30 @@ def test_a_big_map_with_a_palette_is_made_smaller_a_strip_at_a_time(tmp_path, mo
     assert max(sizes) < 2100 * 1500 / 2  # never the whole map in full colour
 
 
+# ------------------------------------------------------------------------------------------------ exporting
+def test_twenty_copies_of_a_model_are_exported_with_one_picture(tmp_path):
+    from postterra_sketchmapper import export, export_nodes
+    from postterra_sketchmapper.project import Project
+
+    prj = Project()
+    m = prj.import_model(parts_file(tmp_path / "x.glb", [picture(1, 1024)]))
+    prj.array_items([], [m.id], 1, 20, 5.0, 0.0)
+    size = m.parts[0].image.nbytes
+    assert len(prj.models) == 20 and size >= 3 << 20
+    for name, make in (("nodes", lambda: export_nodes.scene_nodes(prj)),
+                       ("gltf", lambda: export._gltf_scene(prj.model_objects()))):
+        gc.collect()
+        tracemalloc.start()
+        out = make()
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert peak < 3 * size, (name, peak / size)
+        if name == "nodes":
+            pics = [p.image for n in out for p in n.pieces]
+            assert len(pics) == 20 and len({id(a) for a in pics}) == 1  # written once: writers go by the array
+            assert np.array_equal(pics[0], m.parts[0].image)
+
+
 # ------------------------------------------------------------------------------------------------ starting
 def test_the_source_text_of_imported_modules_is_not_kept():
     code = ("import postterra_sketchmapper.handoff, linecache\nimport wave, mailbox\n"

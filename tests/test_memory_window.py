@@ -122,6 +122,61 @@ def test_the_edges_of_a_moved_model_are_kept_once(win):
     assert len(win._edge_cache) == 1
 
 
+def test_moving_a_model_with_its_own_soften_angle_leaves_the_other_edges_alone(win):
+    models = [put(win, pv.Cube(center=(3 * i, 0, 0))) for i in range(4)]
+    win.project.soft_models[models[0].id] = 45.0
+    before = {m.id: e for m, e in win._model_edges()}
+    for i in range(3):
+        models[0].matrix = models[0].matrix.copy()
+        models[0].matrix[2, 3] = i + 1
+        now = {m.id: e for m, e in win._model_edges()}
+        assert len(now) == 4 and now[models[0].id].center[2] == pytest.approx(i + 1)
+        assert all(now[m.id] is before[m.id] for m in models[1:])
+
+
+def test_fog_lets_the_surfaces_of_a_closed_file_go(win):
+    m = put(win, pv.Cube())
+    win.set_fog(True)
+    shade = win._view_shade
+    try:
+        shade._watch()  # (what each drawn frame starts with)
+        old = [weakref.ref(a) for a in win.model_actors]
+        assert old and any(a() is not None and a().__this__ in shade._held for a in old)
+        for i in range(6):  # edits: a new surface each time
+            m.parts = [MeshPart(m.parts[0].vertices * 1.1, m.parts[0].faces, color=(200, 90, 60))]
+            win._after_model_change(select=[])
+            shade._watch()
+        shown = {a.__this__ for ren in shade._renderers() for a in view_shade._actors(ren)}
+        assert set(shade._held) <= shown
+        own = m.parts and win.model_actors[0]
+        win.new_scene()
+        assert set(shade._held) <= {a.__this__ for ren in shade._renderers() for a in view_shade._actors(ren)}
+        assert own.GetShaderProperty() not in (shade._prop, shade._fog_prop)  # as it was, should it be shown again
+    finally:
+        win.set_fog(False)
+
+
+def test_windows_kept_for_next_time_let_a_closed_design_go(win, qapp, tmp_path):
+    from postterra_sketchmapper.project import Project
+    from postterra_sketchmapper.ui import bom_dialog, sheets_window, stages_dialog
+
+    win.project.add_building(box(0, 0, 10, 8), 6.0)
+    win.project.save(tmp_path / "a.ptsm")
+    win._project_opened(Project.open(tmp_path / "a.ptsm"))
+    opened = [sheets_window.open_sheets_window, bom_dialog.open_bom_dialog, stages_dialog.open_stages_dialog]
+    for open_it in opened:
+        open_it(win).close()
+    old = weakref.ref(win.project)
+    win._project_opened(Project.open(tmp_path / "a.ptsm"))
+    closed(qapp)
+    gc.collect()
+    assert old() is None
+    for open_it, where in zip(opened, ("prj", "project", "project")):  # opened again: they show the design of now
+        w = open_it(win)
+        assert getattr(w, where) is win.project
+        w.close()
+
+
 def test_walk_mode_and_the_sheets_let_a_closed_file_go(win):
     from postterra_sketchmapper.sheets import scene
 
@@ -234,6 +289,26 @@ def test_stickers_of_one_picture_share_it_on_the_graphics_card(win):
     assert not win._sticker_textures
 
 
+def test_stickers_are_made_again_when_the_graphics_quality_changes(win):
+    b = win.project.add_building(box(0, 0, 12, 8), 6.0)
+    win._after_model_change(select=[b.id])
+    win.project.add_sticker(np.zeros((3000, 4000, 4), np.uint8) + 200, (6.0, 0.0, 3.0), (0, -1, 0), 4.0, 3.0)
+
+    def size():
+        return win.sticker_actors[id(win.project.stickers[0])].GetTexture().GetInput().GetDimensions()[:2]
+
+    try:
+        win.set_graphics_quality("low")
+        win.render_stickers()
+        assert size() == (2000, 1500)
+        win.set_graphics_quality("high")
+        assert size() == (4000, 3000)
+        win.set_graphics_quality("low")
+        assert size() == (2000, 1500)
+    finally:
+        win.set_graphics_quality("auto")
+
+
 # ------------------------------------------------------------------------------------------------ the sun
 def test_the_suns_picture_is_kept_small_and_goes_with_the_sun(win):
     can, why = view_shade.works()
@@ -255,9 +330,12 @@ def test_the_suns_picture_is_kept_small_and_goes_with_the_sun(win):
     assert win._rl_sun_map is None and sun._plotter is None and sun.texture is None
     win.sun_on.setChecked(True)  # and it comes back
     assert win._rl_sun_map is not None and win._view_shade.sun_map is win._rl_sun_map
-    win.new_scene()
-    assert win._rl_sun_map is None and win._view_shade.sun_map is None
-    win.plotter.render()
+    window = win._rl_sun_map._plotter
+    win.new_scene()  # the old design's picture goes at once; its hidden window, slow to make, is for the next one
+    assert win._view_shade.sun_map is None and win._rl_sun_map.texture is None and win._rl_sun_map._plotter is window
+    put(win, pv.Cube(x_length=4, y_length=4, z_length=8))
+    assert win._view_shade.sun_map is win._rl_sun_map and win._rl_sun_map._plotter is window
+    assert win._rl_sun_rest.interval() >= 5 * 60 * 1000  # making it again takes 2 seconds: not after each short look
 
 
 # ------------------------------------------------------------------------------------------------ dialogs
@@ -299,59 +377,116 @@ def test_closed_dialogs_are_deleted(win, qapp, monkeypatch):
         assert not shiboken6.isValid(dlg)
 
 
-def test_the_tif_studio_reads_its_picture_again_when_it_is_opened_again(qapp, tmp_path):
-    from postterra_sketchmapper.ui.tiff_studio_dialog import TiffStudioDialog
-
-    def write(seed, w=3000, h=2200):
-        r = np.random.default_rng(seed).integers(0, 255, (h // 100, w // 100, 3), np.uint8)
-        Image.fromarray(np.kron(r, np.ones((100, 100, 1), np.uint8))).save(tmp_path / "a.tif")
-
-    write(1)
-    dlg = TiffStudioDialog()
-    try:
-        assert dlg.load_file(tmp_path / "a.tif")
-        dlg.show()
-        was = dlg._full_rgba.copy()
-        assert dlg._full_rgba is not dlg._preview_src_rgba
-        dlg._crop_box = (10, 20, 500, 600)
-        dlg.hide()
-        assert dlg._full_rgba is None
-        dlg.show()
-        assert np.array_equal(dlg._full_rgba, was) and dlg._crop_box == (10, 20, 500, 600)  # the work goes on
-        dlg.hide()
-        write(2, w=2800)
-        dlg.show()  # another picture under that name now: a cut made for the old one does not fit
-        assert dlg._full_rgba.shape[:2] == (2200, 2800) and dlg._crop_box is None
-        dlg.hide()
-        (tmp_path / "a.tif").unlink()
-        said = []
-        dlg._notify_error = said.append
-        dlg.show()
-        assert said and dlg._full_rgba is None
-    finally:
-        dlg.close()
-        dlg.deleteLater()
+def write_tif(path, seed, w=3000, h=2200):
+    r = np.random.default_rng(seed).integers(0, 255, (h // 100, w // 100, 3), np.uint8)
+    Image.fromarray(np.kron(r, np.ones((100, 100, 1), np.uint8))).save(path)
 
 
-def test_the_tif_studio_keeps_a_picture_it_could_not_read_again(qapp, tmp_path):
+@pytest.fixture
+def studio(qapp):
     from postterra_sketchmapper.ui.tiff_studio_dialog import TiffStudioDialog
 
     dlg = TiffStudioDialog()
-    try:
-        Image.fromarray(np.zeros((2200, 3000, 3), np.uint8)).save(tmp_path / "a.tif")
-        assert dlg.load_file(tmp_path / "a.tif")
-        dlg.show()
-        (tmp_path / "a.tif").unlink()
-        dlg.hide()
-        assert dlg._full_rgba is not None
-        dlg._scene_model = object()  # a picture that came from the design, not from a file
-        dlg.show()
-        dlg.hide()
-        assert dlg._full_rgba is not None
-    finally:
-        dlg._scene_model = None
-        dlg.close()
-        dlg.deleteLater()
+    dlg.said = []
+    dlg._notify_error = dlg.said.append
+    yield dlg
+    dlg._scene_model = None
+    dlg.close()
+    dlg.deleteLater()
+
+
+def test_the_tif_studio_reads_its_picture_again_when_it_is_opened_again(studio, qapp, tmp_path):
+    dlg = studio
+    write_tif(tmp_path / "a.tif", 1)
+    assert dlg.load_file(tmp_path / "a.tif")
+    dlg.show()
+    was = dlg._full_rgba.copy()
+    assert dlg._full_rgba is not dlg._preview_src_rgba
+    dlg._crop_box = (10, 20, 500, 600)
+    dlg.brightness_slider.setValue(80)  # its preview is still to come when the window closes
+    dlg.close()
+    assert dlg._full_rgba is None
+    wait(qapp, 0.2)
+    dlg.show()
+    assert np.array_equal(dlg._full_rgba, was) and dlg._crop_box == (10, 20, 500, 600)  # the work goes on
+    bright = dlg._last_preview_rgba
+    assert bright is not None and np.array_equal(bright, dlg.render_preview())
+    dlg.close()
+    write_tif(tmp_path / "a.tif", 2, w=2800)
+    dlg.show()  # another picture under that name now: a cut made for the old one does not fit
+    assert dlg._full_rgba.shape[:2] == (2200, 2800) and dlg._crop_box is None
+    assert wait(qapp, 2, until=lambda: bool(dlg.said)) and "a.tif" in dlg.said[0]
+
+
+def test_the_tif_studio_waits_for_a_file_that_is_away(studio, qapp, tmp_path):
+    """A USB drive unplugged and plugged in again: the cuts made are still there."""
+    dlg, f = studio, tmp_path / "a.tif"
+    write_tif(f, 1)
+    assert dlg.load_file(f)
+    dlg.show()
+    dlg._crop_box = (10, 20, 500, 600)
+    dlg.close()
+    f.rename(tmp_path / "b.tif")
+    dlg.show()
+    assert wait(qapp, 2, until=lambda: bool(dlg.said)) and dlg._full_rgba is None
+    dlg.close()
+    (tmp_path / "b.tif").rename(f)
+    dlg.show()
+    assert dlg._full_rgba is not None and dlg._crop_box == (10, 20, 500, 600) and len(dlg.said) == 1
+
+
+def test_saving_over_the_opened_tif_does_not_cut_it_twice(studio, tmp_path):
+    from postterra_sketchmapper import tiff_studio as ts
+
+    dlg, f = studio, tmp_path / "map.tif"
+    yy, xx = np.mgrid[0:2200, 0:3000]
+    img = np.dstack([(xx // 16) % 256, (yy // 12) % 256, xx * 0, xx * 0 + 255]).astype(np.uint8)
+    ts.save_geotiff(f, img, ts.GeoRef(wf=(0.5, 0.0, 0.0, -0.5, 300000.0, 170000.0), epsg=32649))
+    assert dlg.load_file(f)
+    dlg.show()
+    dlg._on_canvas_crop_changed((1000, 500, 2600, 2100))
+    dlg.export_geotiff(f)  # Save… onto the same name
+    dlg.close()
+    dlg.show()
+    dlg.export_geotiff(tmp_path / "second.tif")
+    got, geo = ts.load_tiff_document(tmp_path / "second.tif")
+    assert got.shape[:2] == (1600, 1600) and np.array_equal(got[0, 0, :3], img[500, 1000, :3])
+    assert geo.wf[4:] == pytest.approx((300500.0, 169750.0))
+
+
+def test_the_tif_studio_keeps_a_picture_it_could_not_read_again(studio, tmp_path):
+    dlg = studio
+    write_tif(tmp_path / "a.tif", 1)
+    assert dlg.load_file(tmp_path / "a.tif")
+    dlg.show()
+    (tmp_path / "a.tif").unlink()
+    dlg.close()
+    assert dlg._full_rgba is not None
+
+
+def test_the_tif_studio_lets_a_closed_designs_photo_go(win, qapp, tmp_path):
+    from postterra_sketchmapper.ui.tiff_studio_dialog import open_tiff_studio_dialog
+
+    write_tif(tmp_path / "a.tif", 1)
+    m = win.project.import_ground_photo(tmp_path / "a.tif") if hasattr(win.project, "import_ground_photo") else None
+    if m is None:
+        win.open_data(str(tmp_path / "a.tif"))
+        m = win.project.models[-1]
+    dlg = open_tiff_studio_dialog(win, model=m)
+    assert dlg._scene_model is m and dlg._source_path and dlg._full_rgba is not None
+    dlg.close()
+    assert dlg._full_rgba is None  # (its file has it)
+    open_tiff_studio_dialog(win).close()
+    assert dlg._scene_model is m
+    held = weakref.ref(m)
+    del m, dlg
+    win.new_scene()
+    closed(qapp)
+    gc.collect()
+    assert held() is None
+    again = open_tiff_studio_dialog(win)
+    assert again._scene_model is None and again._full_rgba is None
+    again.close()
 
 
 def test_nothing_new_is_loaded_to_let_go(win, monkeypatch):

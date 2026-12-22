@@ -20,6 +20,7 @@ import numpy as np
 import pyvista as pv
 import shapely
 import shapely.affinity
+import shiboken6
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 from pyvistaqt import QtInteractor
@@ -1677,8 +1678,10 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         festive.clock().sync()
         self._pet_sync()
         self._model_textures = {}  # pictures again at the new size limit
+        self._sticker_textures = {}
         with one_redraw(self):
             self.render_model()
+            self.render_stickers()
             self.render_points()
         self.statusBar().showMessage(f"Graphics quality: {graphics.describe(prof)}", 8000)
         return prof
@@ -3266,7 +3269,33 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         drawings = sys.modules.get("postterra_sketchmapper.sheets.scene")  # not loaded only to empty it
         if drawings is not None:
             drawings.forget()
-        self._rl_sun_drop()
+        self._rl_sun_forget()
+        if getattr(self, "_view_shade", None) is not None:
+            self._view_shade.forget_gone()
+        self._let_old_windows_go()
+
+    def _let_old_windows_go(self):
+        """Windows that are kept for the next time hold the design they were opened for."""
+        def there(name):
+            w = getattr(self, name, None)
+            return w if w is not None and shiboken6.isValid(w) else None
+
+        def drop(name):
+            getattr(self, name).deleteLater()  # (not closed first: that would do things to the design of now)
+            setattr(self, name, None)
+
+        sheets, bom = there("_sheets_window"), there("_bom_dialog")
+        stages, studio = there("_stages_dialog"), there("_tiff_studio_dlg")
+        if sheets is not None and sheets.prj is not self.project and not sheets.isVisible():
+            drop("_sheets_window")  # (one that shows loads the new design itself)
+        if bom is not None and bom.project is not self.project:
+            bom.set_project(self.project)
+            if bom.isVisible():
+                bom.refresh_project_takeoff()
+        if stages is not None and stages.project is not self.project:
+            drop("_stages_dialog")  # it would go on showing and changing the old design
+        if studio is not None and not studio.isVisible() and studio.of_a_closed_design(self.project):
+            drop("_tiff_studio_dlg")
 
     def _clear_scene(self):
         self._stop_nav_motion()

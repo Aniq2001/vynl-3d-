@@ -222,7 +222,8 @@ class ViewShade:
         self._key = None
         self._tag = None
         self._tags: dict = {}  # renderer's address -> (renderer, tag)
-        self._held: dict = {}  # actor's address -> (actor, its own shader property)
+        self._held: dict = {}  # actor's address -> (actor, its own shader property, only lines)
+        self._room = 64  # with more than this many held, those that are gone are looked for
 
     # ---- what is on
     @property
@@ -330,15 +331,26 @@ class ViewShade:
         if again:  # it was drawn with the other program: see _let_go
             for prop in (self._prop, self._fog_prop):
                 prop.Modified()
-        if len(self._held) > 4 * max(64, ren.GetActors().GetNumberOfItems()):
-            there = {a.__this__ for a in _actors(ren)}  # forget the ones that are gone
-            self._held = {k: v for k, v in self._held.items() if k in there}
+        if len(self._held) > self._room:
+            self.forget_gone()
+
+    def forget_gone(self) -> None:
+        """Surfaces that are in no view any more go: each one held here keeps its mesh and its picture in memory."""
+        there = {a.__this__ for ren in self._renderers() for a in _actors(ren)}
+        for key in [k for k in self._held if k not in there]:
+            self._give_back(self._held.pop(key))  # (it may be shown again)
+        self._room = 2 * len(self._held) + 64
+
+    @staticmethod
+    def _give_back(held) -> None:
+        actor, own, _lines = held
+        actor.SetShaderProperty(own)
+        own.Modified()  # else VTK keeps the program it has: it only looks at the property's time
+        actor.GetProperty().RemoveTexture(CARRIER)
 
     def _let_go(self):
-        for actor, own, _lines in self._held.values():
-            actor.SetShaderProperty(own)
-            own.Modified()  # else VTK keeps the program it has: it only looks at the property's time
-            actor.GetProperty().RemoveTexture(CARRIER)
+        for held in self._held.values():
+            self._give_back(held)
         self._held = {}
         for ren, tag in self._tags.values():
             ren.RemoveObserver(tag)

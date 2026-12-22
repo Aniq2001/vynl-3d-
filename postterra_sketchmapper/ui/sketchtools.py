@@ -548,19 +548,20 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             if m.id in hm or m.id in self.hidden_models or (wanted is not None and not wanted(m)):
                 continue
             worn = kb.worn(m, outfit)  # Khubaib's edges are his costume's
-            key = (m.id, m.matrix.tobytes(), angle, worn)
-            if key not in self._edge_cache:
+            key = (m.matrix.tobytes(), angle, worn)
+            kept = self._edge_cache.get(m.id)  # one of each model: not also of every place where it was
+            if kept is None or kept[0] != key:
                 v, f = kb.view_mesh(m, worn)
                 if not len(f):
                     continue
                 mesh = pv.PolyData(v, np.column_stack([np.full(len(f), 3), f]).ravel())
-                self._edge_cache[key] = mesh.extract_feature_edges(feature_angle=angle, boundary_edges=True,
-                                                                   non_manifold_edges=False, manifold_edges=False)
-            polys.append((m, self._edge_cache[key]))
+                kept = self._edge_cache[m.id] = (key, mesh.extract_feature_edges(
+                    feature_angle=angle, boundary_edges=True, non_manifold_edges=False, manifold_edges=False))
+            polys.append((m, kept[1]))
         models = getattr(self.project, "models", [])
-        if len(self._edge_cache) > len(models):  # some are of a place where a model was, or of one that is gone
-            now = {(m.id, m.matrix.tobytes(), angle) for m in models}
-            self._edge_cache = {k: e for k, e in self._edge_cache.items() if k[:3] in now}
+        if len(self._edge_cache) > len(models):  # some models are gone
+            there = {m.id for m in models}
+            self._edge_cache = {k: e for k, e in self._edge_cache.items() if k in there}
         return [(m, p) for m, p in polys if p.n_points]
 
     def _sketch_after_render(self):

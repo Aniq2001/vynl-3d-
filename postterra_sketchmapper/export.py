@@ -208,11 +208,14 @@ def _gltf_scene(objects, offset=None, y_up: bool = True):
     from trimesh.visual.material import PBRMaterial
 
     scene = trimesh.Scene()
+    pictures = {}  # id(picture) -> (picture, it for trimesh): one for all the objects that show it
     for i, o in enumerate(objects):
         v = _prep_vertices(o.vertices, offset, y_up)
         alpha = int(round(255 * o.opacity))
         if o.uv is not None and o.image is not None:
-            img = Image.fromarray(np.ascontiguousarray(o.image))
+            if id(o.image) not in pictures:
+                pictures[id(o.image)] = (o.image, Image.fromarray(np.ascontiguousarray(o.image)))
+            img = pictures[id(o.image)][1]
             mat = PBRMaterial(baseColorTexture=img, metallicFactor=0.0, roughnessFactor=0.9,
                               alphaMode="BLEND" if _has_alpha(o.image) or o.opacity < 1 else "OPAQUE",
                               baseColorFactor=[255, 255, 255, alpha])

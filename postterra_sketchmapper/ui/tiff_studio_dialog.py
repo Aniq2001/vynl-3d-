@@ -1650,7 +1650,8 @@ class TiffStudioDialog(QtWidgets.QDialog):
         self._scene_model: Any = None
         self._full_rgba: np.ndarray | None = None
         self._full_geo: GeoRef | None = None
-        self._put_away: tuple | None = None  # (time, size) of the file whose picture is not held while this is hidden
+        self._read_mark: tuple | None = None  # (time, size) of the file when the picture was read from it
+        self._put_away = False  # the picture is not held: this is hidden, or its file was away when it was shown again
         self._preview_src_rgba: np.ndarray | None = None
         self._preview_scale: float = 1.0
         self._last_preview_rgba: np.ndarray | None = None
@@ -2596,23 +2597,26 @@ class TiffStudioDialog(QtWidgets.QDialog):
             scale_y=float(self._scale_y),
         )
 
-    def _file_mark(self) -> tuple | None:
+    @staticmethod
+    def _file_mark(path) -> tuple | None:
         try:
-            s = Path(self._source_path).stat() if self._source_path else None
+            s = Path(path).stat() if path else None
         except OSError:
             s = None
         return None if s is None else (s.st_mtime_ns, s.st_size)
 
     def hideEvent(self, event: QtGui.QHideEvent) -> None:
         """The closed studio is kept for the next time, but not its full-size picture (hundreds of MB): that is read
-        from its file again then."""
+        from its file again then. Not when the file is another one by now (saved over, say) or is not there."""
         super().hideEvent(event)
-        self._put_away = None
-        if (not event.spontaneous() and self._scene_model is None and self._full_rgba is not None
-                and self._full_rgba is not self._preview_src_rgba):
-            self._put_away = self._file_mark()
-            if self._put_away is not None:
-                self._full_rgba = None
+        if (not event.spontaneous() and self._full_rgba is not None and self._full_rgba is not self._preview_src_rgba
+                and self._read_mark is not None and self._read_mark == self._file_mark(self._source_path)):
+            self._full_rgba = None
+            self._put_away = True
+
+    def of_a_closed_design(self, project) -> bool:
+        """Is the picture here a photo of a design that is not open any more?"""
+        return self._scene_model is not None and not any(m is self._scene_model for m in project.models)
 
     def showEvent(self, event: QtGui.QShowEvent) -> None:
         self._take_out()
@@ -2620,22 +2624,33 @@ class TiffStudioDialog(QtWidgets.QDialog):
 
     def _take_out(self) -> None:
         """Read the picture that hideEvent let go of again."""
-        was, self._put_away = self._put_away, None
-        if was is None or self._full_rgba is not None:
+        if not self._put_away:
             return
-        if was != self._file_mark():  # another picture now: what was cut or cropped does not fit it
-            self.load_file(self._source_path)
+        name, now, say = Path(self._source_path).name, self._file_mark(self._source_path), ""
+        if now is None:
+            say = f"{name} is not there now. Your work on it is kept: open the studio again when the file is back."
+        elif now != self._read_mark:  # another picture: what was cut or cropped does not fit it
+            say = f"{name} was changed by another program, so it was opened anew, without the cuts made before."
+            if self._scene_model is not None:
+                self.load_scene_model(self._scene_model)
+            else:
+                self.load_file(self._source_path)
         else:
             try:
                 with _waiting():
                     self._full_rgba = _normalize_rgba(load_tiff_document(Path(self._source_path))[0])
+                self._put_away = False
+                self.render_preview()  # (one that was still to come when this was closed)
             except Exception as exc:
-                self._notify_error(f"Could not open {Path(self._source_path).name} again: {exc}")
+                say = f"Could not open {name} again: {exc}"
         self._sync_action_enabled()
+        if say:
+            QtCore.QTimer.singleShot(0, self, lambda: self._notify_error(say))  # once this window shows
 
     def load_file(self, path: str | Path) -> bool:
         """Load a TIFF / GeoTIFF (or image) file at full resolution with its GeoRef."""
         p = Path(path)
+        mark = self._file_mark(p)
         try:
             with _waiting():
                 rgba, geo = load_tiff_document(p)
@@ -2644,6 +2659,7 @@ class TiffStudioDialog(QtWidgets.QDialog):
             return False
 
         self._scene_model = None
+        self._read_mark, self._put_away = mark, False
         self._source_path = str(p.resolve())
         self._full_rgba = _normalize_rgba(rgba)
         self._full_geo = geo
@@ -2682,6 +2698,7 @@ class TiffStudioDialog(QtWidgets.QDialog):
         # in-scene texture matches its 3D quad vertices 1:1 — prefer the live texture
         # over the uncropped original disk file so a 2nd Apply never squashes pixels.
         use_live_texture = bool(getattr(model, "_tiff_studio_edited", False))
+        mark = self._file_mark(src)
         if not use_live_texture and src and Path(src).is_file():
             try:
                 with _waiting():
@@ -2728,6 +2745,7 @@ class TiffStudioDialog(QtWidgets.QDialog):
 
         self._scene_model = model
         self._source_path = src if loaded_from_disk else ""
+        self._read_mark, self._put_away = (mark if loaded_from_disk else None), False
         self._full_rgba = _normalize_rgba(rgba)
         self._full_geo = geo
         self._crop_box = None

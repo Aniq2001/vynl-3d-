@@ -1,0 +1,217 @@
+"""Doors and windows stay on their wall while they are moved, and go off it with Alt (ui/shape_tools.py, opening_fit.py):
+in Select and in Move, with the key as Qt gives it, and as the view shows it on the way."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtCore import Qt
+from shapely.geometry import box
+
+from postterra_sketchmapper import designs as ds, opening_fit, solid
+from postterra_sketchmapper.loaders import MeshPart
+from test_face_editing import box_model, event, win  # noqa: F401 (win is a fixture)
+from test_more_drawing import look, made, px, said  # noqa: F401 (made is a fixture)
+
+S = (0.0, -1.0, 0.0)
+
+
+@pytest.fixture(params=["movebld", "select"])
+def moving(win, monkeypatch, request):  # noqa: F811
+    """A building with a south wall at y = 0, another one further back, and drag(group, (to, alt), ...): the group
+    pressed on its front and the mouse taken to each *to* (None: kept still) with the Alt key down or up. It gives how
+    far the group was moved each time; the view has to show it there."""
+    prj = win.project
+    prj.add_building(box(0, 0, 8, 5), 3, base_z=0.0)
+    prj.add_building(box(10, 2, 16, 5), 3, base_z=0.0)
+    held, view = {"alt": False}, {}  # view: where the drags are seen from (look)
+    monkeypatch.setattr(QtWidgets.QApplication, "keyboardModifiers",
+                        staticmethod(lambda: Qt.AltModifier if held["alt"] else Qt.NoModifier))
+
+    def window(x=3.0, z=1.0, cut=False):
+        """1 x 1 m, standing 10 cm out of the wall."""
+        name = f"Win{len(prj.groups)}"
+        v, f, _ = solid.Solid.from_prism(box(20, 20, 21, 20.1), 0, 1).triangles()
+        m = prj._add_geo_model(name, [MeshPart(vertices=v, faces=f, color=(9, 9, 9), name=name)], "x")
+        prj.make_component([], [m.id], name, glue="vertical", cut_opening=cut)
+        a, axis = prj.glue_matrix(name, (x, 0, z), S)
+        g = prj.place_component(name, a, glue_axis=axis)
+        prj.move_items([], prj.group_items(g.id)[1], 0, -.1, 0)
+        prj.group(g.id).matrix[1, 3] = 0.0
+        return shown(g)
+
+    def design(key, x=3.0, z=1.5):
+        return shown(ds.place_in_wall(prj, key, prj.buildings[0].id, (x, 0, z), S)[1])
+
+    def shown(g):
+        win._after_model_change()
+        win.plotter.camera.is_set = True  # (else the first drawing turns to a view of its own, in the middle of a drag)
+        return g.id
+
+    def bounds(gid):
+        pts = prj._items_points(*prj.group_items(gid))
+        return pts.min(axis=0), pts.max(axis=0)
+
+    def drag(gid, *steps):
+        win.set_mode("select")
+        win.select_group(gid)
+        look(win, **view)
+        if request.param != "select":
+            win.set_mode(request.param)
+        at, hi = bounds(gid)
+        x, y = px(win, ((at[0] + hi[0]) / 2, at[1], (at[2] + hi[2]) / 2))
+        held["alt"], moves = steps[0][1], []
+        event(win, x, y)
+        assert win._begin_select_move(x, y) if request.param == "select" else win._begin_drag(x, y)
+        for to, alt in steps:
+            if alt != held["alt"]:  # (Qt still says the old thing while the key's own event is handled)
+                kind = QtCore.QEvent.KeyPress if alt else QtCore.QEvent.KeyRelease
+                win._nudge_keys.eventFilter(win.plotter.interactor, QtGui.QKeyEvent(kind, Qt.Key_Alt, Qt.NoModifier))
+                held["alt"] = alt
+            if to is not None:
+                x, y = px(win, to)
+                event(win, x, y)
+                win._drag_update(x, y)
+            assert (set(win._drag["ids"]), set(win._drag["mids"])) == prj.group_items(gid), "the window is what is held"
+            moves.append(bounds(gid)[0] - at)
+            assert np.allclose(win._drag["last"], moves[-1], atol=1e-6)
+            fast = win._drag.get("_gpu_session")
+            if fast is not None and fast.active:
+                assert np.allclose(fast._last_mat[:3, 3], moves[-1], atol=1e-6), "the view shows it somewhere else"
+        win._end_drag()
+        held["alt"] = False
+        return np.array(moves)
+
+    def wall(gid):
+        """(the number of the building it is on, how deep in the wall), or None."""
+        w = opening_fit.wall_of(prj, prj.group(gid))
+        return None if w is None else ([b.id for b in prj.buildings].index(w[0]), round(float(w[2]), 6))
+
+    def undo():
+        prj.undo()
+        win._after_model_change()
+
+    return SimpleNamespace(win=win, prj=prj, window=window, design=design, drag=drag, wall=wall, undo=undo, view=view)
+
+
+def test_a_window_stays_on_its_wall(moving):
+    for gid in (moving.window(), moving.window(5, cut=True), moving.design("window_casement", 1.2)):
+        moves = moving.drag(gid, ((3, -2, 1), False), ((6, 0, 2), False), ((4, -1, 1.5), False), ((3.5, 9, 6), False))
+        assert np.abs(moves[:, 1]).max() < 1e-9 and np.abs(moves).max() > .3
+        assert "along its wall" in said(moving.win) and "hold Alt to move it freely" in said(moving.win)
+        moving.undo()
+
+
+def test_a_window_follows_the_mouse_along_its_wall(moving):
+    """Also one that cuts its opening (its hole goes with it, and the mouse is over the hole), and one in a recess (the
+    mouse is over the recess, then past it)."""
+    for gid, x in ((moving.window(.5), 1), (moving.window(2.7, cut=True), 3.2),
+                   (moving.design("window_casement", 5.8), 5.8)):
+        for alt in (False, True):
+            moves = moving.drag(gid, *(((x + .1 + .15 * i, 0, 1.5 + .05 * i), alt) for i in range(6)))
+            assert np.abs(moves[:, 1]).max() < 1e-6 and moving.wall(gid) == (0, 0)
+            steps = np.diff(moves, axis=0)
+            assert np.allclose(steps, steps[0], atol=.02) and steps[0][0] > .1 and steps[0][2] > .02
+            moving.undo()
+
+
+def test_a_door_is_not_pushed_into_its_own_opening(moving):
+    gid = moving.design("door_panel", 3, 0)
+    moves = moving.drag(gid, *(((3 + .1 * i, 0, 1), True) for i in range(1, 9)))
+    assert np.abs(moves[:, 1]).max() < 1e-6 and np.all(np.diff(moves[:, 0]) > .05) and moving.wall(gid) == (0, 0)
+
+
+def test_alt_moves_a_window_off_its_wall(moving):
+    gid = moving.window()
+    move, = moving.drag(gid, ((3.5, -4, 0), True))  # over open ground
+    assert move[1] < -.5 and moving.wall(gid) is None
+
+
+def test_alt_pressed_and_let_go_in_a_move(moving):
+    """At once, with the mouse still too."""
+    gid = moving.window()
+    moves = moving.drag(gid, ((3.5, -4, 0), False), (None, True), (None, False), ((4, -4, 0), True), ((4, -3, 0), False))
+    assert np.all(moves[[1, 3], 1] < -.5) and np.abs(moves[[0, 2, 4], 1]).max() < 1e-9
+
+
+def test_a_window_held_with_alt_sits_on_another_wall(moving):
+    gid = moving.window()
+    move, = moving.drag(gid, ((13, 2, 1.5), True))
+    assert move[1] == pytest.approx(2, abs=1e-6) and moving.wall(gid) == (1, 0)
+    move, = moving.drag(gid, ((14, 2, 1.5), False))  # and it is glued to that one now
+    assert abs(move[1]) < 1e-9 and move[0] > .3 and moving.wall(gid) == (1, 0)
+
+
+def test_a_window_held_with_alt_over_another_one_is_on_the_wall(moving):
+    gid, _other = moving.window(), moving.window(5.5)
+    move, = moving.drag(gid, ((6, -.1, 1.5), True))
+    assert abs(move[1]) < 1e-6 and move[0] > 2 and moving.wall(gid) == (0, 0)
+
+
+def test_a_window_held_with_alt_does_not_go_behind_what_is_in_front(moving):
+    gid = moving.window()
+    for x, y0, y1 in ((4, -3, -2), (6, -.4, 0)):  # a crate, and one against the wall
+        box_model(moving.prj, box(x, y0, x + 1.5, y1), 0, 2)
+        moving.win._after_model_change()
+        move, = moving.drag(gid, ((x + .7, y0, 1.2), True))
+        assert move[1] == pytest.approx(y0 + .1, abs=.02)
+        moving.undo()
+
+
+def test_a_building_that_is_not_shown_does_not_catch_the_window(moving):
+    prj, gid = moving.prj, moving.window()
+    b = prj.add_building(box(-20, -8, 30, -6), 10, base_z=0.0)
+    prj.add_layer("Off")
+    prj.building(b.id).layer = "Off"
+    prj.set_layer_visible("Off", False)
+    assert b.id in prj.hidden_items()[0]
+    moving.win._after_model_change()
+    move, = moving.drag(gid, ((5, 0, 1.5), True))
+    assert abs(move[1]) < 1e-6 and moving.wall(gid) == (0, 0)
+
+
+def test_seen_from_the_top_a_window_keeps_its_height(moving):
+    """The mouse looks along the wall there: a pixel across it would be metres up or down."""
+    gid = moving.window()
+    moving.view.update(eye=(4, -1, 40), at=(4, -.9, 0))
+    moves = moving.drag(gid, *(((4 + .3 * i, -.1 - .1 * (i % 3), 2), False) for i in range(6)))
+    assert np.abs(moves[:, 1]).max() < 1e-9 and np.abs(moves[:, 2]).max() < .05 and moves[-1][0] > 1
+
+
+def test_a_glued_block_goes_up_its_wall_and_off_it(moving):
+    """A component of drawn blocks only: no model in it."""
+    prj = moving.prj
+    block = prj.add_building(box(3, -.2, 4, 0), 1, base_z=1.0)
+    prj.make_component([block.id], [], "Block", glue="vertical")
+    g = next(g for g in prj.groups if prj.group_items(g.id)[0])
+    moving.win._after_model_change()
+    moving.win.plotter.camera.is_set = True
+    for alt in (False, True):
+        move, = moving.drag(g.id, ((4.5, 0, 2), alt))
+        assert abs(move[1]) < 1e-6 and move[0] > .5 and move[2] > .3 and moving.wall(g.id)[0] == 0
+        moving.undo()
+
+
+def test_a_window_off_its_wall_sits_on_the_wall_it_is_moved_to(moving):
+    gid = moving.window()
+    moving.drag(gid, ((3.5, -4, 0), True))
+    moving.drag(gid, ((5, 0, 1.8), False))
+    assert moving.wall(gid) == (0, 0)
+
+
+def test_alt_with_free_3d_off(moving, monkeypatch):
+    monkeypatch.setattr(moving.win, "_free_3d", False)
+    gid = moving.window()
+    moves = moving.drag(gid, ((3.8, 0, 1.6), True), ((4, 0, 2), True))
+    assert np.abs(moves[:, 1]).max() < 1e-6 and moves[1][2] > .3 and moving.wall(gid) == (0, 0)
+
+
+def test_alt_still_lifts_other_things(moving):
+    crate = box_model(moving.prj, box(3, -4, 4, -3), 0, 1)
+    moving.win._after_model_change()
+    moving.win.plotter.camera.is_set = True
+    g = moving.prj.make_group([], [crate.id])
+    moves = moving.drag(g.id, ((3.5, -4, 2), True), ((5, -4, 1.5), True))
+    assert np.abs(moves[:, :2]).max() < 1e-9 and moves[0][2] > .5

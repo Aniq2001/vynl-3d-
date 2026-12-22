@@ -23,7 +23,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
-from .. import cad
+from .. import cad, opening_fit
 from ..modeling import line_ray_param, ray_plane_z
 from . import glass as gl
 from . import theme as th
@@ -861,12 +861,27 @@ class FreeMoveTools:
                 return None
         return np.asarray(pos, dtype=float)[:3]
 
+    def _freemove_on_wall(self, d: dict, o, ray, n, view_dir) -> np.ndarray | None:
+        """Where the point held of something glued to a wall (normal *n*) goes: it stays under the mouse. None when the
+        drag began looking nearly along the wall (from straight above, say), where a pixel would be metres."""
+        pos, cam = np.asarray(d["pos"], float), self.plotter.camera
+        if "along" not in d:
+            look = view_dir if getattr(cam, "parallel_projection", False) else pos - np.asarray(cam.position, float)
+            d["along"] = abs(float(look @ n)) < 0.25 * float(np.linalg.norm(look))
+        if d["along"]:
+            return None
+        at = opening_fit.on_plane(o, ray, pos, n, 0.1)
+        return pos + (d.get("last") or (0.0, 0.0, 0.0)) if at is None else at  # past the horizon: it stays
+
     def _freemove_drag_update(self, d: dict, x: int, y: int, o, ray, snap) -> str | None:
         """gui._drag_update hook for ``d['kind'] == 'move'``: true 3D move, 3D snap, Alt vertical drag, and axis locks."""
         step = self._snap_step() if hasattr(self, "_snap_step") else 0.0
         axis_lock = self._move_lock(d) if hasattr(self, "_move_lock") else d.get("lock")
         alt_vertical = False
-        if axis_lock is None and self._freemove_alt_held():
+        base = d.get("base") if isinstance(d.get("base"), dict) else {}
+        glue = base.get("glue")  # the wall it slides on; with Alt held it goes off its "wall" (ui/shape_tools.py)
+        off_wall = glue is None and base.get("wall") is not None
+        if axis_lock is None and base.get("wall") is None and self._freemove_alt_held():
             axis_lock = "z"
             alt_vertical = True
 
@@ -879,14 +894,22 @@ class FreeMoveTools:
         locked = self.project.locked_items()[1] if mids and hasattr(self.project, "locked_items") else set()
         has_models = any(m not in locked and not is_photo_ground(self.project.model(m)) for m in mids)
         photo_only = is_only_photo_grounds(self.project, d.get("ids", ()), d.get("mids", ()))
-        free_3d = has_models and bool(d.get("free_3d", self.is_free_3d())) and not in_plan and not photo_only
-        snap_pos = None
-        if free_3d and axis_lock is None:
-            ex_bids = set(d.get("ids", ())) | set((d.get("base") or {}).get("roofs", ()))
-            snap_pos = self._freemove_pick_other_surface(x, y, ex_bids, d.get("mids", ()))
-
+        free_3d = has_models and bool(d.get("free_3d", self.is_free_3d()))
+        if glue is not None or off_wall:  # (a door made of drawn blocks goes up its wall too)
+            free_3d = off_wall or self.is_free_3d()
+        free_3d = free_3d and not in_plan and not photo_only
         cam = self.plotter.camera
         view_dir = np.asarray(cam.focal_point, float) - np.asarray(cam.position, float)
+        snap_pos = None
+        if free_3d and axis_lock is None and glue is not None:
+            snap_pos = self._freemove_on_wall(d, o, ray, glue, view_dir)
+        elif free_3d and axis_lock is None:
+            ex_bids = set(d.get("ids", ())) | set(base.get("roofs", ()))
+            walls = base.get("walls")  # of a door or a window: it goes on the wall there, not in it
+            snap_pos = self._freemove_pick_other_surface(
+                x, y, ex_bids, d.get("mids", ()) if walls is None else {*d["mids"], *walls.hang})
+            on_wall = None if walls is None else walls.under(o, ray, snap_pos)
+            snap_pos = snap_pos if on_wall is None else on_wall
         infer_res = None
         if not free_3d and axis_lock is None and not photo_only and hasattr(self, "_infer_move_snap"):
             hit = ray_plane_z(o, ray, float(d["pos"][2]))
@@ -940,6 +963,8 @@ class FreeMoveTools:
             if getattr(self, "ortho_on", False) and axis_lock is None and snap_pos is None and not free_3d:
                 dx, dy = (dx, 0.0) if abs(dx) >= abs(dy) else (0.0, dy)
 
+        if glue is not None:  # (what is drawn on the way, and a typed distance, go along the wall too)
+            dx, dy, dz = (float(c) for c in opening_fit.along((dx, dy, dz), glue))
         self.project.move_items(d["ids"], d.get("mids", []), dx, dy, dz, checkpoint=False, base=d["base"])
         d["last"] = (dx, dy, dz)
 

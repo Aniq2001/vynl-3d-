@@ -6,12 +6,16 @@ copy has the axis (0, 0, 0): it stays where it is, moves freely and cuts no open
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
-from shapely.geometry import Point, Polygon, box
+from shapely.geometry import MultiPoint, Point, Polygon, box
 
 Z = np.array([0.0, 0.0, 1.0])
 ON_WALL = 0.02  # m: this near a face a thing sits on it
+ON_IT = 0.1  # m: what stands out of a wall no more than this is a part of it (a pipe, a frame)
+IN_WALL = 0.5  # m: what is seen this little behind a wall is the back of an opening in it
+GAP = 1.5  # m: a gap in a wall up to twice this wide or high (a doorway, a window) is an opening in it
 
 
 @dataclass
@@ -245,6 +249,118 @@ def along(delta, normal) -> np.ndarray:
     """A move kept on the face with *normal*."""
     d = np.asarray(delta, float)
     return d - normal * float(d @ normal)
+
+
+def on_plane(o, ray, p, n, least: float = 0.02) -> np.ndarray | None:
+    """Where the mouse's *ray* (from *o*) meets the plane through *p* with the normal *n*; None when it looks away from
+    it or along it (*least*: the sine of the smallest angle to it)."""
+    down = float(ray @ n)
+    t = float((p - o) @ n) / down if abs(down) > least else -1.0
+    return o + ray * t if t > 0 else None
+
+
+class Walls:
+    """Where component copy *g*, held at the point *held*, sits while the mouse moves it: on the wall (or sloping roof)
+    seen under the mouse, when that faces its way. A door's or a window's opening in a wall is a part of it here, the
+    copy's own one too. ``hang``: the models that hang on walls facing that way, which the mouse looks through."""
+
+    def __init__(self, prj, g, held, skip=()):
+        self.prj, self.n, self.at = prj, _out(g), np.array(g.matrix[:3, 3], float)
+        self.held = np.asarray(held, float)
+        self.arm = self.held - self.at
+        self.buildings, self.faces = [b for b in prj.buildings if b.id not in skip], {}
+        self.boxes = np.array([self._box(b) for b in self.buildings]).reshape(-1, 2, 3)
+        self.hang = set()
+        for c in prj.groups:
+            d = prj.definition(c.definition)
+            n = None if d is None or d.glue == "none" else _out(c)
+            if n is not None and n @ self.n > 0.99:
+                self.hang |= set(prj.group_items(c.id)[1])
+
+    @staticmethod
+    def _box(b) -> tuple:
+        x0, y0, x1, y1 = b.polygon.bounds
+        parts = [((x0, y0, b.base_z), (x1, y1, b.roof_z))]
+        parts += [s.bounds for s in (b.solid, getattr(getattr(b, "roof", None), "solid", None)) if s is not None]
+        return np.min([lo for lo, _ in parts], axis=0), np.max([hi for _, hi in parts], axis=0)
+
+    def _under(self, o, ray) -> list:
+        """The buildings the ray may meet."""
+        if not len(self.boxes):
+            return []
+        room = IN_WALL + float(np.linalg.norm(self.arm))
+        slow = np.where(np.abs(ray) < 1e-12, 1e-12, ray)
+        a, b = (self.boxes[:, 0] - room - o) / slow, (self.boxes[:, 1] + room - o) / slow
+        near, far = np.minimum(a, b).max(axis=1), np.maximum(a, b).min(axis=1)
+        return [self.buildings[i] for i in np.flatnonzero((near <= far) & (far > 0))]
+
+    def _faces(self, b) -> list:
+        """[_Face] of building *b* that look the copy's way."""
+        if b.id not in self.faces:
+            s = self.prj.view_solid(b.id)
+            self.faces[b.id] = [_Face(s, int(f), self.at, self.held) for f in np.flatnonzero(s.normals() @ self.n > 0.99)]
+        return self.faces[b.id]
+
+    def under(self, o, ray, seen=None) -> np.ndarray | None:
+        """Where the point held goes for the mouse's *ray* (from *o*), so that the copy is on the wall under it. *seen*:
+        the nearest surface there, None for the sky. None when that is no such wall."""
+        best, holes = None, None
+        for b in self._under(o, ray):
+            for f in self._faces(b):
+                at = on_plane(o, ray, f.p, f.n) if ray @ f.n < 0 else None
+                to = on_plane(o, ray, f.p + f.n * float(self.arm @ f.n), f.n)
+                if at is None or to is None:
+                    continue
+                far, ahead = float((to - o) @ ray), -np.inf if seen is None else float((seen - f.p) @ f.n)
+                if ahead > ON_IT:  # it stands in front of the wall: also of the point held?
+                    on = float((seen - o) @ ray) > min(far, float((at - o) @ ray)) - 0.01 and f.has(f.wall, to)
+                elif ahead >= -ON_WALL:
+                    on = f.has(f.filled, seen)
+                elif ahead >= -IN_WALL:  # the back of an opening
+                    on = f.has(f.filled, at)
+                elif not (on := f.has(f.own, at)) and f.has(f.wall, at):  # a component's hole goes right through
+                    holes = self.prj.component_openings() if holes is None else holes
+                    on = any(f.cut(h, at) for h in holes)
+                if on and (best is None or far < best[0]):
+                    best = far, to
+        return None if best is None else best[1]
+
+
+class _Face:
+    """Face *f* of solid *s* for Walls: the ``wall`` as it is, the same ``filled`` (its doors and windows, up to twice
+    GAP wide or high, are wall too), and ``own``, the gap in it that the copy stands in."""
+
+    def __init__(self, s, f: int, at, held):
+        poly, self.p, self.u, self.v = s.polygon2d(f)
+        self.n, self.wall, self.outer = s.normal(f), poly.buffer(0), Polygon(poly.exterior).buffer(0)
+        self.held = held if abs(float((at - self.p) @ self.n)) <= ON_WALL else None
+
+    @cached_property
+    def filled(self):
+        return self.wall.buffer(GAP, join_style="mitre").buffer(-GAP, join_style="mitre").union(self.wall)
+
+    @cached_property
+    def own(self):
+        gaps = Polygon() if self.held is None else self.outer.union(self.filled).difference(self.wall)
+        return next((g for g in getattr(gaps, "geoms", [gaps]) if self.has(g, self.held)), Polygon()) if gaps else gaps
+
+    def has(self, outline, q) -> bool:
+        return outline.intersects(Point((q - self.p) @ self.u, (q - self.p) @ self.v))
+
+    def cut(self, hole, q) -> bool:
+        """Whether openings.Opening *hole* is cut in this face at *q*."""
+        if abs(float(hole.normal @ self.n)) < 0.99 or abs(float((hole.origin - self.p) @ self.n)) > hole.tolerance:
+            return False
+        flat = np.column_stack([(hole.outline - self.p) @ self.u, (hole.outline - self.p) @ self.v])
+        return self.has(MultiPoint(flat).convex_hull, q)
+
+
+def walls_for(prj, bids, mids, held, skip=()) -> Walls | None:
+    """The Walls for the things when they are one component copy that sticks to walls, on one now or not."""
+    g = group_of(prj, bids, mids)
+    d = None if g is None else prj.definition(g.definition)
+    n = None if d is None or d.glue == "none" else _out(g)
+    return None if n is None or n[2] > 0.95 else Walls(prj, g, held, skip)
 
 
 def unglue(prj, bids, mids) -> int:

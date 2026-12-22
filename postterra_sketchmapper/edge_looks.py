@@ -12,6 +12,8 @@ import re
 
 import numpy as np
 
+from . import depth_order
+
 COLOURS = (("plain", "One colour"), ("tag", "By tag"), ("material", "By material"), ("axis", "By direction"))
 AXIS = np.array([[214, 48, 49], [39, 154, 79], [45, 98, 220]], np.uint8)  # along the red, the green, the blue axis
 PLAIN = {"thick": 1.0, "outline": 0.0, "extend": 0.0, "sketchy": 0, "ends": 0.0, "colour": "plain", "front": None,
@@ -230,6 +232,7 @@ class OutlineActor:
         mapper.SetResolveCoincidentTopologyToPolygonOffset()
         self.actor = vtkActor()
         self.actor.SetMapper(mapper)
+        depth_order.line_on_face(self.actor)
         p = self.actor.GetProperty()
         p.SetLighting(False)
         p.SetColor(*colour)

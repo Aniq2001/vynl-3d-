@@ -5898,8 +5898,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
     @staticmethod
     def _keep_line_on_its_face(actor) -> None:
         """Building lines are drawn only a little nearer to the eye than their faces: VTK's usual 4 units are 40 cm at
-        30 m from the eye, and the edges under a roof showed through its tiles."""
-        actor.GetMapper().SetRelativeCoincidentTopologyLineOffsetParameters(0.0, 3.5)
+        30 m from the eye, and the edges under a roof showed through its tiles (depth_order.py)."""
+        depth_order.line_on_face(actor)
 
     @staticmethod
     def _pull_line_in_front(actor) -> None:

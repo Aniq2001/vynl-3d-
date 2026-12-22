@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 import pyvista as pv
 
-from .. import group_tags, line_erase
+from .. import depth_order, group_tags, line_erase
 
 # the tag's style: (pixels from one dash to the next like it, the parts drawn of each such stretch)
 PATTERNS = {
@@ -114,8 +114,8 @@ class TagDashes:
         k = np.arange(len(a)) * 2
         mesh = pv.PolyData(pts, lines=np.column_stack([np.full(len(a), 2), k, k + 1]).ravel())
         mesh["rgb"] = np.vstack(cols)
-        self.plotter.add_mesh(mesh, scalars="rgb", rgb=True, line_width=2, pickable=False, name="tag_dashes",
-                              reset_camera=False, lighting=False)
+        depth_order.line_on_face(self.plotter.add_mesh(mesh, scalars="rgb", rgb=True, line_width=2, pickable=False,
+                                                       name="tag_dashes", reset_camera=False, lighting=False))
 
     def _tag_dashes_settled(self):
         """The view has come to rest: dashes that are now twice too long or short are made again."""

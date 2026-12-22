@@ -67,7 +67,7 @@ def test_the_wall_edges_under_a_roof_do_not_show_on_it(win, dist):  # noqa: F811
     win.show_outlines.setChecked(True)
     win._after_model_change()
     win._set_selection({b.id}, set())  # the blue lines of a selected building too
-    win._clear_scene()
+    win._render_outlines_now()
     lines = [win.outline_actor, win.highlight_actor]
     assert all(a is not None for a in lines)
     pl = pv.Plotter(off_screen=True, window_size=(900, 700))

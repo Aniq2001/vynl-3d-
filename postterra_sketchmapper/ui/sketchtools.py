@@ -16,7 +16,7 @@ from PySide6.QtCore import Qt
 from shapely.geometry import LineString, Point
 
 from .. import _vtk as vtk
-from .. import cad, line_erase, section_fill
+from .. import cad, depth_order, line_erase, section_fill
 from ..cad import CadInputError
 from ..line_align import classify_line_alignment, solid_face_edge_dirs
 from ..modeling import (SHAPE_NAMES, edge_geometry, hard_corners, line_ray_param, nearest_edge, preset_shape,
@@ -521,8 +521,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         if polys:
             edges = polys[0].merge(polys[1:]) if len(polys) > 1 else polys[0]
             colour = self._edge_colour_hex(self.view_style.outline)
-            self.plotter.add_mesh(edges, color=colour, line_width=1.5, pickable=False, name="style_edges",
-                                  reset_camera=False, lighting=False)
+            depth_order.line_on_face(self.plotter.add_mesh(edges, color=colour, line_width=1.5, pickable=False,
+                                                           name="style_edges", reset_camera=False, lighting=False))
 
     def _style_edged(self, m) -> bool:
         """Are the edges of model *m* drawn now (by _render_style_edges)?"""

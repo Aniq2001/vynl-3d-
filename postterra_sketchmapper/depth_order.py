@@ -15,6 +15,16 @@ PLAIN = PAINTS  # a surface with no paint: behind every paint
 # card's own steps: enough on Intel and NVIDIA from 8 to 80 m, and a few cm at most from there.
 FACTOR, UNITS = 0.05, 0.01
 
+# VTK draws every line 4 of its units nearer the eye than it is: 1.6 m at 110 m, and edges under a roof were drawn on it
+# ("fix the thin outline on the roof too"). The edges of buildings and models take this many back: 0.04 is left, 2 cm at
+# 110 m, and the lines are whole on their own faces (measured from 15 to 250 m on Intel and NVIDIA).
+LINE_BACK = 3.96
+
+
+def line_on_face(actor) -> None:
+    """Draw the lines of *actor* only just in front of the faces they are the edges of."""
+    actor.GetMapper().SetRelativeCoincidentTopologyLineOffsetParameters(0.0, LINE_BACK)
+
 
 def steps_back(i: int, n: int) -> int:
     """How many steps back the paint number *i* of *n* (in the order they were put on) is drawn: the last is nearest."""

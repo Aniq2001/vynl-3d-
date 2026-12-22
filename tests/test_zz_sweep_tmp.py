@@ -19,19 +19,19 @@ def test_sweep(scene):
     win, house, block = scene
     acts = win.model_actors; backs=[round(d.offset(a)[1]/d.UNITS) for a in acts]
     print("backs", backs)
-    # flicker: the shared wall seen from outside, near and far, small and normal near distances
-    rng=np.random.default_rng(1); cams=[]
-    for dist in (8,14,30,70):
-        for near in (.01,.05,.5,2):
-            for k in range(5):
-                a=rng.uniform(-.5,.5); cams.append((at(9+dist*np.sin(a), -dist*np.cos(a), rng.uniform(1.2,3.2)), at(9,0,1.5), near))
-    # see-through: the unpainted roof of a block beside, its far painted wall 0.12 m behind
-    pts2=[at(x, -0.12, 4.0) for x in np.linspace(6.5,11.5,20)]
-    cams2=[(at(9, -dist*.75, 4+dist*.66), at(9,-1,4), near) for dist in (15,40,80,150) for near in (.05,.2,.5)]
-    for F,U in ((.25,2.5),(0,0),(.25,.02),(.1,.02),(.05,.02),(.05,.05),(.02,.02),(.05,.01),(0,.02),(.05,0)):
+    rng=np.random.default_rng(1)
+    import itertools
+    one=[acts[backs.index(0)]] if 0 in backs else []
+    for F,U in ((.25,2.5),(.05,.02),(.05,.01),(.1,.01)):
         for a,b in zip(acts,backs): a.GetMapper().SetRelativeCoincidentTopologyPolygonOffsetParameters(F*b,U*b)
-        c,ren=shots(acts,WALL,cams,None); seen=orange(c).mean()
-        # house roof is painted, so look at the block's plain roof: orange there = the wall behind shows through
-        c2,_=shots(acts,pts2,cams2,None)
-        print(f"F {F} U {U}: painted wall seen {seen*100:.2f}% | wall through plain roof {orange(c2).mean()*100:.1f}%")
+        # truth: plain far behind the paint can't be known, so count speckle: the same view with the order at 0.05/0.5 near
+        rows=[]
+        for dist,near in itertools.product((14,40,80),(.02,.1,.5)):
+            cams2=[(at(9,-dist*.75,4+dist*.66),at(9,-1,4),near)]
+            pts2=[at(x,-0.12,4.0) for x in np.linspace(6.5,11.5,20)]
+            c2,ren=shots(acts,pts2,cams2,None)
+            cams=[(at(9+dist*np.sin(t),-dist*np.cos(t),1.8),at(9,0,1.5),near) for t in (-.35,-.13,.07,.21,.33)]
+            c,_=shots(acts,[p for p in WALL if 7.5<0 or True],cams,None)
+            rows.append(f"d{dist} n{near}: paint {orange(c).mean()*100:.1f} thru {orange(c2).mean()*100:.0f}")
+        print(f"F {F} U {U} |", " | ".join(rows))
     print(ren)

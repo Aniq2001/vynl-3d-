@@ -388,7 +388,7 @@ def render(prj, spec, cam: Camera, rect, hid, plane, dpi: float):
                 actor = pl.add_mesh(mesh, texture=tex, color="white", **how)
             else:
                 actor = pl.add_mesh(mesh, color=tuple(c / 255.0 for c in (o.color or (200, 200, 200))[:3]), **how)
-            depth_order.place(actor, o.back)
+            depth_order.place(actor, o.back, o.reach, by_pixel=True)  # (several samples a pixel, see above)
         _aim(pl.camera, cam, rect)
         pl.renderer.ResetCameraClippingRange()
         img = np.array(pl.screenshot(return_img=True), np.uint8)[..., :3]

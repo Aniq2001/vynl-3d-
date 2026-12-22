@@ -3431,7 +3431,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                 self._style_actor(actor)
                 full = actor.GetMapper().GetInput()
             if inst is None:  # (copies with one mapper are models: never drawn back)
-                depth_order.place(actor, o.back)  # paint in front of a plain wall in the same place: no flicker
+                depth_order.place(actor, o.back, o.reach)  # paint in front of a plain wall in the same place: no flicker
             self.model_actors.append(actor)
             self._model_meta.append((key, full, name, drawn))
             self._model_mids.append(o.model_id)

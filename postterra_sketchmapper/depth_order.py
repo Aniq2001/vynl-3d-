@@ -7,14 +7,15 @@ Only the depth the card compares is moved, never a point of the surface. It stay
 drawn (2, 12) back (gui.render_ground).
 
 A step back is a fraction of a millimetre near the eye, and further away as little as the card can still tell apart.
-VTK's own offset is a step of the card's depth
-number instead, and that is metres of the design when the eye is far away and the near clipping plane is close to it:
-the windows on the far walls of a house were drawn over its roof (the owner's video of 22 December). So :func:`fix`
-changes the line of VTK's program that adds the offset. The two numbers VTK hands to that line for each surface carry
-ours, so it also works where many surfaces share one program (view_shade.py). No Qt."""
+VTK's own offset is a step of the card's depth number instead, and that is metres of the design when the eye is far
+away and the near clipping plane is close to it: the windows on the far walls of a house were drawn over its roof (the
+owner's video of 22 December). So :func:`fix` changes the line of VTK's program that adds the offset. The two numbers
+VTK hands to that line for each surface carry ours, so it also works where many surfaces share one program
+(view_shade.py). No Qt."""
 from __future__ import annotations
 
 PAINTS = 4  # paints take turns at this many depths, nearest first
+PLAIN = PAINTS  # a surface with no paint: behind every paint
 UNITS = 0.01  # VTK's second number for one step back
 ROUND_OFF = 1e-7  # how much of a coordinate the card's 32-bit numbers lose (6e-8), and some to spare
 SMALLEST = 2.4e-7  # and never less than four of the smallest steps of a 24-bit depth
@@ -23,7 +24,7 @@ _VTK = "gl_FragDepth = gl_FragCoord.z + cFactor*cscale + 1.0*cOffset/65000.0;"
 # metres to depth: at d metres from the eye one metre is (1 - depth) / d. gl_FragCoord.w is 1 / d.
 _METRES = f"""if (cFactor > 0.0 && cFactor < {OURS})
   {{
-    float ptStep = cameraParallel == 1 ? 5.0e-7 + 0.02*cFactor
+    float ptStep = cameraParallel == 1 ? 5.0e-7 + 0.1*cFactor
       : (1.0 - gl_FragCoord.z)*(2.5e-4*gl_FragCoord.w + 5.0e-5) + cFactor*gl_FragCoord.w + {SMALLEST};
     gl_FragDepth = gl_FragCoord.z + cOffset/{UNITS}*ptStep;
   }}"""
@@ -32,12 +33,6 @@ _METRES = f"""if (cFactor > 0.0 && cFactor < {OURS})
 def steps_back(i: int, n: int) -> int:
     """How many steps back the paint number *i* of *n* (in the order they were put on) is drawn: the last is nearest."""
     return (n - 1 - i) % PAINTS
-
-
-def plain_back(n: int) -> int:
-    """How many steps back a surface with no paint is drawn in a design with *n* paints: behind every one of them, and
-    not at all when there is none."""
-    return min(n, PAINTS)
 
 
 def fix(prop) -> None:
@@ -52,31 +47,16 @@ def fix(prop) -> None:
     prop.AddFragmentShaderReplacement(_VTK, False, f"{_VTK}\n  {_METRES}", True)
 
 
-def place(actor, back: int) -> None:
-    """Draw *actor* *back* steps behind a surface in the same place."""
+def place(actor, back: int, reach: float = 0.0, by_pixel: bool = False) -> None:
+    """Draw *actor* *back* steps behind a surface in the same place. *reach*: how far from 0,0 the design goes, one
+    number for everything in it, so that a step is as big for each. *by_pixel*: for all surfaces of a view that takes
+    several samples a pixel, also the ones not drawn back: the card then compares one depth a pixel, not one a sample
+    for some and one a pixel for others, which mixed the two walls."""
     mapper = actor.GetMapper()
-    want = [0.0, 0.0]
-    if back:
-        fix(actor.GetShaderProperty())
-        reach = max(1.0, *(abs(v) for v in mapper.GetBounds()))  # (of nothing: 1, -1, ...)
-        want = [min(ROUND_OFF * reach, 0.9 * OURS), UNITS * back]
+    want = [min(ROUND_OFF * max(1.0, reach), 0.9 * OURS), UNITS * back] if back or by_pixel else [0.0, 0.0]
     if offset(actor) != want:
+        fix(actor.GetShaderProperty())
         mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(*want)
-
-
-def kind(actor):
-    """What decides how far back *actor* is drawn: :func:`place`'s steps, or the (factor, units) something else gave."""
-    factor, units = offset(actor)
-    return int(round(units / UNITS)) if 0.0 < factor < OURS else (factor, units)
-
-
-def like(merged, first) -> None:
-    """Draw *merged*, made of surfaces of one :func:`kind`, as far back as its *first*."""
-    back = kind(first)
-    if isinstance(back, int):
-        place(merged, back)  # for its own reach: it is bigger than any one of them
-    else:
-        merged.GetMapper().SetRelativeCoincidentTopologyPolygonOffsetParameters(*back)
 
 
 def offset(actor) -> list:

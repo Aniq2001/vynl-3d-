@@ -376,7 +376,7 @@ class GpuDragSession:
                     else:
                         actor = win.plotter.add_mesh(mesh, color=win._style_colour(o), **common)
                     win._style_actor(actor)
-                    depth_order.place(actor, o.back)
+                    depth_order.place(actor, o.back, o.reach)
                     proxy_actors.append(actor)
                     track(actor)
 

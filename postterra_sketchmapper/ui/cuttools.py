@@ -215,7 +215,6 @@ class LiveBuilding:
         if not shading.get("smooth_shading") and was is not None and was[0] == look \
                 and self.plotter.actors.get(name) is was[1]:  # the same surface in a new shape: only its mesh is new
             was[1].GetMapper().SetInputData(mesh)
-            depth_order.place(was[1], o.back)
             return
         if pictured:
             kept = self.__dict__.setdefault("_model_textures", {})
@@ -226,7 +225,7 @@ class LiveBuilding:
         else:
             actor = self.plotter.add_mesh(mesh, color=self._style_colour(o), **common)
         self._style_actor(actor)
-        depth_order.place(actor, o.back)
+        depth_order.place(actor, o.back, o.reach)
         self._live_kept[name] = (look, actor)
 
 

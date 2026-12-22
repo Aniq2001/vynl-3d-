@@ -243,6 +243,23 @@ def test_twenty_copies_of_a_model_are_exported_with_one_picture(tmp_path):
             assert np.array_equal(pics[0], m.parts[0].image)
 
 
+def test_see_through_copies_in_a_web_page_can_still_be_drawn_farthest_first(tmp_path):
+    """The page sorts whole batches: cut-out trees in one batch would be drawn in the order of the design."""
+    from postterra_sketchmapper import export_nodes, web_export
+    from postterra_sketchmapper.project import Project
+
+    tree = picture(1).convert("RGBA")
+    tree.putalpha(Image.fromarray(np.tri(tree.height, tree.width, dtype=np.uint8) * 255))
+    for look, batches in ((tree, 4), (picture(1), 1)):
+        prj = Project()
+        m = prj.import_model(parts_file(tmp_path / "x.glb", [look]))
+        prj.array_items([], [m.id], 1, 4, 5.0, 0.0)
+        info, _packed = web_export._data(export_nodes.scene_nodes(prj))
+        assert len(info["batches"]) == batches and len(info["pictures"]) == 1
+        assert {b["pic"] for b in info["batches"]} == {0} and {b["mix"] for b in info["batches"]} == {look is tree}
+        assert sorted(s[0] for b in info["batches"] for s in b["spans"]) == [0, 1, 2, 3]
+
+
 # ------------------------------------------------------------------------------------------------ starting
 def test_the_source_text_of_imported_modules_is_not_kept():
     code = ("import postterra_sketchmapper.handoff, linecache\nimport wave, mailbox\n"

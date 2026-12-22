@@ -122,6 +122,24 @@ def test_the_edges_of_a_moved_model_are_kept_once(win):
     assert len(win._edge_cache) == 1
 
 
+def test_build_stages_of_a_closed_design_hides_nothing_in_the_next(win, qapp, tmp_path):
+    """Its pictures for the guide are still being taken when the next design has been read."""
+    from postterra_sketchmapper.project import Project
+    from postterra_sketchmapper.ui import stages_dialog
+
+    win.project.add_building(box(0, 0, 10, 8), 6.0)
+    win.project.save(tmp_path / "a.ptsm")
+    dlg = stages_dialog.open_stages_dialog(win)
+    show, take = dlg._on_apply_phase, dlg._capture_phase_fn
+    win._project_opened(Project.open(tmp_path / "a.ptsm"))
+    drawn = win.model_actors
+    show({"hidden_building_ids": [win.project.buildings[0].id], "hidden_object_ids": []})
+    assert take(1) is None
+    show(None)
+    assert not win.hidden_ids and win.model_actors is drawn
+    closed(qapp)
+
+
 def test_moving_a_model_with_its_own_soften_angle_leaves_the_other_edges_alone(win):
     models = [put(win, pv.Cube(center=(3 * i, 0, 0))) for i in range(4)]
     win.project.soft_models[models[0].id] = 45.0
@@ -402,10 +420,15 @@ def test_the_tif_studio_reads_its_picture_again_when_it_is_opened_again(studio, 
     dlg.show()
     was = dlg._full_rgba.copy()
     assert dlg._full_rgba is not dlg._preview_src_rgba
-    dlg._crop_box = (10, 20, 500, 600)
-    dlg.brightness_slider.setValue(80)  # its preview is still to come when the window closes
     dlg.close()
-    assert dlg._full_rgba is None
+    assert dlg._full_rgba is None  # only looked at
+    dlg.show()
+    assert np.array_equal(dlg._full_rgba, was)
+    dlg._crop_box = (10, 20, 500, 600)
+    dlg.brightness_slider.setValue(80)
+    dlg.export_geotiff(tmp_path / "out.tif")  # its preview is still to come when the window closes
+    dlg.close()
+    assert dlg._full_rgba is None  # the work on it is saved
     wait(qapp, 0.2)
     dlg.show()
     assert np.array_equal(dlg._full_rgba, was) and dlg._crop_box == (10, 20, 500, 600)  # the work goes on
@@ -418,19 +441,52 @@ def test_the_tif_studio_reads_its_picture_again_when_it_is_opened_again(studio, 
     assert wait(qapp, 2, until=lambda: bool(dlg.said)) and "a.tif" in dlg.said[0]
 
 
-def test_the_tif_studio_waits_for_a_file_that_is_away(studio, qapp, tmp_path):
+@pytest.mark.parametrize("happens", ["touched", "gone", "damaged"])
+def test_work_in_the_tif_studio_that_is_not_saved_is_never_lost(studio, qapp, tmp_path, happens):
+    import os
+
+    dlg, f = studio, tmp_path / "a.tif"
+    write_tif(f, 1)
+    assert dlg.load_file(f)
+    dlg.show()
+    was = dlg._full_rgba.copy()
+    dlg.export_geotiff(tmp_path / "out.tif")
+    dlg._crop_box = (10, 20, 500, 600)  # after that
+    dlg._cut_polygons = [("erase", [(50, 50), (90, 50), (90, 90)])]
+    dlg.close()
+    if happens == "touched":  # the same picture, copied back or synced
+        os.utime(f, (1e9, 1e9))
+    elif happens == "gone":
+        f.unlink()
+    else:
+        f.write_bytes(f.read_bytes()[:500])
+    dlg.show()
+    wait(qapp, 0.1)
+    assert np.array_equal(dlg._full_rgba, was) and not dlg.said
+    assert dlg._crop_box == (10, 20, 500, 600) and len(dlg._cut_polygons) == 1
+    dlg.export_geotiff(tmp_path / "again.tif")
+
+
+@pytest.mark.parametrize("happens", ["away", "half written"])
+def test_the_tif_studio_waits_for_a_file_that_is_away(studio, qapp, tmp_path, happens):
     """A USB drive unplugged and plugged in again: the cuts made are still there."""
     dlg, f = studio, tmp_path / "a.tif"
     write_tif(f, 1)
     assert dlg.load_file(f)
     dlg.show()
     dlg._crop_box = (10, 20, 500, 600)
+    dlg.export_geotiff(tmp_path / "out.tif")
     dlg.close()
     f.rename(tmp_path / "b.tif")
+    if happens == "half written":
+        f.write_bytes((tmp_path / "b.tif").read_bytes()[:500])
     dlg.show()
+    assert not dlg.said  # (a box now would come before the window)
     assert wait(qapp, 2, until=lambda: bool(dlg.said)) and dlg._full_rgba is None
+    wait(qapp, 0.1)
+    assert len(dlg.said) == 1 and "again" in dlg.said[0] and "opened anew" not in dlg.said[0]
     dlg.close()
-    (tmp_path / "b.tif").rename(f)
+    (tmp_path / "b.tif").replace(f)
     dlg.show()
     assert dlg._full_rgba is not None and dlg._crop_box == (10, 20, 500, 600) and len(dlg.said) == 1
 

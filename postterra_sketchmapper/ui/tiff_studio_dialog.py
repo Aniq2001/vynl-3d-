@@ -1652,6 +1652,7 @@ class TiffStudioDialog(QtWidgets.QDialog):
         self._full_geo: GeoRef | None = None
         self._read_mark: tuple | None = None  # (time, size) of the file when the picture was read from it
         self._put_away = False  # the picture is not held: this is hidden, or its file was away when it was shown again
+        self._saved_recipe: EditRecipe | None = None  # the work on this picture as it was last saved or applied
         self._preview_src_rgba: np.ndarray | None = None
         self._preview_scale: float = 1.0
         self._last_preview_rgba: np.ndarray | None = None
@@ -2605,12 +2606,20 @@ class TiffStudioDialog(QtWidgets.QDialog):
             s = None
         return None if s is None else (s.st_mtime_ns, s.st_size)
 
+    def _nothing_to_lose(self) -> bool:
+        """Is the work on this picture saved, or is there none?"""
+        now = self.current_recipe()
+        return now == self._saved_recipe or now == EditRecipe(
+            feather_px=now.feather_px, location_locked=now.location_locked)  # (these two alone change nothing)
+
     def hideEvent(self, event: QtGui.QHideEvent) -> None:
         """The closed studio is kept for the next time, but not its full-size picture (hundreds of MB): that is read
-        from its file again then. Not when the file is another one by now (saved over, say) or is not there."""
+        from its file again then. Not when the file is another one by now (saved over, say) or is not there, nor with
+        work that is not saved: something may happen to the file."""
         super().hideEvent(event)
         if (not event.spontaneous() and self._full_rgba is not None and self._full_rgba is not self._preview_src_rgba
-                and self._read_mark is not None and self._read_mark == self._file_mark(self._source_path)):
+                and self._read_mark is not None and self._read_mark == self._file_mark(self._source_path)
+                and self._nothing_to_lose()):
             self._full_rgba = None
             self._put_away = True
 
@@ -2626,23 +2635,23 @@ class TiffStudioDialog(QtWidgets.QDialog):
         """Read the picture that hideEvent let go of again."""
         if not self._put_away:
             return
-        name, now, say = Path(self._source_path).name, self._file_mark(self._source_path), ""
-        if now is None:
-            say = f"{name} is not there now. Your work on it is kept: open the studio again when the file is back."
-        elif now != self._read_mark:  # another picture: what was cut or cropped does not fit it
-            say = f"{name} was changed by another program, so it was opened anew, without the cuts made before."
-            if self._scene_model is not None:
-                self.load_scene_model(self._scene_model)
-            else:
-                self.load_file(self._source_path)
+        path, say = Path(self._source_path), ""
+        mark, worked = self._file_mark(path), self.current_recipe() == self._saved_recipe
+        try:
+            with _waiting():
+                rgba = _normalize_rgba(load_tiff_document(path)[0])
+        except Exception as exc:  # it is away, or still being written
+            say = (f"{path.name} can not be read now. Your work on it is kept: open the studio again when the file is "
+                   f"back.\n\n({exc})")
         else:
-            try:
-                with _waiting():
-                    self._full_rgba = _normalize_rgba(load_tiff_document(Path(self._source_path))[0])
-                self._put_away = False
+            if mark == self._read_mark:
+                self._full_rgba, self._put_away = rgba, False
                 self.render_preview()  # (one that was still to come when this was closed)
-            except Exception as exc:
-                say = f"Could not open {name} again: {exc}"
+            else:  # another picture: what was cut or cropped (and saved) does not fit it
+                del rgba
+                model = self._scene_model
+                if (self.load_file(path) if model is None else self.load_scene_model(model)) and worked:
+                    say = f"{path.name} was changed by another program, so it was opened anew, without the cuts made before."
         self._sync_action_enabled()
         if say:
             QtCore.QTimer.singleShot(0, self, lambda: self._notify_error(say))  # once this window shows
@@ -2659,7 +2668,7 @@ class TiffStudioDialog(QtWidgets.QDialog):
             return False
 
         self._scene_model = None
-        self._read_mark, self._put_away = mark, False
+        self._read_mark, self._put_away, self._saved_recipe = mark, False, None
         self._source_path = str(p.resolve())
         self._full_rgba = _normalize_rgba(rgba)
         self._full_geo = geo
@@ -2745,7 +2754,7 @@ class TiffStudioDialog(QtWidgets.QDialog):
 
         self._scene_model = model
         self._source_path = src if loaded_from_disk else ""
-        self._read_mark, self._put_away = (mark if loaded_from_disk else None), False
+        self._read_mark, self._put_away, self._saved_recipe = (mark if loaded_from_disk else None), False, None
         self._full_rgba = _normalize_rgba(rgba)
         self._full_geo = geo
         self._crop_box = None
@@ -2860,6 +2869,7 @@ class TiffStudioDialog(QtWidgets.QDialog):
                 write_prj=write_prj,
                 flatten_transparent=flatten_transparent,
             )
+        self._saved_recipe = recipe
         return Path(saved), out_geo
 
     def apply_to_scene(self):
@@ -2962,6 +2972,7 @@ class TiffStudioDialog(QtWidgets.QDialog):
                 )
 
             if placed is not None:
+                self._saved_recipe = recipe
                 placed._tiff_studio_edited = True
                 placed._tiff_studio_geo = (
                     edited_geo

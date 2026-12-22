@@ -105,10 +105,13 @@ def open_stages_dialog(win: Any) -> "BuildStagesDialog":
         except RuntimeError:
             pass
 
+    prj = win.project
     base_hidden_b = set(getattr(win, "hidden_ids", set()))
     base_hidden_m = set(getattr(win, "hidden_models", set()))
 
     def _apply_phase(vis: dict[str, Any] | None) -> None:
+        if win.project is not prj:
+            return  # another design was opened meanwhile: its buildings have the same numbers
         if vis is None:
             # Restore baseline visibility
             if hasattr(win, "hidden_ids"):
@@ -127,10 +130,10 @@ def open_stages_dialog(win: Any) -> "BuildStagesDialog":
 
     def _capture_phase(phase: int):
         plotter = getattr(win, "plotter", None)
-        if plotter is None:
+        if plotter is None or win.project is not prj:
             return None
         try:
-            vis = bs.items_for_phase(win.project, phase)
+            vis = bs.items_for_phase(prj, phase)
             _apply_phase(vis)
             QtWidgets.QApplication.processEvents()
             img = plotter.screenshot(return_img=True)
@@ -139,7 +142,7 @@ def open_stages_dialog(win: Any) -> "BuildStagesDialog":
             return None
 
     dlg = BuildStagesDialog(
-        win.project,
+        prj,
         on_apply_phase=_apply_phase,
         capture_phase_fn=_capture_phase,
         parent=win,

@@ -3,6 +3,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from vtkmodules.util.numpy_support import vtk_to_numpy
 
 from postterra_sketchmapper import features
 from postterra_sketchmapper.gui import MainWindow, _world_to_display
@@ -73,7 +74,7 @@ def _matrix(actor):
 
 def _world_points(actor):
     """Where the actor draws its mesh's points."""
-    p = np.asarray(actor.mapper.dataset.points, float)
+    p = vtk_to_numpy(actor.GetMapper().GetInput().GetPoints().GetData()).astype(float)
     m = _matrix(actor)
     return p @ m[:3, :3].T + m[:3, 3]
 

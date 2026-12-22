@@ -46,7 +46,8 @@ _SHADE = """
     if (ptSunny > 0.0 && ptS.x > 0.0 && ptS.y > 0.0 && ptS.x < 1.0 && ptS.y < 1.0) {
       for (int i = 0; i < 4; ++i) {
         vec2 ptO = vec2(i == 0 || i == 2 ? -0.375 : 0.375, i < 2 ? -0.375 : 0.375) / ptMap.x;
-        ptDark += ptS.z - ptMap.y > texture(CARRIER, ptS.xy + ptO).r ? 0.25 : 0.0;
+        float ptQ = dot(texture(CARRIER, ptS.xy + ptO).rgb, vec3(1.0, 1.0 / 255.0, 1.0 / 65025.0));
+        ptDark += ptS.z - ptMap.y > (ptQ > 1.0039 ? 2.0 : ptQ) ? 0.25 : 0.0;  // 2: nothing there (white)
       }
       float ptBase = ptMap.z + ptMap.w * ptEye;
       ptDark *= ptSun.w * (1.0 - ptBase / (ptBase + ptLit * ptSunny));
@@ -121,6 +122,7 @@ class SunMap:
         p.camera.SetClippingRange(1.0, 2.0)
         p.render_window.Render()
         z = _depths(_pixels(p))
+        p.clear_actors()  # the design in one piece, here and on the graphics card: not needed any more
         # in the shade = farther than everything the sun sees round it (3 x 3), as in sun_study: a slanted wall never
         # shades itself, however low the sun
         for axis in (0, 1):
@@ -139,8 +141,14 @@ class SunMap:
         n = self.size
         data = vtkImageData()
         data.SetDimensions(n, n, 1)
-        # three numbers for each pixel: VTK makes 8-bit steps of a picture that has only one
-        data.GetPointData().SetScalars(numpy_to_vtk(np.repeat(z.ravel()[:, None], 3, axis=1), deep=True))
+        # the depth in red, green and blue again, a byte for each, as it was drawn: a quarter of what numbers take
+        k = z.ravel()
+        r = np.minimum(k // 65025, 255)
+        k = k - r * 65025
+        g = np.minimum(k // 255, 255)
+        rgb = np.empty((n * n, 3), np.uint8)
+        rgb[:, 0], rgb[:, 1], rgb[:, 2] = r, g, k - g * 255
+        data.GetPointData().SetScalars(numpy_to_vtk(rgb, deep=True))
         if self.texture is None:
             t = vtkTexture()
             t.SetColorModeToDirectScalars()
@@ -157,13 +165,17 @@ class SunMap:
             except Exception:  # noqa: BLE001
                 pass
             self._plotter = None
+        self.texture = None
 
 
 def _depths(rgb) -> np.ndarray:
-    """sun_study._depths in single numbers (4 times as fast), turned left to right; 2: nothing there."""
-    z = rgb[:, ::-1].reshape(-1, 3).astype(np.float32) @ np.array([1 / 255, 1 / 65025, 1 / 16581375], np.float32)
-    z[z > 1.0039] = 2.0  # white
-    return z.reshape(rgb.shape[:2])
+    """sun_study._depths in whole steps of 1 / 16581375, turned left to right; white (nothing there) is the most."""
+    a = rgb[:, ::-1]
+    k = a[..., 0].astype(np.int32)
+    for i in (1, 2):
+        k *= 255
+        k += a[..., i]
+    return k
 
 
 def actor_mesh(actor, cut: bool = True):

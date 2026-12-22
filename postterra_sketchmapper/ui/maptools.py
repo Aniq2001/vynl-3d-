@@ -994,7 +994,11 @@ class MapTools:
 
     def ask_location(self) -> bool:
         """Show the Location dialog; True when a location was kept."""
-        return self.location_dialog().exec() == QtWidgets.QDialog.Accepted
+        dlg = self.location_dialog()
+        try:
+            return dlg.exec() == QtWidgets.QDialog.Accepted
+        finally:
+            dlg.deleteLater()  # else it stays a hidden child of the window, with its map
 
     # ------------------------------------------------------------------ Find location (button, LOCATE command)
     def find_location(self, text: str = "", models=None) -> QtWidgets.QDialog:
@@ -1045,6 +1049,7 @@ class MapTools:
         dlg.search.selectAll()
         self._find_location_dialog = dlg
         if not getattr(self, "synchronous", False):
+            dlg.finished.connect(dlg.deleteLater)
             dlg.open()
         return dlg
 

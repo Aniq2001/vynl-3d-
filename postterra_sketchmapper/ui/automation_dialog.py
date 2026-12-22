@@ -742,6 +742,7 @@ class SmartAutomationTools:
     def open_smart_automations(self, initial_search: str = "") -> SmartAutomationDialog:
         """Open the Smart Automations Hub dialog."""
         dlg = SmartAutomationDialog(self, parent=self, initial_search=initial_search)
+        dlg.finished.connect(dlg.deleteLater)  # else each one opened stays a hidden child of the window
         if not getattr(self, "synchronous", False):
             dlg.exec()
         return dlg

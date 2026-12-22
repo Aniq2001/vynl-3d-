@@ -13,6 +13,7 @@ from .. import realism, view_shade
 from . import graphics
 
 WAIT_MS = 180
+REST_MS = 30_000  # the shadow is off this long: its hidden window and pictures (hundreds of MB) go
 GLASS_BELOW = 0.7  # more see-through than this: it throws no shadow
 
 
@@ -29,6 +30,7 @@ class SunShadowPart:
     def _rl_shadow_setup(self):
         self._rl_shadow_timer = QtCore.QTimer(self, singleShot=True, interval=WAIT_MS,
                                               timeout=self._rl_shadow_make)
+        self._rl_sun_rest = QtCore.QTimer(self, singleShot=True, interval=REST_MS, timeout=self._rl_sun_drop)
         self._ml_hook("render_shadows", self._rl_render_shadows)
         self._ml_hook("_apply_section", self._rl_after_section)
         self._ml_hook("sync_scene_lighting", self._rl_after_lights)  # the sun switched off ends here
@@ -112,6 +114,8 @@ class SunShadowPart:
         if not self._rl_shadow_wanted():
             self._rl_shadow_timer.stop()
             self._rl_shadow_plain()
+            if self._rl_sun_map is not None and not self._rl_sun_rest.isActive():
+                self._rl_sun_rest.start()  # not at once: on again soon, it is there without waiting
             return
         if self._rl_sun_key is not None and self._rl_sun_key == self._rl_shadow_state():
             self._rl_shadow_show()
@@ -121,6 +125,19 @@ class SunShadowPart:
             self._rl_shadow_make()
         else:
             self._rl_shadow_timer.start()
+
+    def _rl_sun_drop(self):
+        """The sun's hidden window and its picture go."""
+        self._rl_sun_rest.stop()
+        sun, self._rl_sun_map, self._rl_sun_key = self._rl_sun_map, None, None
+        if sun is None:
+            return
+        self._rl_shadow_plain()
+        window = self.plotter.render_window
+        if sun.texture is not None and window is not None:
+            window.MakeCurrent()  # it is on the graphics card for this window
+            sun.texture.ReleaseGraphicsResources(window)
+        sun.close()
 
     def _rl_shadow_plain(self):
         """Only the ground shadow."""
@@ -134,6 +151,7 @@ class SunShadowPart:
             self._shadow_actor.SetVisibility(bool(on))
 
     def _rl_shadow_show(self):
+        self._rl_sun_rest.stop()
         shade = view_shade.of(self)
         shade.set_shadow(self._rl_sun_map, self._sun_vec, self.shadow_settings()["strength"] / 100.0)
         self._rl_ground_shadow(False)

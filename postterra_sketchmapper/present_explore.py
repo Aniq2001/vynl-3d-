@@ -1176,6 +1176,12 @@ def _collider_signature(prj) -> tuple:
     return (hidden, _project_ground_z(prj), b_sig, m_sig)
 
 
+def forget_colliders() -> None:
+    """Walk mode's copies of the design go: Present was left, or another file is opened."""
+    _COLLIDER_CACHE.clear()
+    _TERRAIN_CACHE.clear()
+
+
 def _get_scene_collider(prj) -> SceneCollider:
     pid = id(prj)
     sig = _collider_signature(prj)

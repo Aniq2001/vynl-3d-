@@ -97,6 +97,11 @@ _CACHE: OrderedDict = OrderedDict()
 _CACHE_MAX = 4
 
 
+def forget() -> None:
+    """The designs kept from the last drawings go: another file is opened."""
+    _CACHE.clear()
+
+
 def register_geometry_source(fn: Callable) -> Callable[[], None]:
     _SOURCES.append(fn)
     _CACHE.clear()

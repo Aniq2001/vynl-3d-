@@ -6,6 +6,7 @@ import os
 os.environ.setdefault("QT_API", "pyside6")
 
 import datetime as _dt
+import gc
 import html
 import math
 import sys
@@ -28,6 +29,7 @@ from . import _vtk as vtk
 from . import demo_data
 from . import depth_order
 from . import group_tags  # a group's own tag
+from . import present_explore
 from . import handoff  # files from a second start (dropped on the icon) come to this window
 from .qt_env import set_windows_app_id
 from . import warehouse as wh
@@ -357,7 +359,19 @@ def poly_mesh(vertices, faces, uv=None) -> pv.PolyData:
 
 def make_texture(img: np.ndarray, repeat: bool) -> pv.Texture:
     # no bigger than the graphics quality allows (ui/graphics.py): a 16k photo texture fills a small card's memory
-    tex = pv.Texture(np.ascontiguousarray(graphics.fit_texture(img)))
+    a = np.asarray(graphics.fit_texture(img))
+    if a.ndim == 3 and a.dtype == np.uint8 and a[::-1].flags.c_contiguous:  # loaders.lowest_row_first
+        from vtkmodules.util.numpy_support import numpy_to_vtk
+        from vtkmodules.vtkCommonDataModel import vtkImageData
+
+        image = vtkImageData()
+        image.SetDimensions(a.shape[1], a.shape[0], 1)
+        rows = numpy_to_vtk(a[::-1].reshape(-1, a.shape[2]), deep=False)  # the picture itself, not a second copy
+        rows.SetName("Image")
+        image.GetPointData().SetScalars(rows)
+        tex = pv.Texture(image)
+    else:
+        tex = pv.Texture(np.ascontiguousarray(a))
     tex.repeat = repeat
     tex.interpolate = True
     if repeat:
@@ -366,6 +380,21 @@ def make_texture(img: np.ndarray, repeat: bool) -> pv.Texture:
         except Exception:
             pass
     return tex
+
+
+def send_pictures(plotter, new) -> None:
+    """The big ones of the *new* textures go to the graphics card one by one. Sent all in one frame, the driver keeps an
+    upload buffer for each of them (400 MB for 24 pictures of 2048 x 2048)."""
+    big = [t for t in new if min(t.GetInput().GetDimensions()[:2]) >= 1024]
+    window = plotter.render_window
+    if not big or window is None or window.GetNeverRendered():
+        return
+    window.MakeCurrent()
+    if window.IsCurrent():
+        for t in big:
+            t.Render(plotter.renderer)
+            t.PostRender(plotter.renderer)
+            window.WaitForCompletion()
 
 
 def lines_mesh(polylines) -> pv.PolyData:
@@ -564,6 +593,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self._model_meta = []  # (key, full mesh, name, look) of each of model_actors: what a redraw may keep
         self._model_seq = 0  # model actors get names of their own (a kept actor keeps its name)
         self.sticker_actors = {}
+        self._sticker_textures = {}  # id(picture) -> (picture, its texture)
         self.hidden_ids = set()  # buildings hidden with the scene tree's tick boxes
         self.hidden_roof_ids = set()  # roofs hidden independently with the scene tree's tick boxes
         self._tree_busy = False
@@ -875,6 +905,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self._drag_proxy_cleanup()
         if hasattr(self, "stop_present_explore"):
             self.stop_present_explore(restore_camera=False)
+        present_explore.forget_colliders()
         ov = self.present_overlay
         ov.title_card.cancel_editing()
         ov.hide()
@@ -2878,9 +2909,15 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             if self.statusBar().currentMessage() == getattr(self, "_busy_label", None):
                 self.statusBar().clearMessage()  # "Importing…" must not stay once the work is over
 
+    def _tidy_soon(self):
+        """Free what a long job left behind. Python's own full collection goes by the number of objects, not by their
+        size: a file reader's hundreds of MB, in a few objects that hold each other, could wait for it for hours."""
+        QtCore.QTimer.singleShot(0, self, gc.collect)
+
     def run_task(self, label, fn, on_done):
         if self.synchronous:
             on_done(fn())
+            self._tidy_soon()
             return
         self._busy(True, label)
         task = _Task(fn)
@@ -2896,6 +2933,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                 on_done(result)
             except Exception as e:
                 self.error(str(e), traceback.format_exc())
+            finally:
+                self._tidy_soon()
 
         def fail(msg):
             self._tasks.remove(task)
@@ -3214,6 +3253,21 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             sess.cleanup()
         self._drag_hidden_bids = set()
 
+    def _let_the_old_file_go(self):
+        """What was made from the design that was open and is kept for speed: a big file's copies would stay in memory
+        after it is closed."""
+        self.lod.forget("points")
+        if self.project.points_data is None:
+            self.lod.drop_copies()
+        self._scantool_follow()  # (it remembers which scan its box and checks are of)
+        self._scantool_drop_pickers()
+        self._edge_cache.clear()  # (and the next file's models have the same numbers)
+        present_explore.forget_colliders()
+        drawings = sys.modules.get("postterra_sketchmapper.sheets.scene")  # not loaded only to empty it
+        if drawings is not None:
+            drawings.forget()
+        self._rl_sun_drop()
+
     def _clear_scene(self):
         self._stop_nav_motion()
         self._drag_proxy_cleanup()
@@ -3253,12 +3307,14 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         if hasattr(self, "_infer_reset"):
             self._infer_reset(render=False)
         self.points_actor = self.outline_actor = self.highlight_actor = None
+        self._let_the_old_file_go()
         self.hidden_ids = set()
         self.hidden_roof_ids = set()
         self.model_actors = []
         self.model_objs = []
         self._model_meta = []
         self._model_textures = {}
+        self._sticker_textures = {}
         self._shadow_cache_key = None
         if hasattr(self, "_outline_cache"):
             self._outline_cache.clear()
@@ -3459,6 +3515,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                 self._faded_names.append(name)
         self._model_textures = textures
         shared.done()
+        send_pictures(self.plotter, [tex for k, (_img, tex) in textures.items()
+                                     if k not in kept or kept[k][1] is not tex])
         self._turn_facecam()
         if hasattr(self, "sync_escalator_animations"):
             self.sync_escalator_animations()
@@ -3762,7 +3820,10 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                 or st.model_id in self.hidden_models or st.model_id in hid_m or st.model_id in iso_m):
             return
         mesh = poly_mesh(st.decal.vertices, st.decal.faces, st.decal.uv)
-        actor = self.plotter.add_mesh(mesh, texture=make_texture(st.image, False), color="white",
+        kept = self._sticker_textures  # one texture for all stickers of the same picture
+        if id(st.image) not in kept:
+            kept[id(st.image)] = (st.image, make_texture(st.image, False))  # (it is held: its id is not used again)
+        actor = self.plotter.add_mesh(mesh, texture=kept[id(st.image)][1], color="white",
                                       opacity=st.opacity, pickable=True, name=f"sticker_{key}",
                                       reset_camera=False, ambient=0.3, diffuse=0.8, smooth_shading=False)
         # a facade picture (backdrop) sits a little behind the other stickers on its wall, so they show on top
@@ -3778,6 +3839,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         for a in self.sticker_actors.values():
             self.plotter.remove_actor(a, render=False)
         self.sticker_actors = {}
+        shown = {id(st.image) for st in self.project.stickers}
+        self._sticker_textures = {k: t for k, t in self._sticker_textures.items() if k in shown}
         for st in self.project.stickers:
             self._render_sticker(st, render=False)
         if self._before:  # Present's Before: the buildings without the stickers
@@ -6875,6 +6938,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self.plotter.reset_camera_clipping_range()
         self.plotter.render()
         self.set_mode("rect")
+        self._tidy_soon()
 
     def _sun_params(self):
         return self.sun_lat.value(), self.sun_date.date().dayOfYear(), self.sun_time.value() / 4.0

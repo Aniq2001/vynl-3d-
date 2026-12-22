@@ -354,12 +354,12 @@ def test_the_same_theme_given_again_restyles_nothing(qapp, monkeypatch, _app_as_
     assert len(calls) == 3
 
 
-def test_numpy_starts_with_a_few_blas_threads():
+def test_numpy_starts_with_one_blas_thread():
     code = "import postterra_sketchmapper, os, numpy; print(os.environ['OPENBLAS_NUM_THREADS'])"
     env = {k: v for k, v in os.environ.items() if k != "OPENBLAS_NUM_THREADS"}
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, env=env)
     assert out.returncode == 0, out.stderr
-    assert 1 <= int(out.stdout.split()[-1]) <= 4
+    assert out.stdout.split()[-1] == "1"
     env["OPENBLAS_NUM_THREADS"] = "12"  # set outside the app: kept
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, env=env)
     assert out.stdout.split()[-1] == "12"

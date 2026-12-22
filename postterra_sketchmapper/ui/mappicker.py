@@ -586,6 +586,8 @@ class MapPicker(QtWidgets.QWidget):
         stop = getattr(self.fetcher, "stop", None)
         if stop:
             stop()
+        self._tiles.clear()  # up to 260 pictures: the closed window can live on until Python's next full collection
+        self._frame = None
 
     # ------------------------------------------------------------ geometry
     def _rings_lonlat(self):

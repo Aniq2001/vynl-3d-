@@ -1572,6 +1572,7 @@ class ShowcaseTools:
     def open_showcase_editor(self, bid: int | None = None) -> ShowcaseEditorDialog:
         """Open the Showcase & Property Cards editor dialog and refresh active card on save."""
         dlg = ShowcaseEditorDialog(self.project, bid=bid, parent=self)
+        dlg.finished.connect(dlg.deleteLater)  # else each one opened stays a hidden child of the window
         accepted = dlg.exec() == QtWidgets.QDialog.Accepted
         if (
             accepted

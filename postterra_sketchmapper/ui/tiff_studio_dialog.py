@@ -1650,6 +1650,7 @@ class TiffStudioDialog(QtWidgets.QDialog):
         self._scene_model: Any = None
         self._full_rgba: np.ndarray | None = None
         self._full_geo: GeoRef | None = None
+        self._put_away: tuple | None = None  # (time, size) of the file whose picture is not held while this is hidden
         self._preview_src_rgba: np.ndarray | None = None
         self._preview_scale: float = 1.0
         self._last_preview_rgba: np.ndarray | None = None
@@ -2594,6 +2595,43 @@ class TiffStudioDialog(QtWidgets.QDialog):
             scale_x=float(self._scale_x),
             scale_y=float(self._scale_y),
         )
+
+    def _file_mark(self) -> tuple | None:
+        try:
+            s = Path(self._source_path).stat() if self._source_path else None
+        except OSError:
+            s = None
+        return None if s is None else (s.st_mtime_ns, s.st_size)
+
+    def hideEvent(self, event: QtGui.QHideEvent) -> None:
+        """The closed studio is kept for the next time, but not its full-size picture (hundreds of MB): that is read
+        from its file again then."""
+        super().hideEvent(event)
+        self._put_away = None
+        if (not event.spontaneous() and self._scene_model is None and self._full_rgba is not None
+                and self._full_rgba is not self._preview_src_rgba):
+            self._put_away = self._file_mark()
+            if self._put_away is not None:
+                self._full_rgba = None
+
+    def showEvent(self, event: QtGui.QShowEvent) -> None:
+        self._take_out()
+        super().showEvent(event)
+
+    def _take_out(self) -> None:
+        """Read the picture that hideEvent let go of again."""
+        was, self._put_away = self._put_away, None
+        if was is None or self._full_rgba is not None:
+            return
+        if was != self._file_mark():  # another picture now: what was cut or cropped does not fit it
+            self.load_file(self._source_path)
+        else:
+            try:
+                with _waiting():
+                    self._full_rgba = _normalize_rgba(load_tiff_document(Path(self._source_path))[0])
+            except Exception as exc:
+                self._notify_error(f"Could not open {Path(self._source_path).name} again: {exc}")
+        self._sync_action_enabled()
 
     def load_file(self, path: str | Path) -> bool:
         """Load a TIFF / GeoTIFF (or image) file at full resolution with its GeoRef."""

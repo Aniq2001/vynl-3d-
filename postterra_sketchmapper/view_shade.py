@@ -21,7 +21,7 @@ from vtkmodules.vtkCommonDataModel import vtkImageData
 from vtkmodules.vtkRenderingCore import vtkTexture
 from vtkmodules.vtkRenderingOpenGL2 import vtkOpenGLShaderProperty
 
-from . import wide_lines
+from . import depth_order, wide_lines
 
 MAP = 2048  # pixels each way of the sun's picture
 MAX_TRIANGLES = 2_500_000  # more than this: the simple ground shadow stays
@@ -257,6 +257,7 @@ class ViewShade:
     def _program(self, fog: bool, shade: bool):
         prop = vtkOpenGLShaderProperty()
         wide_lines.fix(prop)  # the lines that share it stay thin near the eye
+        depth_order.fix(prop)  # and a plain wall stays behind a painted one in the same place
         if fog or shade:
             code = "//VTK::TCoord::Impl\n" + _PLACE + (_SHADE.replace("CARRIER", CARRIER) if shade else "") \
                 + (_FOG if fog else "")
@@ -305,6 +306,7 @@ class ViewShade:
                 continue
             if now is not self._prop and now is not self._fog_prop:
                 wide_lines.fix(now)  # its own again when this is off
+                depth_order.fix(now)
                 self._held[key] = (actor, now, lines)
             else:
                 again = True

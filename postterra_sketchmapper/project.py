@@ -5801,7 +5801,7 @@ class Project(GroupOps):
                     obj.back = -1 if key is None else paints.setdefault(key, len(paints))
                     out.append(obj)
         for obj in out:  # walls in the same place: the paint is seen, not a flicker of both
-            obj.back = depth_order.PLAIN if obj.back < 0 else depth_order.steps_back(obj.back, len(paints))
+            obj.back = depth_order.plain_back(len(paints)) if obj.back < 0 else depth_order.steps_back(obj.back, len(paints))
         return out
 
     def _split_mask_by_pbr(self, bm, kname: str, mask, fks, plain: bool) -> list:

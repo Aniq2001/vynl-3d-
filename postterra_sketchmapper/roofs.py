@@ -34,6 +34,7 @@ PARAPET_THICK = 0.2
 RIDGE_SNAP = 0.3
 RIDGED = ("gable", "hip", "pyramid", "mansard", "gambrel", "butterfly", "dutch_gable")  # kinds whose ridge (or valley) can move across
 EDGE_OUT = 0.02  # m: the least a gable end's edge stands out from its wall, so that it can be pulled out again
+CUT_LOST = "A shape cut into the roof doesn't fit there any more, so it is gone · Ctrl+Z brings it back"
 HAND_MADE = "Hand-made roof · pick a type to start again from settings (your hand edits will go)"
 
 
@@ -128,11 +129,12 @@ class RoofPiece:
     def transformed(self, a) -> "RoofPiece":
         """Moved / turned with the building by the 4x4 matrix *a*."""
         a = np.asarray(a, float)
-        outline = orient(shapely.transform(self.outline, lambda xy: xy @ a[:2, :2].T + a[:2, 3]), 1.0)
-        eave = float(a[2, 2] * self.eave + a[2, 3])
-        ridge = tuple(tuple(float(v) for v in (a[:3, :3] @ np.asarray(p, float) + a[:3, 3])) for p in self.spec.ridge)
-        spec = _spec_transformed(replace(self.spec, ridge=ridge), self.outline, outline, a)
-        return RoofPiece(spec, self.solid.transformed(a), outline, eave)
+        return self.set_at(orient(shapely.transform(self.outline, lambda xy: xy @ a[:2, :2].T + a[:2, 3]), 1.0), a)
+
+    def set_at(self, outline: Polygon, a) -> "RoofPiece":
+        """Moved by the 4x4 matrix *a* onto walls whose top is *outline*."""
+        spec = _spec_transformed(self.spec, self.outline, outline, a)
+        return RoofPiece(spec, self.solid.transformed(a), outline, float(a[2, 2] * self.eave + a[2, 3]))
 
     def moved_z(self, dz: float) -> "RoofPiece":
         a = np.eye(4)
@@ -144,7 +146,8 @@ class RoofPiece:
         if solid.zones is None and self.solid.zones:
             solid = solid.with_zones(self.solid.zones)
         was = self.spec.from_kind if self.spec.kind == "custom" else self.spec.kind
-        return RoofPiece(replace(self.spec, kind="custom", from_kind=was), solid, self.outline, self.eave)
+        extra = {k: v for k, v in self.spec.extra.items() if k != "net"}  # (roof_points.py: the roof it was)
+        return RoofPiece(replace(self.spec, kind="custom", from_kind=was, extra=extra), solid, self.outline, self.eave)
 
     def to_dict(self) -> dict:
         return {"spec": self.spec.to_dict(), "solid": self.solid.to_dict(),
@@ -270,9 +273,62 @@ def _cut_into_top(walls: Solid, top: float) -> list:
 # =========================================================================== building a piece
 def build(spec: RoofSpec, outline: Polygon, eave: float) -> RoofPiece:
     """The roof piece *spec* makes on walls whose top is *outline* at *eave* (raises FaceError, with a sentence the
-    user can read, when it can't be made there)."""
+    user can read, when it can't be made there). It is worked out square to the axes (own_frame) and turned back."""
+    way = own_frame(outline)
+    if way is None or spec.kind == "custom":
+        return _made(spec, outline, eave)
+    there, back = way
+    F = in_own_frame(outline, there)
+    piece = _made(_spec_transformed(spec, outline, F, there), F, eave)
+    extra = {**piece.spec.extra, **{k: v for k, v in spec.extra.items() if k in ("addons", "ends", "net")}}
+    kept = replace(piece.spec, turn=spec.turn, flip=spec.flip, ridge=spec.ridge, extra=extra)
+    return RoofPiece(kept, piece.solid.transformed(back), orient(outline, 1.0), float(eave))
+
+
+def _made(spec: RoofSpec, outline: Polygon, eave: float) -> RoofPiece:
     piece = _built(spec, outline, eave)
     return _with_ends(piece) if spec.extra.get("ends") else piece
+
+
+def own_frame(outline: Polygon) -> tuple | None:
+    """(there, back): the 4x4 that sets walls with the top *outline* with their longest side along an axis and their
+    low corner on 0,0 (a side of 6 m is 6 m there, not 5.9999999: a T's arms are as wide as each other), and the one
+    that sets them back; None when they stand so. On a turned house, or far from 0,0, rounding puts points a hair
+    beside the line they are on: roofs could not be made at some angles, and came out wrong at others."""
+    if outline is None or outline.is_empty:
+        return None
+    P = np.asarray(outline.exterior.coords, float)[:, :2]
+    e = np.diff(P, axis=0)
+    x, y = e[int(np.argmax(np.hypot(e[:, 0], e[:, 1])))]
+    t = math.atan2(y, x)
+    t -= round(t / (math.pi / 2)) * (math.pi / 2)
+    mid = (P.min(axis=0) + P.max(axis=0)) / 2
+    if abs(t) < 1e-9 and np.abs(mid).max() < 1e4:
+        return None
+    c, s = math.cos(t), math.sin(t)
+    there, back = np.eye(4), np.eye(4)
+    there[:2, :2], back[:2, :2] = [[c, s], [-s, c]], [[c, -s], [s, c]]
+    Q = (P - mid) @ there[:2, :2].T
+    low = np.array([v[v < v.min() + 1e-6].mean() for v in Q.T])
+    there[:2, 3], back[:2, 3] = -there[:2, :2] @ mid - low, mid + back[:2, :2] @ low
+    return there, back
+
+
+def evened(xy) -> np.ndarray:
+    """Points (n, 2) with the coordinates that are equal but for rounding made equal."""
+    out = np.array(xy, float).reshape(-1, 2)
+    for k in range(2 if len(out) else 0):
+        order = np.argsort(out[:, k], kind="stable")
+        v = out[order, k]
+        start = np.flatnonzero(np.r_[True, np.diff(v) > 1e-6])
+        count = np.diff(np.r_[start, len(v)])
+        out[order, k] = np.round(np.repeat(np.add.reduceat(v, start) / count, count), 7)
+    return out
+
+
+def in_own_frame(outline: Polygon, there) -> Polygon:
+    """*outline* moved by *there* (own_frame)."""
+    return orient(shapely.transform(outline, lambda xy: evened(xy @ there[:2, :2].T + there[:2, 3])), 1.0)
 
 
 # ---- the edge along a gable end (its barge board), pulled out or pushed in on its own with Push/Pull
@@ -489,10 +545,17 @@ def _spec_transformed(spec: RoofSpec, F0: Polygon, F1: Polygon, a) -> RoofSpec:
     steps), so that building it again from its settings gives the same roof."""
     m = np.asarray(a, float)[:2, :2]
     sxy, sz = math.sqrt(abs(float(np.linalg.det(m)))), abs(float(a[2, 2]))
+    if spec.ridge:
+        P = np.asarray(spec.ridge, float) @ np.asarray(a, float)[:3, :3].T + np.asarray(a, float)[:3, 3]
+        spec = replace(spec, ridge=tuple(tuple(map(float, p)) for p in P))
     if spec.extra.get("addons"):
         spec = replace(spec, extra={**spec.extra, "addons": transform_addons(spec.extra["addons"], a)})
     if spec.extra.get("ends"):
         spec = replace(spec, extra={**spec.extra, "ends": _ends_moved(spec.extra["ends"], m)})
+    if spec.extra.get("net"):  # a roof whose corners were moved by hand (roof_points.py)
+        from .roof_points import kept_net
+
+        spec = replace(spec, extra={**spec.extra, "net": kept_net(spec.extra["net"], a)})
     if abs(sxy - 1.0) > 1e-12 or abs(sz - 1.0) > 1e-12:
         sc = lambda v, k: None if v is None else float(v) * k  # noqa: E731
         spec = replace(spec, rise=sc(spec.rise, sz), overhang=sc(spec.overhang, sxy), shift=spec.shift * sxy,

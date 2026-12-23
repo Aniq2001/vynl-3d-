@@ -10,6 +10,8 @@ import numpy as np
 from .sketchup_extras import ARROW_AXES, AXIS_UNITS, AXIS_WORDS, project_to_display
 
 UP_DEGREES = 14.0  # this near the blue axis on the screen is up or down
+STEEP = 0.97  # looked down on steeper than this (the sine: 76 degrees) it only slides level
+ROOF_STEEP = 0.77  # the same for a roof's line (50 degrees): from above it is put where the photo on the roof has it
 SIDE_DEGREES = 7.0  # this near the red or green axis is along it
 EDGE_PX, CORNER_PX = 6.0, 8.0
 FAR = 5000.0
@@ -80,10 +82,18 @@ class EdgeDrags:
         ground = self._edge_on_ground(d)
         if not ground and lz > 1e-3 and size > 1e-6:
             away = abs(float(m @ up)) / (size * lz)
-            if away > np.cos(np.radians(UP_DEGREES)) and abs(float(np.asarray(ray)[2])) < 0.97:
+            down, steep = np.asarray(ray), STEEP
+            if d.get("roof"):  # how the view looks, not this ray: both ends of a ridge go the same way
+                down, steep = ren.GetActiveCamera().GetDirectionOfProjection(), ROOF_STEEP
+            if away > np.cos(np.radians(UP_DEGREES)) and abs(float(down[2])) < steep:
                 return "z"
         p = self._plane_point_n(o, ray, at, (0.0, 0.0, 1.0))
         if p is None or float(np.linalg.norm(p - at)) > FAR:
+            if d.get("roof") and size > 1e-6:  # seen from the side (Front): along the axis the mouse goes
+                xy, _front = project_to_display(ren, np.array([at, at + [1.0, 0, 0], at + [0, 1.0, 0]]))
+                x, y = (abs(float(m @ (v - xy[0]))) for v in xy[1:])
+                if max(x, y) > 1e-3 * size:
+                    return "x" if x >= y else "y"
             return "x" if ground else "z"
         v = p[:2] - at[:2]
         r = float(np.linalg.norm(v))
@@ -114,21 +124,33 @@ class EdgeDrags:
         note = self._edge_meets(d, way, delta)
         if note is not None:
             delta, note = note
-        self.project.move_edge(d["ids"][0], d["a"], d["b"], tuple(delta), checkpoint=False, base=d["base"])
+        self._edge_move(d, delta)
         d["delta"], d["t"] = delta, float(np.linalg.norm(delta))
         if d.get("lock") is not None:
             self._show_lock_line(at, d["lock"])
         return self._edge_words(d) + (note or "") + " · type a distance to make it exact"
 
+    def _edge_move(self, d, delta) -> None:
+        """Move the edge or corner of drag *d* by *delta* from where it was: a building's, or the selected roof's."""
+        move = self.project.move_roof_line if d.get("roof") else self.project.move_edge
+        move(d["ids"][0], d["a"], d["b"], tuple(delta), checkpoint=False, base=d["base"])
+
     def _edge_meets(self, d, way, delta):
         """(move, words) onto a corner or a middle of something else under the mouse, or None."""
         if not getattr(self, "osnap_on", True):
             return None
-        hit = self.pinpoint_pick_3d(*self.plotter.iren.interactor.GetEventPosition(), allow_face=False)
+        self._pp_left_out = frozenset({int(d["ids"][0])})  # its own corners go along: it stuck to where it just was
+        try:
+            hit = self.pinpoint_pick_3d(*self.plotter.iren.interactor.GetEventPosition(), allow_face=False)
+        finally:
+            self._pp_left_out = frozenset()
         if hit is None or hit.kind not in ("endpoint", "midpoint", "center", "intersection", "guide"):
             return None
-        if hit.owner_key is not None and tuple(hit.owner_key)[:2] == ("building", d["ids"][0]):
-            return None
+        if d.get("roof"):  # not onto what the roof hides: the corner of a lower wing, the ground under it
+            b = self.project.building(d["ids"][0])
+            ren = self._renderer_at(*self.plotter.iren.interactor.GetEventPosition())
+            if b is not None and not self._roof_dot_seen(b, np.asarray(hit.point, float), ren):
+                return None
         v = np.asarray(hit.point, float) - np.asarray(d["pos"], float)
         if float(np.linalg.norm(v)) < 1e-6:
             return None
@@ -141,7 +163,7 @@ class EdgeDrags:
 
     @staticmethod
     def _edge_words(d, exactly="") -> str:
-        what = "Point" if d.get("point") else "Edge"
+        what = "Point" if d.get("point") else "Line" if d.get("roof") else "Edge"
         v = np.asarray(d.get("delta", (0.0, 0.0, 0.0)), float)
         size = float(np.linalg.norm(v))
         if np.hypot(v[0], v[1]) < 1e-9:
@@ -163,7 +185,7 @@ class EdgeDrags:
             else:
                 d["sign_way"] = v / size
         delta = d["sign_way"] * float(value)
-        self.project.move_edge(d["ids"][0], d["a"], d["b"], tuple(delta), checkpoint=False, base=d["base"])
+        self._edge_move(d, delta)
         d["delta"], d["t"] = delta, abs(float(value))
         return self._edge_words(d, "exactly ")
 

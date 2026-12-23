@@ -113,7 +113,9 @@ class SizeBoxes:
     def _size_box_press(self, x, y) -> bool:
         """A press on a size label in Move, Rotate or Scale opens its typing field (Select opens it on the click,
         click_at) instead of moving, turning or scaling the building."""
-        if self.click_mode not in LABEL_TOOLS or not self._size_box_click(x, y):
+        if self.click_mode not in LABEL_TOOLS or self._roof_dot_at(x, y, press=True) is not None:
+            return False  # (a corner or a line of the selected roof under a label: it is dragged, ui/roofdots.py)
+        if not self._size_box_click(x, y):
             return False
         self._press_pos = None  # not a click as well: that would draw the labels again and close the field
         return True

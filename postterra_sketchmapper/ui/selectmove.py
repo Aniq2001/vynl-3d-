@@ -85,9 +85,10 @@ class SelectMove:
         self.plotter.interactor.installEventFilter(self._nudge_keys)
 
     def _select_move_alt_lock(self, pressed: bool) -> bool:
-        """Hold Alt during an active Move drag to lock smoothly along vertical Z; release Alt to let go."""
+        """Hold Alt during an active Move drag (or that of a roof's corner or line) to lock smoothly along vertical Z;
+        release Alt to let go."""
         d = getattr(self, "_drag", None)
-        if d is None or d.get("kind") != "move":
+        if d is None or not (d.get("kind") == "move" or d.get("kind") == "edge" and d.get("roof")):
             return False
         if pressed:
             if d.get("lock") is not None:
@@ -113,11 +114,17 @@ class SelectMove:
         """gui._on_left_press (Select): a press on something already selected may become a move of the selection."""
         if self.click_mode != "select" or getattr(self, "is_presenting", False):
             return False
-        if getattr(self, "_size_boxes", None) and self._size_box_at(x, y) is not None:
-            return False  # a press on a size box is for typing the size (ui/sizeboxes.py), not for moving
         bids, mids = self._selection()
         if not bids and not mids:
             return False
+        dot = None
+        if getattr(self, "selected_roof", None) is not None:
+            dot = self._roof_dot_at(x, y, press=True)  # a corner or a line of the selected roof (ui/roofdots.py)
+        if dot is None and getattr(self, "_size_boxes", None) and self._size_box_at(x, y) is not None:
+            return False  # a press on a size box is for typing the size (ui/sizeboxes.py), not for moving
+        if dot is not None:  # (also under a size box: a click there still types the size)
+            self._drag = {"kind": "selmove", "press": (x, y), "pos": dot[2], "alt": _alt_held(self), "roof_dot": dot}
+            return True
         hit = self._model_hit(x, y)
         if hit is None:
             return False
@@ -138,6 +145,9 @@ class SelectMove:
         px, py = d["press"]
         if abs(x - px) + abs(y - py) <= SELECT_MOVE_PX:
             return
+        dot = d.get("roof_dot")
+        if dot is not None and self._roof_dot_drag(dot, up=bool(d.get("alt")) or _alt_held(self)):
+            return self._drag_update(x, y)
         bids, mids = self._selection()
         locked = self.project.locked_items() if hasattr(self.project, "locked_items") else (set(), set())
         if set(bids) & set(locked[0]) or set(mids) & set(locked[1]):

@@ -243,6 +243,7 @@ def test_a_press_on_the_selection_becomes_a_move_only_when_the_mouse_goes():
     updates = []
     host = SimpleNamespace(click_mode="select", project=prj, _drag=None, hint=None)
     host._selection = lambda: ([a.id], [])
+    host._roof_dot_at = lambda x, y, press=False: None  # (no roof selected on its own)
     host._model_hit = lambda x, y: hits["a" if x < 100 else "b"]
     host._hint = lambda msg: setattr(host, "hint", msg)
     host._drag_update = lambda x, y: updates.append((x, y))

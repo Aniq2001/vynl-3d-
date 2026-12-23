@@ -256,6 +256,26 @@ class _Hanging(list):
                                                 & (c[1] <= b[:, 3]))]
 
 
+def _uncracked(p):
+    """*p* without the holes that are no more than a crack: pieces joined a hair apart leave one."""
+    if not isinstance(p, Polygon) or all(Polygon(r).area > 1e-6 for r in p.interiors):
+        return p
+    return Polygon(p.exterior, [r for r in p.interiors if Polygon(r).area > 1e-6])
+
+
+def _on_shared_points(polys: list, tol: float = 2e-5) -> list:
+    """The outlines of *polys*, with corners that are the same but for rounding made one, also where another polygon's
+    corner lies on an edge. (Two slopes of a roof met at points a ten-millionth of a metre apart: the edge between them
+    was then two edges, and the roof came out open or with a corner at the wrong height.) The first ones stay."""
+    P = np.array(list(dict.fromkeys(map(tuple, shapely.get_coordinates(polys).tolist()))))
+    kept, gone = [], np.zeros(len(P), bool)
+    for i, p in enumerate(P):
+        if not gone[i]:
+            kept.append(p)
+            gone |= np.hypot(*(P - p).T) <= tol
+    return [shapely.snap(p.boundary, shapely.MultiPoint(kept), tol) for p in polys]
+
+
 class Solid:
     __slots__ = ("vertices", "faces", "zones", "_memo", "marks")
 
@@ -445,6 +465,26 @@ class Solid:
         fine, as in from_facets). Where neighbouring pieces meet at different heights, on top or underneath, a
         vertical face joins them (a roof's gable over its wall, the edge of its overhang); round the region's edge
         the sides go from the bottom up to the top. Raises FaceError when the bottom comes up through the top."""
+        found, said = [], None
+        region = _uncracked(region)
+        top, bottom = ([(p if p is None else _uncracked(p), abc) for p, abc in pieces] for pieces in (top, bottom))
+        for shared in (False, True):  # (on a few crooked plans in a thousand only the second way comes out whole)
+            try:
+                s, whole = cls._from_layers(region, top, bottom, step, shared)
+            except FaceError as e:
+                said = said or e
+                continue
+            if whole and s.is_closed():
+                return s
+            found.append(s)
+        if not found:
+            raise said
+        return next((s for s in found if s.is_closed()), found[0])
+
+    @classmethod
+    def _from_layers(cls, region: Polygon, top, bottom, step: float, shared: bool) -> tuple:
+        """from_layers, and whether all pieces met their neighbours (else there are walls inside the solid). *shared*:
+        corners that are the same but for rounding are made one first."""
         rg = orient(region, 1.0)
         layers = []
         for pieces in (top, bottom):
@@ -452,7 +492,8 @@ class Solid:
             if not shapes:
                 raise FaceError("The roof has no faces.")
             layers.append(shapes)
-        lines = shapely.union_all([rg.boundary] + [p.boundary for shapes in layers for p, _ in shapes])
+        outlines = [rg] + [p for shapes in layers for p, _ in shapes]
+        lines = shapely.union_all(_on_shared_points(outlines) if shared else [p.boundary for p in outlines])
         cells = [orient(g, 1.0) for g in shapely.get_parts(shapely.polygonize(shapely.get_parts(lines)))
                  if g.area > 1e-8 and rg.contains(g.representative_point())]
         if rg.is_empty or not cells:
@@ -537,6 +578,8 @@ class Solid:
                 xy = np.asarray(ring.coords)[:-1, :2]
                 for i in range(len(xy)):
                     edges[(key(*xy[i]), key(*xy[(i + 1) % len(xy)]))] = own
+        ends = [(np.add(p, q) / 2.0) for p, q in edges if (q, p) not in edges]
+        whole = float(shapely.distance(rg.boundary, shapely.points(np.array(ends))).max()) < 1e-4
         for (p, q), (ta, ba) in edges.items():
             other = edges.get((q, p))
             if other is None:  # the region's edge: a side from the bottom up to the top
@@ -563,7 +606,7 @@ class Solid:
                                 for x, y in xy]
                         loops.append(loop if up else loop[::-1])
                     faces.append(loops)
-        return cls._cleaned(V, faces, drop_degenerate=True).merged_coplanar()
+        return cls._cleaned(V, faces, drop_degenerate=True).merged_coplanar(), whole
 
     def merged_coplanar(self, angle_deg: float = 0.5, dist: float = 1e-3, only=None, pairs=None) -> "Solid":
         """Neighbouring faces on one plane become one face, as when SketchUp erases the edge between them: a gable
@@ -617,7 +660,11 @@ class Solid:
                          for loop in self.faces[f]]
                 polys.append(Polygon(rings[0], rings[1:]))
             new = []
-            for part in _polygons(shapely.union_all(polys), 1e-12):
+            try:
+                joined = shapely.union_all(polys)
+            except shapely.errors.GEOSException:  # (one a hair wide folds over itself)
+                joined = shapely.union_all(shapely.make_valid(polys))
+            for part in _polygons(joined, 1e-12):
                 part = orient(part, 1.0)
                 loops = []
                 for ring in [part.exterior, *part.interiors]:
@@ -1627,11 +1674,30 @@ class Solid:
             if not set(ids) & {i for loop in face for i in loop} or moved._planar(f):
                 faces.append(face)
                 continue
-            _v, tris, owner = Solid(V, [face]).triangles()
-            faces += [[list(t)] for t in tris]
+            faces += [[list(t)] for t in self._bent(f, V)]
         out = Solid._cleaned(V, faces, drop_degenerate=True)
         out._check("move it that far")
         return out
+
+    def _bent(self, f: int, V) -> list:
+        """Face *f*, bent by its corners' new places *V*, cut into triangles between its corners. FaceError when it would
+        cross itself."""
+        _v, tris, _owner = Solid(V, [self.faces[f]]).triangles()
+        if len(tris) and int(tris.max()) < len(V):
+            return tris.tolist()
+        poly, o, u, v = self.polygon2d(f)  # it crosses itself as seen square to its new way: as seen the old way
+        ids = [i for loop in self.faces[f] for i in loop]
+        xy = np.column_stack([(V[ids] - o) @ u, (V[ids] - o) @ v])
+        ends = np.cumsum([len(loop) for loop in self.faces[f]])
+        rings = np.split(xy, ends[:-1])
+        bent = Polygon(rings[0], rings[1:])
+        if bent.is_valid and bent.area > 1e-9 and bent.exterior.is_ccw == poly.exterior.is_ccw:
+            from .outlines import triangulate_polygon
+
+            out = [[ids[int(np.argmin(np.hypot(*(xy - p).T)))] for p in t] for t in triangulate_polygon(bent)]
+            if all(len(set(t)) == 3 for t in out):
+                return out
+        raise FaceError("Can't move it that far: faces would pass through each other.")
 
     def scaled_z(self, base: float, factor: float) -> "Solid":
         k = float(factor)

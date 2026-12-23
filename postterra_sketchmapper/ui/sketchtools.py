@@ -876,7 +876,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             vtk_planes.append(p)
         actors = [*self.model_actors, *self.sticker_actors.values(), self.points_actor, self.outline_actor,
                   self.highlight_actor, self.plotter.actors.get("style_edges"), self.plotter.actors.get("back_edges"),
-                  self.plotter.actors.get("tag_dashes")]
+                  self.plotter.actors.get("tag_dashes"), *self._roof_dot_actors()]
         for a in actors:
             if a is None:
                 continue

@@ -234,6 +234,7 @@ class SurfaceTexture:
     # from the face's metres (s, t) in the building's own frame (Building.tex_frame), so moving, turning or copying
     # the building keeps the same picture. None: tiled in world metres, as before.
     pinned: tuple | None = None
+    cut: tuple | None = None  # where on the map a roof's photo of its place was cut (map_piece.place_of)
 
 
 def _subset(V, F, mask):
@@ -2420,6 +2421,7 @@ class Project(GroupOps):
                     src_ft = base_ft.get(b0.id) if b0.id in base_ft else self.building_face_textures.get(b0.id)
                     if src_ft:
                         self._migrate_face_textures(b0, nb, source_textures=src_ft, target_id=b0.id)
+                        self._roof_photo_stays(b0, nb, src_ft)
                         self._sync_merged_face_textures(b0.id)
         for i, (c, n) in base["stickers"].items():
             if i < len(self.stickers):
@@ -2501,7 +2503,7 @@ class Project(GroupOps):
                         from . import roofs
 
                         F, eave = roofs.walls_top(nb.solid, nb.polygon, nb.roof_z, near=(_b0.roof.outline, _b0.roof.eave))
-                        return replace(_b0.roof, solid=_rs, outline=F, eave=eave)
+                        return replace(_b0.roof.with_solid(_rs), outline=F, eave=eave)
         if checkpoint:
             self.checkpoint()
         seg = shapely.LineString([p, q])
@@ -2675,7 +2677,9 @@ class Project(GroupOps):
             self.checkpoint()
         self.buildings = [nb if b.id == bid else b for b in self.buildings]
         src_ft = base.get("face_textures", {}).get(bid) if base else None
+        old = self.building_face_textures.get(bid) if src_ft is None else src_ft
         self._migrate_face_textures(b0, nb, source_textures=src_ft)
+        self._roof_photo_stays(b0, nb, old)
         self._sync_merged_face_textures(bid)
         self._rebuild()
         if roof_note:
@@ -2708,16 +2712,35 @@ class Project(GroupOps):
         return replace(nb, roof=roofs.RoofPiece(roofs.RoofSpec("custom"), lid, F, eave))
 
     def _put_roof(self, b0: Building, nb: Building, checkpoint: bool, note: str = "",
-                  source_textures: dict | None = None) -> Building:
+                  source_textures: dict | None = None, faces: dict | None = None) -> Building:
+        """*faces*: {face of the new roof: the face of the old one it was}, where that is known: its paint goes along."""
         if checkpoint:
             self.checkpoint()
         self.buildings = [nb if b.id == b0.id else b for b in self.buildings]
+        old = self.building_face_textures.get(b0.id, {}) if source_textures is None else source_textures
         self._migrate_face_textures(b0, nb, source_textures=source_textures)
+        if faces and old:
+            slot = dict(self.building_face_textures.get(b0.id, {}))
+            for f, was in faces.items():
+                slot.pop(f"roof_solid:{f}", None)
+                if f"roof_solid:{was}" in old:
+                    slot[f"roof_solid:{f}"] = old[f"roof_solid:{was}"]
+            self.building_face_textures[b0.id] = slot
+            if not slot:
+                self.building_face_textures.pop(b0.id)
+        self._roof_photo_stays(b0, nb, old)
         self._sync_merged_face_textures(b0.id)
         self._rebuild()
         if note:
             self.last_roof_note = note
         return self.building(b0.id)
+
+    def _roof_photo_stays(self, b0: Building, nb: Building, old: dict | None) -> None:
+        """The map's photo on the roof of *b0*, which had the pictures *old*, stays in its place on *nb*'s."""
+        if old and b0.roof is not None and nb.roof is not None and nb.roof.solid is not b0.roof.solid:
+            from .roof_photo import keep_in_place
+
+            keep_in_place(self, b0, old, b0.id)
 
     def _roof_from(self, b: Building, spec) -> tuple:
         """(piece, kept, lost): the roof *spec* makes on *b*'s walls, the cuts in *b*'s old roof piece made in it
@@ -2781,7 +2804,7 @@ class Project(GroupOps):
 
         b0 = self._roof_target(bid, base)
         piece, kept, lost = self._roof_from(b0, self._changed_spec(b0, settings))
-        out = self._put_roof(b0, replace(b0, roof=piece), checkpoint)
+        out = self._put_roof(b0, replace(b0, roof=piece), checkpoint, source_textures=self._paint_of(base, b0.id))
         self.last_recut = (kept, lost)
         return out
 
@@ -2827,7 +2850,27 @@ class Project(GroupOps):
         if b1.roof is None:
             raise ValueError(f"Building #{b0.id} has no roof piece.")
         piece = b1.roof.with_solid(fn(b1.roof.solid))
-        return self._put_roof(b0, replace(b1, roof=piece), checkpoint)
+        return self._put_roof(b0, replace(b1, roof=piece), checkpoint, source_textures=self._paint_of(base, b0.id))
+
+    @staticmethod
+    def _paint_of(base, bid: int) -> dict | None:
+        """The pictures on building *bid*'s faces in *base* (building_pose); None without a base."""
+        return None if base is None else dict((base.get("face_textures") or {}).get(bid) or {})
+
+    def move_roof_line(self, bid: int, a, b, delta, checkpoint: bool = True, base=None, add: bool = False) -> Building:
+        """Move a corner (*a* and *b* the same point) or the line from *a* to *b* of building *bid*'s roof by *delta*
+        (x, y, z), whatever type of roof it is: the slopes next to it follow, one that bends is folded, and the roof
+        keeps its thickness, paint, dormers and cuts (roof_points.py). With *add*, a point of a slope that is no corner
+        becomes one. The roof is hand-made then. One undo step; FaceError when it can't go there."""
+        from . import roof_points, roofs
+
+        b0, b1 = self._roof_piece(bid, base)
+        piece = roof_points.moved(b1.roof, a, b, delta, add)
+        paint = self._paint_of(base, b0.id)
+        now = self.building_face_textures.get(b0.id, {}) if paint is None else paint
+        lost = len(b1.roof.solid.zones or ()) - len(piece.solid.zones or ())
+        return self._put_roof(b0, self._with_roof(b1, piece), checkpoint, roofs.CUT_LOST if lost > 0 else "", paint,
+                              faces=roof_points.came_from(b1.roof, piece) if now and b1 is b0 else None)
 
     # ------------------------------------------------------------------ a roof of its own: free or locked (roof_alone.py)
     def _roof_piece(self, bid: int, base=None) -> tuple:
@@ -2901,7 +2944,7 @@ class Project(GroupOps):
         b = self.building(int(bid))
         if b is None or b.roof is None:
             raise ValueError(f"Building #{bid} has no roof piece.")
-        return {"roofs": {b.id: replace(b)}}
+        return {"roofs": {b.id: replace(b)}, "face_textures": {b.id: dict(self.building_face_textures.get(b.id, {}))}}
 
     # ------------------------------------------------------------------ which piece a face is in (roofs.py)
     def mark_edge(self, bid: int, a, b, kind, checkpoint: bool = True):
@@ -3327,7 +3370,7 @@ class Project(GroupOps):
         F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z, near=(b0.roof.outline, b0.roof.eave))
         rs = self.pushed_face(b0.roof.solid, roof_point, normal, distance)
         src_ft = base.get("face_textures", {}).get(b0.id) if base else None
-        return self._put_roof(b0, replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave)), checkpoint,
+        return self._put_roof(b0, replace(nb, roof=replace(b0.roof.with_solid(rs), outline=F, eave=eave)), checkpoint,
                               source_textures=src_ft)
 
     @staticmethod
@@ -3397,7 +3440,7 @@ class Project(GroupOps):
                     nb = _with_solid(b0, walls)
                     F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z, near=(b0.roof.outline, b0.roof.eave))
                     rs = self.pushed_face(b0.roof.solid, rpt, rn, distance)
-                    nb = replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave))
+                    nb = replace(nb, roof=replace(b0.roof.with_solid(rs), outline=F, eave=eave))
                     bm = extrude_buildings([nb])
                     return bm.vertices, bm.faces, bm.kinds, roofs.whole(nb)
             walls = self.pushed_face(_solid_of(b0), point, normal, distance, soft, copy)
@@ -3418,7 +3461,7 @@ class Project(GroupOps):
             nb = _with_solid(b0, walls)
             F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z, near=(b0.roof.outline, b0.roof.eave))
             rs = self.pushed_face(b0.roof.solid, point, n, distance)
-            nb = replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave))
+            nb = replace(nb, roof=replace(b0.roof.with_solid(rs), outline=F, eave=eave))
         bm = extrude_buildings([nb])
         return bm.vertices, bm.faces, bm.kinds, roofs.whole(nb)
 
@@ -3638,7 +3681,7 @@ class Project(GroupOps):
         b0 = self._roof_target(bid, base)
         if (b0.roof is not None and ids_of(b0.roof.solid, False) is not None
                 and ids_of(_solid_of(b0), False) is None):
-            return self.roof_face_edit(bid, lambda s: edge_moves.moved(s, ids_of(s), delta), checkpoint, base)
+            return self.move_roof_line(bid, a, b, delta, checkpoint, base)
         return self._face_edit(bid, lambda s: edge_moves.moved(s, ids_of(s), delta), checkpoint, base)
 
     def make_block(self, bid: int):
@@ -4542,7 +4585,11 @@ class Project(GroupOps):
             for i, b in enumerate(self.buildings):
                 b0 = base["roofs"].get(b.id)
                 if b0 is not None and b0.roof is not None and b.id not in lb:
-                    self.buildings[i] = self._with_roof(b, roof_alone.transformed(b0.roof, a))
+                    self.buildings[i] = nb = self._with_roof(b, roof_alone.transformed(b0.roof, a))
+                    paint = base.get("face_textures", {}).get(b.id)
+                    if paint:
+                        self.building_face_textures[b.id] = dict(paint)
+                        self._roof_photo_stays(b0, nb, paint)
                     moved_buildings = True
         cutting = False
         for gid, matrix in base.get("groups", {}).items():
@@ -4893,7 +4940,9 @@ class Project(GroupOps):
             if nb is not b:
                 self.buildings[i] = nb
                 if nb.roof is not b.roof and b.id in self.building_face_textures:
+                    old = self.building_face_textures[b.id]
                     self._migrate_face_textures(b, nb)
+                    self._roof_photo_stays(b, nb, old)
                     self._sync_merged_face_textures(nb.id)
 
     def build_3d(self):
@@ -5521,12 +5570,16 @@ class Project(GroupOps):
         migrated: dict[str, SurfaceTexture] = {}
         matched_old: set[str] = set()
         unmatched_new: list = []
+
+        def edge_of(slope, n, roof) -> bool:  # the upright edge of a roof looks much the way its steep slope did
+            return bool(roof) and abs(float(n[2])) < 0.05 and float(slope[2]) > 0.15
+
         for rec in new_recs:
             nfk, nk, nn, nc, nlo, nhi, nroof = rec
             # Fast exact-key match when geometry family, kind, and normal stayed the same
             same = old_by_key.get(nfk)
             if (same is not None and nfk in old_map and same[6] == nroof and same[1] == nk
-                    and float(np.dot(same[2], nn)) > 0.96
+                    and float(np.dot(same[2], nn)) > 0.96 and not edge_of(same[2], nn, nroof)
                     and abs(float(np.dot(nc - same[3], same[2]))) <= 0.15):
                 migrated[nfk] = old_map[nfk]
                 matched_old.add(nfk)
@@ -5535,7 +5588,7 @@ class Project(GroupOps):
             for ofk, ok, on, oc, olo, ohi, oroof, otex in painted_old:
                 if oroof != nroof or ok != nk:
                     continue
-                if float(np.dot(on, nn)) <= 0.96:
+                if float(np.dot(on, nn)) <= 0.96 or edge_of(on, nn, nroof):
                     continue
                 pdist = abs(float(np.dot(nc - oc, on)))
                 if pdist > 0.15:
@@ -5558,7 +5611,7 @@ class Project(GroupOps):
                 nfk, nk, nn, nc, _nlo, _nhi, nroof = rec
                 best = None
                 for ofk, ok, on, oc, olo, ohi, oroof, otex in remaining_old:
-                    if oroof != nroof or ok != nk or float(np.dot(on, nn)) <= 0.96:
+                    if oroof != nroof or ok != nk or float(np.dot(on, nn)) <= 0.96 or edge_of(on, nn, nroof):
                         continue
                     proj = nc - float(np.dot(nc - oc, on)) * on
                     if not (np.all(proj >= olo - 0.15) and np.all(proj <= ohi + 0.15)):
@@ -5576,12 +5629,16 @@ class Project(GroupOps):
             # Third pass (refitted roof slopes/faces whose bbox shifted further than 0.15 m when walls resized)
             remaining_roof = [row for row in painted_old if row[0] not in matched_old and row[6]]
             if remaining_roof and still_unmatched:
+                def looks_the_same_way(p, q) -> bool:  # two slopes, the one steeper than the other
+                    a, b = (float(np.hypot(v[0], v[1])) for v in (p, q))
+                    return min(p[2], q[2], a, b) > 0.05 and float(p[:2] @ q[:2]) > 0.98 * a * b
                 for nfk, nk, nn, nc, _nlo, _nhi, nroof in still_unmatched:
                     if not nroof:
                         continue
                     best = None
                     for ofk, ok, on, oc, _olo, _ohi, _oroof, otex in remaining_roof:
-                        if ok != nk or float(np.dot(on, nn)) <= 0.98:
+                        if ok != nk or edge_of(on, nn, True) or (
+                                float(np.dot(on, nn)) <= 0.98 and not looks_the_same_way(on, nn)):
                             continue
                         score = float(np.linalg.norm(nc - oc))
                         if best is None or score < best[0]:

@@ -29,7 +29,7 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtCore import Qt
 
-from .. import roof_complex, roof_manual, roofs
+from .. import roof_complex, roof_manual, roof_points, roofs
 from ..roofs import RoofSpec
 from ..solid import FaceError
 from . import motion, store
@@ -1397,14 +1397,17 @@ class RoofTools(LiveBuilding, RoofManualTools):
                              pickable=False, reset_camera=False, lighting=False)
         plotter.render()
 
-    def _roof_commit_piece(self, b0, b1, piece, message: str, *, checkpoint: bool = True):
-        """Commit an updated RoofPiece *piece* on building *b0*/*b1* in one undo step (or amend when checkpoint=False)."""
+    def _roof_commit_piece(self, b0, b1, piece, message: str, *, checkpoint: bool = True, folded=None):
+        """Commit an updated RoofPiece *piece* on building *b0*/*b1* in one undo step (or amend when checkpoint=False).
+        *folded*: the building_pose before a Fold / Pull, whose paint goes along onto the folded slopes."""
         if b1.roof is not None and b1.roof.solid.zones and not piece.solid.zones:
             from .. import wallcut
             import math
             s, _kept, _lost = wallcut.recut(piece.solid, b1.roof.solid.zones, floor=-math.inf)
             piece = replace(piece, solid=s)
-        nb = self.project._put_roof(b0, self.project._with_roof(b1, piece), checkpoint)
+        paint = None if folded is None else dict((folded.get("face_textures") or {}).get(b0.id, {}))
+        nb = self.project._put_roof(b0, self.project._with_roof(b1, piece), checkpoint, source_textures=paint,
+                                    faces=roof_points.came_from(b1.roof, piece) if paint and b1 is b0 else None)
         self.roof_editing = nb.id if self.click_mode == "roof" else self.roof_editing
         self._after_model_change(select=[nb.id])
         self._roof_bar_update()
@@ -1476,28 +1479,8 @@ class RoofTools(LiveBuilding, RoofManualTools):
     # ------------------------------------------------------------------ SketchUp-style Autofold (Fold / Pull)
     @staticmethod
     def _roof_top_geometry(piece):
-        """Return ``(top_vertices (k, 3), top_edges [(p, q)])`` for *piece*'s upward-facing roof surfaces."""
-        solid = piece.solid
-        N = solid.normals()
-        V = np.asarray(solid.vertices, float)
-        top_faces = [f for f in range(len(solid.faces)) if N[f][2] > 0.05]
-        vid_set = set()
-        edge_set = set()
-        for f in top_faces:
-            for loop in solid.faces[f]:
-                m = len(loop)
-                for i in range(m):
-                    a, b = loop[i], loop[(i + 1) % m]
-                    vid_set.add(a)
-                    edge_set.add((min(a, b), max(a, b)))
-        # Keep highest vertex per XY column so fascia undersides don't duplicate top dots
-        by_xy = {}
-        for i in sorted(vid_set):
-            key = (round(float(V[i, 0]), 4), round(float(V[i, 1]), 4))
-            if key not in by_xy or V[i, 2] > V[by_xy[key], 2]:
-                by_xy[key] = i
-        verts = [V[i] for i in by_xy.values()]
-        edges = [(V[a], V[b]) for a, b in sorted(edge_set)]
+        """Return ``(top_vertices (k, 3), top_edges [(p, q)])`` of *piece*: what roof_points can move."""
+        verts, edges = roof_points.handles(piece)
         # On a flat roof (all top vertices at one Z), add a center apex dot to invite pulling up a peak
         if verts:
             zs = [float(p[2]) for p in verts]
@@ -1541,7 +1524,7 @@ class RoofTools(LiveBuilding, RoofManualTools):
                         best_rv = (dist, p)
                 if best_rv is not None:
                     p = best_rv[1]
-                    return {"bid": b.id, "mode": "vertex", "xy": p[:2].copy(), "anchor": p.copy(), "base_piece": piece}
+                    return {"bid": b.id, "mode": "vertex", "a": p, "b": p, "anchor": p.copy(), "base_piece": piece}
                 # Then ridge segments
                 if len(rpts) >= 2:
                     best_re = None
@@ -1551,8 +1534,8 @@ class RoofTools(LiveBuilding, RoofManualTools):
                             best_re = (dist, rpts[i], rpts[i + 1])
                     if best_re is not None:
                         _, p, q = best_re
-                        return {"bid": b.id, "mode": "edge", "p_xy": p[:2].copy(), "q_xy": q[:2].copy(),
-                                "anchor": 0.5 * (p + q), "base_piece": piece}
+                        return {"bid": b.id, "mode": "edge", "a": p, "b": q, "anchor": 0.5 * (p + q),
+                                "base_piece": piece}
 
             # 2. Check top vertices and edges of the solid (works on custom/autofolded and complex hip roofs too)
             verts, edges = self._roof_top_geometry(piece)
@@ -1564,7 +1547,7 @@ class RoofTools(LiveBuilding, RoofManualTools):
                     best_v = (dist - 0.1 * p[2], p)
             if best_v is not None:
                 p = best_v[1]
-                return {"bid": b.id, "mode": "vertex", "xy": p[:2].copy(), "anchor": p.copy(), "base_piece": piece}
+                return {"bid": b.id, "mode": "vertex", "a": p, "b": p, "anchor": p.copy(), "base_piece": piece}
 
             best_e = None
             for p, q in edges:
@@ -1575,13 +1558,12 @@ class RoofTools(LiveBuilding, RoofManualTools):
                     best_e = (dist, p, q)
             if best_e is not None:
                 _, p, q = best_e
-                return {"bid": b.id, "mode": "edge", "p_xy": p[:2].copy(), "q_xy": q[:2].copy(),
-                        "anchor": 0.5 * (p + q), "base_piece": piece}
+                return {"bid": b.id, "mode": "edge", "a": p, "b": q, "anchor": 0.5 * (p + q), "base_piece": piece}
 
             # 3. Clicked on an open roof surface (e.g. flat roof): insert & pull up a new apex at the click point!
             if hit_pos is not None:
                 p = np.asarray(hit_pos, float)
-                return {"bid": b.id, "mode": "vertex", "xy": p[:2].copy(), "anchor": p.copy(), "base_piece": piece}
+                return {"bid": b.id, "mode": "vertex", "a": p, "b": p, "anchor": p.copy(), "base_piece": piece}
             return None
 
         # First try grabbing handles directly on the currently edited building
@@ -1690,10 +1672,7 @@ class RoofTools(LiveBuilding, RoofManualTools):
             dz, dxy = 0.0, (float(d["dir"][0] * dist), float(d["dir"][1] * dist))
 
         try:
-            if d["mode"] == "edge":
-                piece = roof_complex.autofold_lift_edge(base_piece, d["p_xy"], d["q_xy"], dz, dxy)
-            else:
-                piece = roof_complex.autofold_lift_vertex(base_piece, d["xy"], dz, dxy)
+            piece = roof_points.moved(base_piece, d["a"], d["b"], (*dxy, dz), add=True)
         except (FaceError, ValueError) as e:
             self._hint(str(e))
             return True
@@ -1729,12 +1708,13 @@ class RoofTools(LiveBuilding, RoofManualTools):
             return True
         self._roof_last = None
         self._roof_autofold_last = {
-            "bid": bid, "mode": d["mode"], "xy": d.get("xy"), "p_xy": d.get("p_xy"), "q_xy": d.get("q_xy"),
+            "bid": bid, "mode": d["mode"], "a": d["a"], "b": d["b"],
             "axis": d["axis"], "dir": d["dir"], "base": d["base"], "base_piece": d["base_piece"],
         }
         verb = f"{d['dz']:+.2f} m" if d["axis"] == "z" else f"shifted {d['dist']:+.2f} m"
-        self._roof_commit_piece(b0, b1, d["piece"],
-                                f"Autofold roof on building #{bid} ({verb}) · type an exact value or Ctrl+Z to undo")
+        self._roof_commit_piece(b0, b1, d["piece"], folded=d["base"],
+                                message=f"Autofold roof on building #{bid} ({verb}) · type an exact value or Ctrl+Z to "
+                                        "undo")
         return True
 
     def _roof_autofold_typed(self, text: str) -> bool:
@@ -1755,18 +1735,15 @@ class RoofTools(LiveBuilding, RoofManualTools):
         else:
             dz, dxy = 0.0, (float(last["dir"][0] * val), float(last["dir"][1] * val))
         try:
-            if last["mode"] == "edge":
-                piece = roof_complex.autofold_lift_edge(last["base_piece"], last["p_xy"], last["q_xy"], dz, dxy)
-            else:
-                piece = roof_complex.autofold_lift_vertex(last["base_piece"], last["xy"], dz, dxy)
+            piece = roof_points.moved(last["base_piece"], last["a"], last["b"], (*dxy, dz), add=True)
             b0 = self.project._roof_target(b.id, base=last["base"])
             b1 = self.project.lifted(b0)
         except (FaceError, ValueError) as e:
             self._roof_say(str(e))
             return True
         verb = f"{val:+.2f} m" if last["axis"] == "z" else f"shifted {val:+.2f} m"
-        self._roof_commit_piece(b0, b1, piece,
-                                f"Autofold roof on building #{b.id} ({verb}) · Ctrl+Z to undo", checkpoint=False)
+        self._roof_commit_piece(b0, b1, piece, f"Autofold roof on building #{b.id} ({verb}) · Ctrl+Z to undo",
+                                checkpoint=False, folded=last["base"])
         return True
 
     def _roof_autofold_drop(self) -> None:

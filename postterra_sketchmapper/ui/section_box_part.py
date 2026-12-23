@@ -228,7 +228,8 @@ class SectionBoxPart:
             cutters.append(p)
         get = self.plotter.actors.get
         for a in [*self.model_actors, *self.sticker_actors.values(), self.points_actor, self.outline_actor,
-                  self.highlight_actor, get("style_edges"), get("back_edges"), get("tag_dashes")]:
+                  self.highlight_actor, get("style_edges"), get("back_edges"), get("tag_dashes"),
+                  *self._roof_dot_actors()]:
             mapper = a.GetMapper() if a is not None else None
             if mapper is not None:
                 mapper.RemoveAllClippingPlanes()

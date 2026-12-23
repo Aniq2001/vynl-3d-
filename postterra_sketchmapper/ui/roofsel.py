@@ -5,8 +5,35 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6 import QtCore
+from shapely.geometry import LineString
 
 from .. import roofs
+
+
+def _on_a_slope(solid, near) -> np.ndarray:
+    """A place on a big slope of a roof (of two alike the one nearer to *near*), level with its middle and towards the
+    side away from *near*. What is written there leaves the ridge to be seen, which is put where the photo on the roof
+    has it, and the middle of the slope to take hold of."""
+    up = np.flatnonzero(solid.normals()[:, 2] > 0.05)
+    if not len(up):
+        return np.asarray(solid.vertices, float).mean(axis=0)
+    flat = {int(f): solid.polygon2d(int(f)) for f in up}
+    most = max(pl[0].area for pl in flat.values())
+    spots = []
+    for poly, p, u, v in (pl for pl in flat.values() if pl[0].area > 0.8 * most):
+        q = poly.centroid if poly.contains(poly.centroid) else poly.representative_point()
+        level = np.cross(np.cross(u, v), (0.0, 0.0, 1.0))
+        way = np.array([level @ u, level @ v])
+        size = float(np.linalg.norm(way))
+        if size > 1e-9:
+            way *= sum(poly.bounds[2:]) - sum(poly.bounds[:2]) + 1.0
+            across = poly.intersection(LineString([(q.x, q.y) - way / size, (q.x, q.y) + way / size]))
+            line = max(getattr(across, "geoms", [across]), key=lambda g: g.length)
+            ends = [p + x * u + y * v for x, y in (line.interpolate(t, normalized=True).coords[0] for t in (0.2, 0.8))]
+            spots.append(max(ends, key=lambda s: float(np.linalg.norm(s - near))))
+        else:
+            spots.append(p + q.x * u + q.y * v)
+    return min(spots, key=lambda s: round(float(np.linalg.norm(s - near)), 3))
 
 
 def roof_label_items(piece) -> list:
@@ -20,14 +47,16 @@ def roof_label_items(piece) -> list:
     V = np.asarray(piece.solid.vertices, float)
     lo, hi = V.min(axis=0), V.max(axis=0)
     mid = (lo + hi) / 2
-    out = [(np.array([mid[0], mid[1], hi[2] + 0.6]), f"{roofs.LABELS.get(spec.kind, spec.kind)} roof", None, 0.0)]
+    lift = max(1.0, float(np.hypot(*(hi - lo)[:2])) / 15.0)
     corner = np.asarray(piece.outline.exterior.coords[0], float)
     eaves = np.array([corner[0], corner[1], piece.eave])
+    slope = _on_a_slope(piece.solid, eaves)
+    out = [(slope + (0.0, 0.0, 0.6 * lift), f"{roofs.LABELS.get(spec.kind, spec.kind)} roof", None, 0.0)]
     if not piece.parametric:
         h = roof_alone.height_of(piece)
-        out.append((np.array([mid[0], mid[1], hi[2] + 0.2]), f"height {h:.2f} m", "roof_height", h))
+        out.append((slope + (0.0, 0.0, 0.2 * lift), f"height {h:.2f} m", "roof_height", h))
     elif spec.kind == "flat":
-        out.append((np.array([mid[0], mid[1], hi[2] + 0.2]), f"thick {spec.thickness:.2f} m", "roof_height",
+        out.append((slope + (0.0, 0.0, 0.2 * lift), f"thick {spec.thickness:.2f} m", "roof_height",
                     float(spec.thickness)))
         if spec.parapet:
             out.append((np.array([corner[0], corner[1], hi[2]]), f"parapet {spec.parapet:.2f} m", "roof_parapet",
@@ -40,9 +69,10 @@ def roof_label_items(piece) -> list:
         if pitch is not None:
             out.append(((eaves + top) / 2, f"pitch {pitch:.0f}°", "roof_pitch", float(pitch)))
         rise = spec.rise if spec.rise is not None else piece.top() - piece.eave
-        out.append((top + (0.0, 0.0, 0.3), f"ridge {rise:.2f} m", "roof_height", float(rise)))
+        out.append((slope + (0.0, 0.0, 0.2 * lift), f"ridge {rise:.2f} m", "roof_height", float(rise)))
     if piece.parametric:
-        out.append((eaves, f"eaves {spec.overhang:.2f} m", "roof_eaves", float(spec.overhang or 0.0)))
+        out.append((eaves - (0.0, 0.0, 0.3 * (lift - 1.0)), f"eaves {spec.overhang:.2f} m", "roof_eaves",
+                    float(spec.overhang or 0.0)))
     size = roof_alone.size_of(piece)
     c, a, b = roof_alone._frame(piece)
     t_a, t_b = (V[:, :2] - c) @ a, (V[:, :2] - c) @ b

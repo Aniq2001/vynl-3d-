@@ -27,9 +27,11 @@ class RightPanel(QtWidgets.QWidget):
     scroll when too tall."""
 
     pageChanged = QtCore.Signal(str)  # "scene" or "stickers"
+    outlineToggled = QtCore.Signal(bool)
 
     def __init__(self, tree_box: QtWidgets.QWidget, sections: dict, parent=None,
-                 sticker_workflow: QtWidgets.QWidget | None = None):
+                 sticker_workflow: QtWidgets.QWidget | None = None,
+                 show_outlines: bool = True):
         super().__init__(parent)
         self.setObjectName("RightPanel")
         self.sections = dict(sections)
@@ -39,15 +41,27 @@ class RightPanel(QtWidgets.QWidget):
         self.mode_switch: Segmented | None = None
         self._top_stack: QtWidgets.QStackedWidget | None = None
         self._sticker_scroll: QtWidgets.QScrollArea | None = None
+
+        bar = QtWidgets.QWidget()
+        bar.setObjectName("RightPanelTopBar")
+        bl = QtWidgets.QHBoxLayout(bar)
+        bl.setContentsMargins(8, 6, 8, 4)
+        bl.setSpacing(8)
+        self.outline_check = QtWidgets.QCheckBox("Outline")
+        self.outline_check.setObjectName("SceneOutlineCheck")
+        self.outline_check.setCursor(Qt.PointingHandCursor)
+        self.outline_check.setChecked(bool(show_outlines))
+        self.outline_check.setToolTip("Show or hide model and building outlines (Shift+O)")
+        self.outline_check.toggled.connect(self.outlineToggled.emit)
+        self.outline_checkbox = self.outline_check
+        bl.addWidget(self.outline_check, 0, Qt.AlignVCenter)
+        self._top_bar = bar
+
         if sticker_workflow is not None:
-            bar = QtWidgets.QWidget()
-            bl = QtWidgets.QHBoxLayout(bar)
-            bl.setContentsMargins(8, 6, 8, 4)
-            bl.setSpacing(0)
             self.mode_switch = Segmented(["Scene", "Stickers"])
             self.mode_switch.setToolTip("Switch between the Scene tree and the Sticker library / placement workflow")
             self.mode_switch.changed.connect(self._switch_clicked)
-            bl.addWidget(self.mode_switch, 1)
+            bl.addWidget(self.mode_switch, 1, Qt.AlignRight | Qt.AlignVCenter)
             lay.addWidget(bar)
 
             self._sticker_scroll = QtWidgets.QScrollArea()
@@ -63,6 +77,8 @@ class RightPanel(QtWidgets.QWidget):
             self._top_stack.addWidget(self._sticker_scroll)
             lay.addWidget(self._top_stack, 1)
         else:
+            bl.addStretch(1)
+            lay.addWidget(bar)
             lay.addWidget(tree_box, 1)
         self._inner = QtWidgets.QWidget()
         iv = QtWidgets.QVBoxLayout(self._inner)

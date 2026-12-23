@@ -4573,13 +4573,15 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self._sync_side_buttons()
 
     def _scene_need(self) -> int:
-        """The narrowest the Scene panel can be with the Stickers workflow still fitting beside its scroll bar."""
+        """The narrowest the Scene panel can be with the top bar and Stickers workflow still fitting cleanly."""
+        top_bar = getattr(self.right_panel, "_top_bar", None)
+        bar_need = (top_bar.minimumSizeHint().width() + 22) if top_bar is not None else 220
         wf = getattr(self, "sticker_workflow", None)
         if wf is None:
-            return 220
+            return max(220, bar_need)
         scroll = getattr(self.right_panel, "_sticker_scroll", None)
         bar = scroll.verticalScrollBar().sizeHint().width() if scroll is not None else 12
-        return max(220, wf.minimumSizeHint().width() + bar + 22)
+        return max(220, bar_need, wf.minimumSizeHint().width() + bar + 22)
 
     def _workflow_need(self) -> int:
         """Legacy helper: width needed for the hidden Workflow tabs."""
@@ -4631,7 +4633,16 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                                           "building": self._build_building_box(),
                                           "drawing": self._build_drawing_box(),
                                           "sun": self._build_sun_box()},
-                                      sticker_workflow=self.sticker_workflow)
+                                      sticker_workflow=self.sticker_workflow,
+                                      show_outlines=self.show_outlines.isChecked())
+        self.scene_outline_check = self.right_panel.outline_check
+        self.outline_checkbox = self.right_panel.outline_check
+        self.scene_outline_check.toggled.connect(
+            lambda on: self.show_outlines.setChecked(on) if self.show_outlines.isChecked() != on else None
+        )
+        self.show_outlines.toggled.connect(
+            lambda on: self.scene_outline_check.setChecked(on) if self.scene_outline_check.isChecked() != on else None
+        )
         self.right_panel.pageChanged.connect(self._scene_panel_page_changed)
         dock = FloatPanel("Scene", self.plotter.interactor.parentWidget(), "right", "scene")  # glass card, right side
         dock.setWidget(self.right_panel)

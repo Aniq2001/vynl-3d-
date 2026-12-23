@@ -1511,6 +1511,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
         prefix = f"{overlap.stacked_msg(ref)} · " if ref is not None else ""
         self._hint(f"{prefix}{SHAPE_NAMES[key]} added as building #{b.id} ({b.polygon.area:,.1f} m²) · Scale (S) resizes, "
                    "Move (M) moves, Push/Pull (P) the roof for the height, Curve (A) bends a wall")
+        if hasattr(self, "_pet_react"):
+            self._pet_react("build")
         return True
 
     def _drop_shape_at(self, pos, key):

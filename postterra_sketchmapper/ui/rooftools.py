@@ -660,6 +660,8 @@ class RoofTools(LiveBuilding, RoofManualTools):
             f"building #{nb.id}; the block with the other roof is now building #{max(x.id for x in self.project.buildings)}"
             if apart else f"building #{nb.id}") + " · Ctrl+Z to undo")
         self._roof_bar_update()
+        if hasattr(self, "_pet_react"):
+            self._pet_react("roof")
         return True
 
     def _roof_click(self, x, y, ctrl=False) -> bool:
@@ -723,6 +725,8 @@ class RoofTools(LiveBuilding, RoofManualTools):
             return False
         self._after_model_change(select=[b.id])
         self._roof_bar_update()
+        if hasattr(self, "_pet_react"):
+            self._pet_react("roof")
         return True
 
     def _roof_bar_edited(self, name: str, value: float) -> None:
@@ -968,6 +972,8 @@ class RoofTools(LiveBuilding, RoofManualTools):
         self._roof_bar_update()
         self.statusBar().showMessage(DRAG_WORDS[d["field"]].format(d["value"]).capitalize()
                                      + " · type a value to make it exact · Ctrl+Z to undo")
+        if hasattr(self, "_pet_react"):
+            self._pet_react("roof")
         return True
 
     def _roof_drop(self) -> None:
@@ -1248,6 +1254,8 @@ class RoofTools(LiveBuilding, RoofManualTools):
         note = getattr(self.project, "last_roof_note", "")
         self.statusBar().showMessage(note or f"Drawn roof on building #{nb.id} · Ctrl+Z to undo")
         self._roof_bar_update()
+        if hasattr(self, "_pet_react"):
+            self._pet_react("roof")
         return True
 
     def _roof_draw_drop(self) -> None:
@@ -1401,6 +1409,8 @@ class RoofTools(LiveBuilding, RoofManualTools):
         self._after_model_change(select=[nb.id])
         self._roof_bar_update()
         self._roof_say(message)
+        if hasattr(self, "_pet_react"):
+            self._pet_react("roof")
         return nb
 
     def _roof_addon_click(self, b, x, y, hit) -> bool:

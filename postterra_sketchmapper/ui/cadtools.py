@@ -2256,6 +2256,8 @@ class CadTools:
                    + ", ".join(p.name for p in written))
             self.statusBar().showMessage(msg)
             self.cmd_bar.log(msg)
+            if hasattr(self, "_pet_react"):
+                self._pet_react("export")
             if self.synchronous:
                 return
             box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Information, "Export",
@@ -2291,9 +2293,13 @@ class CadTools:
         from ..skp_save import busy_label  # a big design says how long its SketchUp file takes
 
         label = busy_label("Exporting…", self.project) if Path(path).suffix.lower() == ".skp" else "Exporting…"
-        self.run_task(label, lambda: self.project.export_3d(path, georeferenced=georef),
-                      lambda _r: (self.statusBar().showMessage(f"Saved {path}"),
-                                  self.cmd_bar.log(f"Exported {Path(path).name}")))
+        def _done(_r):
+            self.statusBar().showMessage(f"Saved {path}")
+            self.cmd_bar.log(f"Exported {Path(path).name}")
+            if hasattr(self, "_pet_react"):
+                self._pet_react("export")
+
+        self.run_task(label, lambda: self.project.export_3d(path, georeferenced=georef), _done)
 
     # ------------------------------------------------------------------ the Model page: selected model + layers
     def _build_import_options(self):

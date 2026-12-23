@@ -291,6 +291,8 @@ class MoreFiles:
             msg = f"Saved {Path(path).name}" + said(result)
             self.cmd_bar.log(msg)
             self.statusBar().showMessage(msg)
+            if hasattr(self, "_pet_react"):
+                self._pet_react("export")
 
         self.run_task(f"Saving {Path(path).name}…", lambda: work(path), done)
 

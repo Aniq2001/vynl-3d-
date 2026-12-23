@@ -352,6 +352,8 @@ class FileExtras:
             if n["left out"]:
                 msg += f". {n['left out']:,} faces, dimensions or scenes could not be written"
             self._fx_say(msg)
+            if hasattr(self, "_pet_react"):
+                self._pet_react("export")
 
         self.run_task(busy_label(f"Saving {Path(path).name}…", self.project),
                       lambda: save(self.project, path, real), done)
@@ -387,6 +389,8 @@ class FileExtras:
 
         def done(_r):
             self._fx_say(f"Saved {_plural(n, 'selected thing')} as {Path(path).name}")
+            if hasattr(self, "_pet_react"):
+                self._pet_react("export")
 
         self.run_task(f"Saving {Path(path).name}…", lambda: part_export.write(part, path, kind, real), done)
 

@@ -1081,6 +1081,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         path = self._save_path("Save picture", ".png", "PNG image (*.png)")
         if path:
             self.plotter.screenshot(path)
+            self._pet_react("export")
 
     def _update_edit_actions(self):
         idle = self._drag is None
@@ -1423,6 +1424,14 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self._queue_place_panels()
         festive.relayout(self)  # the 3D view may have moved: the festive stage follows it
 
+    def _pet_react(self, event: str) -> None:
+        pet = getattr(self, "pet", None)
+        if pet is not None and pet.is_on() and hasattr(pet, "react"):
+            try:
+                pet.react(event)
+            except Exception:
+                pass
+
     def _pet_sync(self) -> None:
         """Start or stop the pet's moving (animations or graphics quality changed)."""
         if getattr(self, "pet", None) is not None:
@@ -1438,6 +1447,10 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
 
             self.pet = Pet(self.statusBar(), want["kind"])
         self.pet.set_kind(want["kind"])
+        if hasattr(self.pet, "set_size") and want.get("size") is not None:
+            self.pet.set_size(want["size"])
+        if hasattr(self.pet, "set_hat") and want.get("hat") is not None:
+            self.pet.set_hat(want["hat"])
         self.pet.set_on(want["on"])
         if want["on"]:
             self.pet.apply_saved_placement(want.get("dock", "status"), want.get("pos"))
@@ -2909,6 +2922,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self.set_status_chip(text if text is not None else getattr(self, "_last_hint", ""))
 
     def _busy(self, on, label=""):
+        on = bool(on)
         self.dock.setEnabled(not on)
         self.top_bar_holder.setEnabled(not on)
         self.rail_bar.setEnabled(not on)
@@ -2917,10 +2931,16 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
             self.statusBar().showMessage(label)
             self._busy_label = label
+            if not getattr(self, "_pet_busy_active", False):
+                self._pet_busy_active = True
+                self._pet_react("busy_start")
         else:
             QtWidgets.QApplication.restoreOverrideCursor()
             if self.statusBar().currentMessage() == getattr(self, "_busy_label", None):
                 self.statusBar().clearMessage()  # "Importing…" must not stay once the work is over
+            if getattr(self, "_pet_busy_active", False) and not getattr(self, "_tasks", ()):
+                self._pet_busy_active = False
+                self._pet_react("busy_done")
 
     def _tidy_soon(self):
         """Free what a long job left behind. Python's own full collection goes by the number of objects, not by their
@@ -5170,6 +5190,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             total = sum(b.area for b in blds)
             self.statusBar().showMessage(f"Found {len(blds)} building(s), {total:,.0f} m² in total")
             self._hint("outlines")
+            self._pet_react("build")
         else:
             self._hint("No buildings found — try a smaller min height / area, or untick classification")
 
@@ -5295,6 +5316,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self._sync_enabled()
         self.tabs.setCurrentIndex(2)
         self._hint("model")
+        self._pet_react("build")
 
     def clear_3d(self):
         self.project.clear_3d()
@@ -6400,6 +6422,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             self.statusBar().showMessage(msg)
         else:
             self._hint(f"Building #{b.id} added ({poly.area:,.1f} m²) · Push/Pull (P) its roof to change the height")
+        self._pet_react("build")
         return True
 
     def _after_model_change(self, select=None):
@@ -7385,25 +7408,26 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
 
     # ------------------------------------------------------------------ undo / redo
     def undo(self):
-        self._undo_redo(self.project.undo, "Undone", "Nothing to undo")
+        if self._undo_redo(self.project.undo, "Undone", "Nothing to undo"):
+            self._pet_react("undo")
 
     def redo(self):
         self._undo_redo(self.project.redo, "Redone", "Nothing to redo")
 
     def _undo_redo(self, fn, done, nothing):
         if self._held_undone():  # something followed the mouse: that is put back (ui/click_drags.py)
-            return
+            return False
         if self._drag is not None:
-            return
+            return False
         if getattr(self, "_photo_place", None) is not None:
             self.cancel_photo_place()
-            return
+            return False
         if self._cut_interrupted():  # Ctrl+Z while a Cut is under way cancels that shape only (ui/cuttools.py)
             self.statusBar().showMessage("The Cut under way was cancelled; nothing was undone")
-            return
+            return False
         if self._roof_interrupted():  # Ctrl+Z during a roof handle drag cancels the drag only (ui/rooftools.py)
             self.statusBar().showMessage("The roof drag was cancelled; nothing was undone")
-            return
+            return False
         row = self.placed_list.currentRow()
         scan = getattr(self.project.data, "turned", None)  # Turn the scan is undone too (turning.py)
         fog = dict(self.project.fog)  # so is a fog change (ui/sketchup_pro_panels.py)
@@ -7412,7 +7436,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         scenes_before = repr(self.project.scenes)
         if not fn():
             self.statusBar().showMessage(nothing)
-            return
+            return False
         self._photo_grip_last = None
         if hasattr(self, "_infer_reset"):
             self._infer_reset(render=False)
@@ -7446,6 +7470,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         if hasattr(self, "_outliner_follow"):
             self._outliner_follow()
         self.statusBar().showMessage(done)
+        return True
 
     # ------------------------------------------------------------------ surface materials
     def _texture_source_changed(self, *_):
@@ -7550,6 +7575,10 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             path += suffix
         return path
 
+    def project_saved(self, path) -> None:
+        super().project_saved(path)
+        self._pet_react("save")
+
     def export_outlines(self, suffix, three_d=False):
         """Footprints, or with *three_d* 3D outlines (roof and base rings, and the corner edges from roof to bottom)."""
         if not self.project.buildings:
@@ -7557,22 +7586,35 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         filt = "GeoJSON (*.geojson)" if suffix == ".geojson" else "DXF (*.dxf)"
         path = self._save_path("Export 3D outlines" if three_d else "Export footprints", suffix, filt)
         if path:
-            self._guard(self.project.export_outlines, path, three_d=three_d)
-            self.statusBar().showMessage(f"Saved {path}")
+            ok = [False]
+
+            def _run():
+                self.project.export_outlines(path, three_d=three_d)
+                ok[0] = True
+
+            self._guard(_run)
+            if ok[0]:
+                self.statusBar().showMessage(f"Saved {path}")
+                self._pet_react("export")
 
     def export_3d(self, suffix):
         filt = "glTF binary (*.glb)" if suffix == ".glb" else "Wavefront OBJ (*.obj)"
         path = self._save_path("Export 3D model", suffix, filt)
         if path:
             georef = self.georef.isChecked()
-            self.run_task("Exporting…", lambda: self.project.export_3d(path, georeferenced=georef),
-                          lambda _r: self.statusBar().showMessage(f"Saved {path}"))
+
+            def _done(_r):
+                self.statusBar().showMessage(f"Saved {path}")
+                self._pet_react("export")
+
+            self.run_task("Exporting…", lambda: self.project.export_3d(path, georeferenced=georef), _done)
 
     def save_screenshot(self):
         path = self._save_path("Save screenshot", ".png", "PNG image (*.png)")
         if path:
             self.plotter.screenshot(path)
             self.statusBar().showMessage(f"Saved {path}")
+            self._pet_react("export")
 
     def stickers_on_photo_dialog(self, path=None):
         """Stickers on a photo: the window opens beside this one, on the wall chosen in the plan (else the first wall

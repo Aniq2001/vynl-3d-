@@ -1572,6 +1572,8 @@ class FaceTools(SmoothPush):
         self.statusBar().showMessage(msg + " (Ctrl+Z to undo)")
         self._hint("Shape it further like SketchUp: draw on a face with Rectangle or Line, then Push/Pull (P) or "
                    "Move (M) it. The ground and trees are on their own layers.")
+        if report.get("blocks", 0) > 0 and hasattr(self, "_pet_react"):
+            self._pet_react("build")
 
     # ------------------------------------------------------------------ the lines of shaped buildings
     def _solid_outline(self, solid, soft: float) -> list:

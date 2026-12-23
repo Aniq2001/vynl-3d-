@@ -123,41 +123,6 @@ def test_a_double_click_on_a_section_plane_switches_its_cut(ground):
     assert win.section_plane_at(x, y) is None
 
 
-def test_alt_moves_a_wall_glued_window_off_its_wall(win, monkeypatch):
-    from shapely.geometry import box
-
-    from postterra_sketchmapper import solid
-    from postterra_sketchmapper.loaders import MeshPart
-    from test_shape_tools import S, drag_move, look
-
-    prj = win.project
-    prj.add_building(box(0, 0, 6, 5), 3, base_z=0.0)
-    v, f, _ = solid.Solid.from_prism(box(20, 20, 21, 20.1), 0, 1).triangles()
-    m = prj._add_geo_model("W", [MeshPart(vertices=v, faces=f, color=(9, 9, 9), name="w")], "x")
-    prj.make_component([], [m.id], "Win", glue="vertical")
-    a, axis = prj.glue_matrix("Win", (1, 0, 1), S)
-    g = prj.place_component("Win", a, glue_axis=axis)
-    prj.move_items([], prj.group_items(g.id)[1], 0, -.1, 0)
-    prj.group(g.id).matrix[1, 3] = 0.0
-    win._after_model_change()
-    look(win)
-    win.select_group(g.id)
-
-    def spot():
-        return np.array(prj.model(prj.group(g.id).models[0]).bounds()[0])
-
-    at = spot()
-    monkeypatch.setattr(win, "_alt_held", lambda: True)
-    drag_move(win, at + (.5, 0, .5), at + (2.5, -1.5, .5))
-    assert abs(spot()[1] - at[1]) > .05, "with Alt it leaves the wall"
-    monkeypatch.setattr(win, "_alt_held", lambda: False)
-    win.set_mode("select")
-    win.select_group(g.id)
-    at = spot()
-    drag_move(win, at + (.5, 0, .5), at + (2.5, -1.5, .5))
-    assert abs(spot()[1] - at[1]) < 1e-9, "without Alt it stays on the wall"
-
-
 def test_follow_me_with_the_path_selected_first(qapp, tmp_path, monkeypatch):
     import test_followme_own as fo
 

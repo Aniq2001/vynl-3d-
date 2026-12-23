@@ -23,7 +23,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
-from .. import cad
+from .. import cad, opening_fit
 from ..modeling import line_ray_param, ray_plane_z
 from . import glass as gl
 from . import theme as th
@@ -861,12 +861,41 @@ class FreeMoveTools:
                 return None
         return np.asarray(pos, dtype=float)[:3]
 
+    def _freemove_on_wall(self, d: dict, x, y, o, ray, n) -> np.ndarray:
+        """Where the point held of something glued to a wall or a sloping roof (normal *n*) goes: it stays under the
+        mouse. A drag that began looking down along the wall, or up along the slope, only slides level (a pixel would be
+        metres up or down there), and one that began with the wall seen as a line only goes up and down."""
+        pos = np.asarray(d["pos"], float)
+        side = np.cross(n, (0.0, 0.0, 1.0))
+        side = side / max(float(np.linalg.norm(side)), 1e-12)
+        up = np.cross(side, n)
+        if "one_way" not in d:
+            cam = self._renderer_at(x, y).GetActiveCamera()  # of the view the mouse is in
+            look = np.asarray(cam.GetDirectionOfProjection() if cam.GetParallelProjection()
+                              else pos - np.asarray(cam.GetPosition()), float)
+            look = look / max(float(np.linalg.norm(look)), 1e-12)
+            sine, along = abs(float(look @ n)), abs(float(look @ side))
+            d["one_way"] = ("side" if sine < 0.25 and abs(float(look @ up)) > along else
+                            "up" if sine < 0.05 else None)
+        if d["one_way"] is not None:
+            way = side if d["one_way"] == "side" else up
+            at = pos + way * line_ray_param(pos, way, o, ray)
+        else:
+            at = opening_fit.on_plane(o, ray, pos, n, 0.03)
+            if at is None:  # past the horizon: it stays
+                return pos + (d.get("last") or (0.0, 0.0, 0.0))
+        step = self._snap_step()
+        return pos + side * _snap(float((at - pos) @ side), step) + up * _snap(float((at - pos) @ up), step)
+
     def _freemove_drag_update(self, d: dict, x: int, y: int, o, ray, snap) -> str | None:
         """gui._drag_update hook for ``d['kind'] == 'move'``: true 3D move, 3D snap, Alt vertical drag, and axis locks."""
         step = self._snap_step() if hasattr(self, "_snap_step") else 0.0
         axis_lock = self._move_lock(d) if hasattr(self, "_move_lock") else d.get("lock")
         alt_vertical = False
-        if axis_lock is None and self._freemove_alt_held():
+        base = d.get("base") if isinstance(d.get("base"), dict) else {}
+        glue = base.get("glue")  # the wall it slides on; with Alt held it goes off its "wall" (ui/shape_tools.py)
+        off_wall = glue is None and base.get("wall") is not None
+        if axis_lock is None and base.get("wall") is None and self._freemove_alt_held():
             axis_lock = "z"
             alt_vertical = True
 
@@ -879,14 +908,22 @@ class FreeMoveTools:
         locked = self.project.locked_items()[1] if mids and hasattr(self.project, "locked_items") else set()
         has_models = any(m not in locked and not is_photo_ground(self.project.model(m)) for m in mids)
         photo_only = is_only_photo_grounds(self.project, d.get("ids", ()), d.get("mids", ()))
-        free_3d = has_models and bool(d.get("free_3d", self.is_free_3d())) and not in_plan and not photo_only
-        snap_pos = None
-        if free_3d and axis_lock is None:
-            ex_bids = set(d.get("ids", ())) | set((d.get("base") or {}).get("roofs", ()))
-            snap_pos = self._freemove_pick_other_surface(x, y, ex_bids, d.get("mids", ()))
-
+        free_3d = has_models and bool(d.get("free_3d", self.is_free_3d()))
+        if glue is not None or off_wall:  # (a door made of drawn blocks goes up its wall too)
+            free_3d = off_wall or self.is_free_3d()
+        free_3d = free_3d and not in_plan and not photo_only
         cam = self.plotter.camera
         view_dir = np.asarray(cam.focal_point, float) - np.asarray(cam.position, float)
+        snap_pos = None
+        if free_3d and axis_lock is None and glue is not None:
+            snap_pos = self._freemove_on_wall(d, x, y, o, ray, glue)
+        elif free_3d and axis_lock is None:
+            ex_bids = set(d.get("ids", ())) | set(base.get("roofs", ()))
+            walls = base.get("walls")  # of a door or a window: it goes on the wall there, not in it
+            snap_pos = self._freemove_pick_other_surface(
+                x, y, ex_bids, d.get("mids", ()) if walls is None else {*d["mids"], *walls.hang})
+            on_wall = None if walls is None else walls.under(o, ray, snap_pos)
+            snap_pos = snap_pos if on_wall is None else on_wall
         infer_res = None
         if not free_3d and axis_lock is None and not photo_only and hasattr(self, "_infer_move_snap"):
             hit = ray_plane_z(o, ray, float(d["pos"][2]))
@@ -940,6 +977,8 @@ class FreeMoveTools:
             if getattr(self, "ortho_on", False) and axis_lock is None and snap_pos is None and not free_3d:
                 dx, dy = (dx, 0.0) if abs(dx) >= abs(dy) else (0.0, dy)
 
+        if glue is not None:  # (what is drawn on the way, and a typed distance, go along the wall too)
+            dx, dy, dz = (float(c) for c in opening_fit.along((dx, dy, dz), glue))
         blocker = None
         if not photo_only and not (d.get("base") or {}).get("roofs") and hasattr(self, "_overlap_drag_cache"):
             from .. import overlap

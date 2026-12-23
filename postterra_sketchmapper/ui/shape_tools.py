@@ -370,17 +370,20 @@ class ShapeTools:
     def _st_drag_update(self, x, y):
         d = self._drag
         base = d.get("base") if d is not None and d.get("kind") == "move" else None
-        if isinstance(base, dict) and "glue" not in base:  # (the first move: it is still where it was)
-            base["glue"] = opening_fit.glued_normal(self.project, d.get("ids", ()), d.get("mids", ()))
-        if isinstance(base, dict):  # Alt held: off the wall, anywhere (IngeTrazo); let go: on the wall again
-            base.setdefault("wall", base["glue"])
-            base["glue"] = None if base["wall"] is not None and self._alt_held() else base["wall"]
+        if isinstance(base, dict) and "wall" not in base:  # (the first move: it is still where it was)
+            prj, ids, mids = self.project, d.get("ids", ()), d.get("mids", ())
+            base["wall"] = opening_fit.glued_normal(prj, ids, mids)
+            base["walls"] = opening_fit.walls_for(prj, ids, mids, d["pos"],
+                                                   skip={*self._hidden_now()[0], *self.outside_context()[0], *ids})
+            if base["wall"] is not None and d.get("selmove"):
+                self._hint("Moving along its wall · hold Alt to move it freely · type a distance to make it exact")
+        if isinstance(base, dict) and base["wall"] is not None:  # Alt held: off the wall, anywhere (IngeTrazo); let
+            off = base.pop("off", None)  # go: on the wall again. ("off": the key was pressed or let go just now)
+            base["glue"] = None if (self._alt_held() if off is None else off) else base["wall"]
+            if d.pop("alt_vertical", False):
+                d["lock"] = None  # (Alt moves other things straight up and down: ui/selectmove.py)
         done = self._st_usual_update(x, y)
-        n = base.get("glue") if isinstance(base, dict) else None
-        if n is not None and d.get("last") is not None:
-            last = np.zeros(3)
-            last[:len(d["last"])] = d["last"]
-            d["last"] = tuple(float(c) for c in opening_fit.along(last, n))  # (a typed distance goes the same way)
+        if isinstance(base, dict) and base.get("glue") is not None and d.get("last") is not None:
             self.statusBar().showMessage(f"Moved {self._md_len(float(np.linalg.norm(d['last'])))} along its wall · type "
                                          "a distance to make it exact · hold Alt to move it freely")
         return done

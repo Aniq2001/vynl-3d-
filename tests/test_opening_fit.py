@@ -122,6 +122,71 @@ def test_glue_keeps_it_on_the_wall_and_unglue_lets_go(prj):
     assert prj.group(g.id).matrix[1, 3] == pytest.approx(-0.4) and not any(prj.group(g.id).glue_axis)
 
 
+def mouse(at, eye=(3, -20, 6)):
+    """The ray of a mouse over the point *at*."""
+    o = np.array(eye, float)
+    ray = np.array(at, float) - o
+    return o, ray / np.linalg.norm(ray)
+
+
+def test_the_wall_under_the_mouse(prj):
+    b = prj.add_building(box(0, 0, 10, 6), 4, base_z=0.0)
+    g = window_on(prj, b)
+    bids, mids = prj.group_items(g.id)
+    held = g.matrix[:3, 3] + (.5, -.1, .5)  # a point 10 cm in front of the wall
+    walls = of.walls_for(prj, bids, mids, held)
+
+    def under(at, seen, eye=(3, -20, 6), walls=walls):
+        return walls.under(*mouse(at, eye), seen=None if seen is None else np.array(seen, float))
+    assert np.allclose(under((7, -.1, 2), (7, 0, 2)), (7, -.1, 2))  # that point, still 10 cm in front of the wall
+    assert np.allclose(under((3.5, -.1, 2), (3.6, 6, 1)), (3.5, -.1, 2))  # seen through the hole the window cuts
+    assert np.allclose(under((3.5, -.1, 2), None), (3.5, -.1, 2))  # (the sky through it)
+    assert under((7, -.1, 2), (7, 5, 1)) is None  # the wall is not there to see: cut away by a section plane
+    assert under((7, -.1, 2), (6.6, -3, 2.6)) is None and under((7, -.1, 2), (7, -.4, 2.1)) is None  # a crate before it
+    assert under((12, -.1, 2), None) is None and under((7, -.1, 5), None) is None  # beside, above it
+    assert under((7, -.1, 2), (7, 6, 2), eye=(3, 30, 6)) is None  # from behind
+    assert under((7, -.1, 2), (7, 0, 2), walls=of.walls_for(prj, bids, mids, held, skip={b.id})) is None
+    of.unglue(prj, bids, mids)
+    assert of.walls_for(prj, bids, mids, held) is None
+
+
+def test_a_doorway_is_wall_and_a_porch_is_not(prj):
+    """A doorway, 1 m wide from the floor up, leaves a gap in the wall's outline. What is seen in it is its back, 20 cm
+    behind the wall; a porch as wide has its own wall, 2 m behind."""
+    b = prj.add_building(box(0, 0, 10, 6), 4, base_z=0.0)
+    g = window_on(prj, b)
+    ids, held = prj.group_items(g.id), g.matrix[:3, 3] + (.5, -.1, .5)
+    for deep, y in ((.2, -.1), (2, 1.9)):
+        prj.draw_on_face(b.id, (6.5, 0, 1), S, [(6, 0, 0), (7, 0, 0), (7, 0, 2.1), (6, 0, 2.1)])
+        prj.push_pull_face(b.id, (6.5, 0, 1), S, -deep)
+        ray = mouse((6.5, deep, 1), eye=(6.5, -20, 1))
+        assert np.allclose(of.walls_for(prj, *ids, held).under(*ray, seen=np.array((6.5, deep, 1))), (6.5, y, 1))
+        prj.undo(), prj.undo()
+
+
+def test_a_balcony_is_held_in_front_of_what_stands_under_it(prj):
+    """1.2 m out: the mouse on its front edge sees the hedge behind it and the wall not at all."""
+    b = prj.add_building(box(0, 0, 10, 6), 4, base_z=0.0)
+    g = window_on(prj, b)
+    walls = of.walls_for(prj, *prj.group_items(g.id), g.matrix[:3, 3] + (.5, -1.2, 1))
+    ray = mouse((6, -1.2, 2), eye=(6, -6, 12))
+    seen = ray[0] + ray[1] * ((ray[0][2] - 1.5) / -ray[1][2])  # the top of a hedge, 1.5 m high
+    assert -1.1 < seen[1] < -.9 and np.allclose(walls.under(*ray, seen=seen), (6, -1.2, 2))
+
+
+def test_a_loggia_has_a_wall_of_its_own(prj):
+    """1.5 m deep, upstairs: a window at its back does not come out to the front; one that stands in the mouth stays."""
+    b = prj.add_building(box(0, 0, 16, 8), 7, base_z=0.0)
+    prj.draw_on_face(b.id, (8, 0, 5), S, [(5, 0, 3.5), (11, 0, 3.5), (11, 0, 6.5), (5, 0, 6.5)])
+    prj.push_pull_face(b.id, (8, 0, 5), S, -1.5)
+    g = window_on(prj, b)
+    ids, at = prj.group_items(g.id), g.matrix[:3, 3].copy()
+    ray, seen = mouse((8, 1.5, 5), eye=(8, -20, 6)), np.array((8, 1.5, 5))
+    assert of.walls_for(prj, *ids, at + (.5, -.1, .5)).under(*ray, seen=seen)[1] == pytest.approx(1.4)
+    prj.move_items([], ids[1], 4, 0, 3.5)
+    assert of.walls_for(prj, *ids, at + (4.5, -.1, 4)).under(*ray, seen=seen)[1] == pytest.approx(-.1)
+
+
 def test_unglued_is_kept_in_the_file(prj, tmp_path):
     b = prj.add_building(box(0, 0, 10, 6), 4, base_z=0.0)
     g = window_on(prj, b)

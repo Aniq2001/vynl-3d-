@@ -309,11 +309,11 @@ class ScaleGrips:
                     static = self._overlap_colliders(ignore_buildings=bids, ignore_models=mids)
                     st["_overlap_static"] = static
                 if static:
-                    cands = [c for c in (
+                    cands = overlap.mark_on_walls(prj, (
                         [overlap.collider_from_building(prj.building(i)) for i in bids if prj.building(i) is not None]
                         + [overlap.collider_from_model(prj.model(i)) for i in mids
                            if prj.model(i) is not None and not overlap.is_ground_or_terrain_model(prj.model(i))]
-                    ) if c is not None]
+                    ))
                     blocker = overlap.first_overlap(cands, static)
                     if blocker is not None:
                         prev_f = st.get("f")

@@ -6352,14 +6352,11 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             moving = (
                 overlap.colliders_from_pose(self.project, base, bids, mids)
                 if base is not None
-                else [
-                    c for c in (
-                        [overlap.collider_from_building(self.project.building(i)) for i in bids]
-                        + [overlap.collider_from_model(self.project.model(i)) for i in mids
-                           if overlap.is_collidable_model(self.project.model(i), self.project)]
-                    )
-                    if c is not None
-                ]
+                else overlap.mark_on_walls(
+                    self.project,
+                    [overlap.collider_from_building(self.project.building(i)) for i in bids]
+                    + [overlap.collider_from_model(self.project.model(i)) for i in mids
+                       if overlap.is_collidable_model(self.project.model(i), self.project)])
             )
             cache = (moving, static)
             d["_overlap_cache"] = cache

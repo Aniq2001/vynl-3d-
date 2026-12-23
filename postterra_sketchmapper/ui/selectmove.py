@@ -90,7 +90,10 @@ class SelectMove:
         d = getattr(self, "_drag", None)
         if d is None or not (d.get("kind") == "move" or d.get("kind") == "edge" and d.get("roof")):
             return False
-        if pressed:
+        base = d.get("base")
+        if isinstance(base, dict) and base.get("wall") is not None:  # glued to a wall: Alt takes it off (shape_tools.py)
+            base["off"] = bool(pressed)
+        elif pressed:
             if d.get("lock") is not None:
                 return False
             d["lock"] = "z"

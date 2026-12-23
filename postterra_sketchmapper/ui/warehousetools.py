@@ -25,6 +25,7 @@ import shiboken6
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from .. import overlap
 from .. import preset_use as pu
 from .. import presets as pr
 from .. import warehouse as wh
@@ -681,17 +682,29 @@ class WarehouseTools:
         if self._wh_place is None:
             return False
         item, parts, _size = self._wh_place
+        before_b = {b.id for b in self.project.buildings}
+        before_m = {m.id for m in self.project.models}
         try:
             g = wh.place(self.project, item, parts, point, normal, parent=getattr(self, "edit_context", None))
         except ValueError as e:
             self._hint(str(e))
+            return False
+        new_b = [x.id for x in self.project.buildings if x.id not in before_b]
+        new_m = [x.id for x in self.project.models if x.id not in before_m]
+        hidden = self._overlap_hidden() if hasattr(self, "_overlap_hidden") else None
+        ok, dz, ref = overlap.check_new_items(self.project, new_b, new_m, allow_stack=True, hidden=hidden)
+        if not ok:
+            if self.project.undo():
+                self.project._redo.pop()
+            self._overlap_notify_blocked(ref)
             return False
         if not keep:
             self.set_mode("select")
             self._wh_place = None
         self._after_model_change()
         self.select_group(g.id)
-        self._hint(f"{item.name} placed (a copy of the component '{g.definition}') · Ctrl+Z takes it back"
+        prefix = f"{overlap.stacked_msg(ref)} · " if abs(dz) > 1e-6 and ref is not None else ""
+        self._hint(f"{prefix}{item.name} placed (a copy of the component '{g.definition}') · Ctrl+Z takes it back"
                    + (" · click to place another" if keep else ""))
         return True
 

@@ -613,15 +613,25 @@ class SketchUpExtras(GuideLook):
 
     def _locked_move(self, d, o, ray, snap) -> str:
         """A Move drag held to one axis: the move is the point on that axis nearest the mouse (any view angle)."""
+        from .. import overlap
         from ..modeling import line_ray_param
+        from .photo_grips import is_only_photo_grounds
 
         axis = d["lock"]
         u = np.array(AXIS_UNITS[axis])
         t = snap(line_ray_param(d["pos"], u, o, ray))
         dx, dy, dz = (float(v) for v in u * t)
+        blocker = None
+        if (not is_only_photo_grounds(self.project, d["ids"], d.get("mids", []))
+                and not (d.get("base") or {}).get("roofs") and hasattr(self, "_overlap_drag_cache")):
+            moving, static = self._overlap_drag_cache(d, d["ids"], d.get("mids", []))
+            dx, dy, dz, _cl, blocker = overlap.clamp_move_delta(moving, dx, dy, dz, static)
+            t = float(dx * u[0] + dy * u[1] + dz * u[2])
         self.project.move_items(d["ids"], d.get("mids", []), dx, dy, dz, checkpoint=False, base=d["base"])
         d["last"] = (dx, dy, dz)
         self._show_lock_line(d["pos"], axis)
+        if blocker is not None:
+            return f"{overlap.stopped_msg(blocker)} ({abs(t):.2f} m along the {AXIS_WORDS[axis]} axis)"
         return (f"Moved {abs(t):.2f} m along the {AXIS_WORDS[axis]} axis · type a distance to make it exact"
                 + (", or 5x or /5 for more copies" if d.get("copy") else ""))
 
@@ -1212,11 +1222,39 @@ class SketchUpExtras(GuideLook):
             return None
         self._pp_click = None
         try:
+            from .. import overlap
+
             if d["kind"] == "roof":
-                prj.set_building_height(bid, max(0.5, float(d["h0"]) + t), checkpoint=False)
+                want_h = max(0.5, float(d["h0"]) + t)
+                b0 = prj.building(bid)
+                if b0 is not None and hasattr(self, "_overlap_clamp_height"):
+                    want_h, blocker = self._overlap_clamp_height(b0, want_h)
+                    if blocker is not None:
+                        t = want_h - float(d["h0"])
+                prj.set_building_height(bid, want_h, checkpoint=False)
             elif d["kind"] == "wall":
+                b0 = (d.get("base") or {}).get("buildings", {}).get(bid)
+                if b0 is not None and hasattr(self, "_overlap_colliders"):
+                    static = self._overlap_colliders(ignore_buildings=[bid])
+                    if static:
+                        from ..modeling import push_pull_polygon
+
+                        if b0.solid is None:
+                            z0, z1 = float(b0.base_z), max(float(b0.roof_z), float(b0.top_z or b0.roof_z))
+
+                            def _wc(v):
+                                c = overlap.collider_from_polygon(
+                                    push_pull_polygon(b0.polygon, d["ring"], d["edge"], v), z0, z1, item_id=bid
+                                )
+                                return [c] if c is not None else []
+
+                            t, _cl, _blk = overlap.clamp_param(_wc, t, static, zero=0.0)
                 prj.push_pull_wall(bid, d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
             else:
+                if hasattr(self, "_overlap_clamp_face_t"):
+                    t, _blk = self._overlap_clamp_face_t(d, t)
+                    if abs(t) < 1e-6:
+                        return overlap.stopped_msg(_blk) if _blk else overlap.BLOCKED_MSG
                 prj.push_pull_face(bid, d["pos"], d["normal"], t, checkpoint=False, base=d["base"], soft=d.get("soft"),
                                    roof_alone=bool(d.get("roof_alone") or d.get("roofpush")))
         except ValueError as e:

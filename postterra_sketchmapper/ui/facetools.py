@@ -1176,7 +1176,100 @@ class FaceTools(SmoothPush):
     def _roof_edge_moved(t, exactly="") -> str:
         return f"Roof edge {'pulled out' if t >= 0 else 'pushed in'} {exactly}{abs(t):.2f} m"
 
+    def _overlap_face_static(self, d, bid: int):
+        static = d.get("_overlap_static")
+        if static is None and hasattr(self, "_overlap_colliders"):
+            static = self._overlap_colliders(ignore_buildings=[bid])
+            d["_overlap_static"] = static
+        return static or []
+
+    def _overlap_clamp_face_t(self, d, t: float) -> tuple[float, str | None]:
+        """Clamp Push/Pull face distance *t* so it never penetrates models above, below, or beside it."""
+        from .. import line_erase, overlap
+        from ..project import _solid_of
+
+        if abs(float(t)) <= 1e-9 or not hasattr(self, "_overlap_colliders"):
+            return float(t), None
+        bid = d["ids"][0]
+        static = self._overlap_face_static(d, bid)
+        if not static:
+            return float(t), None
+        prj = self.project
+        b0 = (d.get("base") or {}).get("buildings", {}).get(bid) or prj.building(bid)
+        if b0 is None:
+            return float(t), None
+
+        n = np.asarray(d["normal"], float)
+        # Fast exact vertical clamp for flat roofs, level sheets (drawn flat faces), and floor faces
+        if (abs(float(n[2])) > 0.99 and d.get("push_dir") is None
+                and not d.get("roofedge") and not d.get("roofpush") and not d.get("roof_solid")):
+            s0 = _solid_of(b0)
+            f = s0.face_at(d["pos"], d["normal"])
+            face_poly = None
+            if f is not None:
+                try:
+                    fc = s0.faces[f]
+                    outer_xy = s0.vertices[list(fc.outer), :2]
+                    holes_xy = [s0.vertices[list(h), :2] for h in fc.holes]
+                    face_poly = overlap._clean_poly(shapely.Polygon(outer_xy, holes_xy))
+                except Exception:
+                    face_poly = None
+            if face_poly is None or face_poly.is_empty:
+                face_poly = b0.polygon
+            moving_top = float(n[2]) > 0
+            delta_z = float(t) if moving_top else -float(t)
+            if line_erase.is_level_sheet(b0):
+                z_sheet = float(s0.vertices[:, 2].mean()) if len(s0.vertices) else float(b0.base_z)
+                fz0 = fz1 = z_sheet
+            else:
+                pz = float(np.asarray(d["pos"], float)[2])
+                if moving_top:
+                    fz0, fz1 = float(b0.base_z), pz
+                else:
+                    fz0, fz1 = pz, max(float(b0.roof_z), float(b0.top_z) if b0.top_z is not None else float(b0.roof_z))
+            clamped_dz, blocker = overlap.clamp_push_z(face_poly, fz0, fz1, delta_z, static, moving_top=moving_top)
+            if blocker is not None:
+                return (clamped_dz if moving_top else -clamped_dz), blocker
+            return float(t), None
+
+        # General 3D clamp (horizontal wall faces, angled pushes, roof edges, roof solids)
+        def _make_cand(val: float):
+            if abs(val) <= 1e-9:
+                c0 = overlap.collider_from_building(b0)
+                return [c0] if c0 is not None else []
+            if d.get("roofedge"):
+                s0 = _solid_of(b0)
+                s = prj.roof_edge_pulled(s0, d["pos"], val, soft=d.get("soft"))
+                c = overlap.collider_from_solid(s, item_id=bid)
+                return [c] if c is not None else []
+            if d.get("roof_solid") and b0.roof is not None:
+                rs = push_solid_face(b0.roof.solid, d["pos"], d["normal"], val, soft=None,
+                                     copy=d.get("pushcopy", False), direction=d.get("push_dir"))
+                nb = replace(b0, roof=b0.roof.with_solid(rs))
+                c = overlap.collider_from_building(nb)
+                return [c] if c is not None else []
+            if d.get("roofpush") and b0.roof is not None:
+                nb = prj.roof_pushed(bid, d["pos"], d["normal"], val, base=d.get("base"))
+                c = overlap.collider_from_building(nb)
+                return [c] if c is not None else []
+            if d.get("push_dir") is None and b0.roof is not None:
+                _v, _f, _k, s = self._push_shape(d, val)
+                c = overlap.collider_from_solid(s, item_id=bid)
+                return [c] if c is not None else []
+            s0 = prj.view_solid(bid, base=d.get("base"))
+            if d.get("push_dir") is not None:
+                s = push_solid_face(s0, d["pos"], d["normal"], val, soft=None,
+                                    copy=d.get("pushcopy", False), direction=d.get("push_dir"))
+            else:
+                s = prj.pushed_face(s0, d["pos"], d["normal"], val, d.get("soft"), copy=d.get("pushcopy", False))
+            c = overlap.collider_from_solid(s, item_id=bid)
+            return [c] if c is not None else []
+
+        clamped_t, clamped, blocker = overlap.clamp_param(_make_cand, float(t), static, zero=0.0)
+        return (clamped_t, blocker) if clamped else (float(t), None)
+
     def _roof_edge_update(self, d, t) -> str:
+        from .. import overlap
         from ..outlines import solid_mesh
         from ..project import _solid_of
 
@@ -1196,6 +1289,9 @@ class FaceTools(SmoothPush):
             if m is not None:
                 t, note = m[0], ""
                 d["_lvl_kind"], d["_lvl_note"] = "magnet", self._flush_note(m[1])
+        t, blocker = self._overlap_clamp_face_t(d, t)
+        if blocker is not None:
+            note = f" · {overlap.stopped_msg(blocker)}"
         bid = d["ids"][0]
         s0 = _solid_of(d["base"]["buildings"][bid])
         s = self.project.roof_edge_pulled(s0, d["pos"], t, soft=d.get("soft"))
@@ -1209,9 +1305,10 @@ class FaceTools(SmoothPush):
 
     def _roof_solid_push_update(self, d, t) -> str:
         """Live preview for true Solid.push_pull on ``b.roof.solid`` (never wipes out roof cuts/extrusions)."""
-        from .. import roofs
+        from .. import overlap, roofs
         from ..outlines import extrude_buildings
 
+        t, blocker = self._overlap_clamp_face_t(d, t)
         bid = d["ids"][0]
         b0 = d["base"]["buildings"].get(bid) if d.get("base") else self.project.building(bid)
         if b0 is None or b0.roof is None:
@@ -1224,9 +1321,12 @@ class FaceTools(SmoothPush):
             d["sign"] = 1.0 if t > 0 else -1.0
         bm = extrude_buildings([nb])
         self._live_show(nb.id, bm.vertices, bm.faces, bm.kinds, solid=roofs.whole(nb))
-        return self._face_push_status(d, t)
+        msg = self._face_push_status(d, t)
+        return f"{msg} · {overlap.stopped_msg(blocker)}" if blocker else msg
 
     def _face_drag_update(self, d, o, ray, snap):
+        from .. import overlap
+
         prj = self.project
         d["_last_ray"] = (o, ray, snap)
         level_t = getattr(self, "_level_t", None)  # what the cursor points at gives the level (level_snap_tools)
@@ -1237,7 +1337,9 @@ class FaceTools(SmoothPush):
         if d.get("roofedge"):
             return self._roof_edge_update(d, t)
         if d.get("roofpush"):  # a free roof pushed or pulled alone (ui/roofobject.py)
-            return self._roof_push_update(d, t)
+            t, blocker = self._overlap_clamp_face_t(d, t)
+            msg = self._roof_push_update(d, t)
+            return f"{msg} · {overlap.stopped_msg(blocker)}" if blocker else msg
         if d.get("roof_solid"):  # solid push/pull directly on b.roof.solid (edited/cut/vertical/angled roof face)
             return self._roof_solid_push_update(d, t)
         if d["kind"] == "face":  # only drawn while the mouse moves (one building); _face_drag_commit makes it
@@ -1245,20 +1347,25 @@ class FaceTools(SmoothPush):
             from ..outlines import extrude_buildings, solid_mesh
             from ..project import _solid_of, _with_solid
 
+            t, blocker = self._overlap_clamp_face_t(d, t)
             bid = d["ids"][0]
             b0 = d["base"]["buildings"].get(bid) if d.get("base") else prj.building(bid)
             if d.get("push_dir") is None and b0 is not None and b0.roof is not None:
                 if self._push_same(d, t):  # the mouse moved less than a snap step (ui/smooth_push.py)
                     self.plotter.render()
-                    return self._face_push_status(d, t)
+                    msg = self._face_push_status(d, t)
+                    return f"{msg} · {overlap.stopped_msg(blocker)}" if blocker else msg
                 v, f, k, s = self._push_shape(d, t)
                 d["t"] = t
                 if t:
                     d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way the face was dragged
                 self._live_show(bid, v, f, k, solid=s)
-                return self._face_push_status(d, t)
+                msg = self._face_push_status(d, t)
+                return f"{msg} · {overlap.stopped_msg(blocker)}" if blocker else msg
             s0 = prj.view_solid(bid, base=d["base"])  # its walls and its roof piece, as before the drag
-            if d.get("push_dir") is not None:
+            if abs(t) <= 1e-9:
+                s = s0
+            elif d.get("push_dir") is not None:
                 s = push_solid_face(s0, d["pos"], d["normal"], t, soft=None,
                                     copy=d.get("pushcopy", False), direction=d.get("push_dir"))
             else:
@@ -1269,11 +1376,21 @@ class FaceTools(SmoothPush):
             if t:
                 d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way the face was dragged
             self._live_show(bid, *solid_mesh(s), solid=s)
-            return self._face_push_status(d, t)
+            msg = self._face_push_status(d, t)
+            return f"{msg} · {overlap.stopped_msg(blocker)}" if blocker else msg
         return self._edge_drag_to(d, o, ray, snap)
 
     def _apply_face_push(self, d, value: float, exactly: str = "") -> str:
         """Commit a face Push/Pull for *d* by *value* (routes edited/vertical/angled roof pushes to roof_face_edit)."""
+        from .. import overlap
+
+        clamped_val, blocker = self._overlap_clamp_face_t(d, float(value))
+        if blocker is not None and abs(clamped_val - float(value)) > 1e-4:
+            if exactly:
+                raise ValueError(f"{overlap.BLOCKED_MSG} ({blocker})")
+            value = clamped_val
+            if abs(value) <= 1e-6:
+                raise ValueError(overlap.stopped_msg(blocker))
         bid = d["ids"][0]
         copy = bool(d.get("pushcopy", False))
         direction = d.get("push_dir")
@@ -1299,6 +1416,15 @@ class FaceTools(SmoothPush):
 
     def _commit_roof_push(self, d, value: float, exactly: str = "") -> str:
         """Commit a parametric free-roof push, falling back to solid push if parametric rebuild would drop cuts."""
+        from .. import overlap
+
+        clamped_val, blocker = self._overlap_clamp_face_t(d, float(value))
+        if blocker is not None and abs(clamped_val - float(value)) > 1e-4:
+            if exactly:
+                raise ValueError(f"{overlap.BLOCKED_MSG} ({blocker})")
+            value = clamped_val
+            if abs(value) <= 1e-6:
+                raise ValueError(overlap.stopped_msg(blocker))
         bid = d["ids"][0]
         nb = self.project.roof_pushed(bid, d["pos"], d["normal"], value, base=d["base"])
         preserves = getattr(self, "_roof_push_preserves_cuts", lambda _d, _nb: True)
@@ -1320,6 +1446,12 @@ class FaceTools(SmoothPush):
             return
         try:
             if d.get("roofedge"):
+                t, blocker = self._overlap_clamp_face_t(d, float(t))
+                if abs(t) <= 1e-6:
+                    d["t"] = 0.0
+                    if blocker:
+                        self._overlap_notify_blocked(blocker)
+                    return
                 self.project.pull_roof_edge(d["ids"][0], d["pos"], t, checkpoint=False, base=d["base"],
                                             soft=d.get("soft"))
                 return
@@ -1332,8 +1464,13 @@ class FaceTools(SmoothPush):
             self.statusBar().showMessage(str(e))
 
     def _face_drag_typed(self, d, value):
+        from .. import overlap
+
         if d.get("roofedge"):
             value *= d.get("sign", 1.0)  # along the drag: a side dragged in goes in, minus turns it
+            clamped_val, blocker = self._overlap_clamp_face_t(d, float(value))
+            if blocker is not None and abs(clamped_val - float(value)) > 1e-4:
+                raise ValueError(f"{overlap.BLOCKED_MSG} ({blocker})")
             self.project.pull_roof_edge(d["ids"][0], d["pos"], value, checkpoint=False, base=d["base"],
                                         soft=d.get("soft"))
             d["t"] = value

@@ -940,6 +940,13 @@ class FreeMoveTools:
             if getattr(self, "ortho_on", False) and axis_lock is None and snap_pos is None and not free_3d:
                 dx, dy = (dx, 0.0) if abs(dx) >= abs(dy) else (0.0, dy)
 
+        blocker = None
+        if not photo_only and not (d.get("base") or {}).get("roofs") and hasattr(self, "_overlap_drag_cache"):
+            from .. import overlap
+
+            moving, static = self._overlap_drag_cache(d, d["ids"], d.get("mids", []))
+            dx, dy, dz, _cl, blocker = overlap.clamp_move_delta(moving, dx, dy, dz, static)
+
         self.project.move_items(d["ids"], d.get("mids", []), dx, dy, dz, checkpoint=False, base=d["base"])
         d["last"] = (dx, dy, dz)
 
@@ -952,6 +959,10 @@ class FreeMoveTools:
 
         dist = math.sqrt(dx * dx + dy * dy + dz * dz)
         suffix = ", or 5x or /5 for more copies" if d.get("copy") else ""
+        if blocker is not None:
+            from .. import overlap
+
+            return f"{overlap.stopped_msg(blocker)} (Δx={dx:+.2f}, Δy={dy:+.2f}, Δz={dz:+.2f} m)"
         if axis_lock is not None:
             why = " (Alt)" if alt_vertical else ""
             return f"Moved {dist:.2f} m along {AXIS_LABELS[axis_lock]}{why} · type distance or dx,dy,dz{suffix}"
@@ -979,27 +990,43 @@ class FreeMoveTools:
         recent = self._recent_drag() if hasattr(self, "_recent_drag") else None
         prj = self.project
         if z_exact is not None:
+            from .. import overlap
+
             bids, mids = self._selection() if hasattr(self, "_selection") else ([], self._freemove_selected_models())
             if recent is not None and recent.get("kind") == "move":
                 bids, mids = recent.get("ids", []), recent.get("mids", [])
             if not mids and not bids:
                 return False
             try:
+                base = prj.item_pose(bids, mids)
+                bounds = prj._pose_bounds(base)
+                if bounds is None:
+                    return False
+                dz = z_exact - float(bounds[0][2])
+                clamped_note = None
+                if hasattr(self, "_overlap_colliders"):
+                    static = self._overlap_colliders(ignore_buildings=bids, ignore_models=mids)
+                    moving = overlap.colliders_from_pose(prj, base, bids, mids)
+                    _cx, _cy, cdz, clamped, blocker = overlap.clamp_move_delta(moving, 0.0, 0.0, dz, static)
+                    if clamped:
+                        if abs(cdz) < 1e-4 and abs(dz) >= 1e-4:
+                            raise ValueError(f"{overlap.BLOCKED_MSG} ({blocker})" if blocker else overlap.BLOCKED_MSG)
+                        dz = cdz
+                        z_exact = float(bounds[0][2]) + dz
+                        clamped_note = overlap.stopped_msg(blocker) if blocker else overlap.BLOCKED_MSG
                 if mids and not bids:
                     set_model_elevation(prj, mids, z_exact, checkpoint=True)
                 else:
-                    base = prj.item_pose(bids, mids)
-                    bounds = prj._pose_bounds(base)
-                    if bounds is None:
-                        return False
-                    dz = z_exact - float(bounds[0][2])
                     prj.move_items(bids, mids, 0.0, 0.0, dz, checkpoint=True, base=base)
             except ValueError as e:
                 if hasattr(self, "cmd_bar"):
                     self.cmd_bar.log(str(e))
+                if hasattr(self, "statusBar"):
+                    self.statusBar().showMessage(str(e))
                 return True
             self._after_model_change()
-            msg = f"Elevation set to Z = {z_exact:.2f} m (Ctrl+Z to undo)"
+            msg = (f"{clamped_note} (Z = {z_exact:.2f} m)" if clamped_note
+                   else f"Elevation set to Z = {z_exact:.2f} m (Ctrl+Z to undo)")
             if hasattr(self, "cmd_bar"):
                 self.cmd_bar.log(msg)
             if hasattr(self, "statusBar"):
@@ -1008,26 +1035,49 @@ class FreeMoveTools:
 
         dx, dy, dz = vec
         if recent is not None and recent.get("kind") == "move":
+            from .. import overlap
+
             try:
+                if hasattr(self, "_overlap_colliders") and not (recent.get("base") or {}).get("roofs"):
+                    rb, rm = recent["ids"], recent.get("mids", [])
+                    static = self._overlap_colliders(ignore_buildings=rb, ignore_models=rm)
+                    moving = overlap.colliders_from_pose(prj, recent["base"], rb, rm)
+                    shifted = [overlap.shift_collider(c, dx, dy, dz) for c in moving]
+                    blocker = overlap.first_overlap(shifted, static)
+                    if blocker is not None:
+                        raise ValueError(f"{overlap.BLOCKED_MSG} ({blocker})")
                 prj.move_items(recent["ids"], recent.get("mids", []), dx, dy, dz, checkpoint=False, base=recent["base"])
                 recent["last"] = (dx, dy, dz)
             except ValueError as e:
                 if hasattr(self, "cmd_bar"):
                     self.cmd_bar.log(str(e))
+                if hasattr(self, "statusBar"):
+                    self.statusBar().showMessage(str(e))
                 return True
             self._after_model_change()
             self._last_drag_undo = len(prj._undo)
         else:
+            from .. import overlap
+
             if getattr(self, "click_mode", "select") not in ("movebld", "select"):
                 return False
             bids, mids = self._selection() if hasattr(self, "_selection") else ([], self._freemove_selected_models())
             if not bids and not mids:
                 return False
             try:
+                if hasattr(self, "_overlap_colliders"):
+                    static = self._overlap_colliders(ignore_buildings=bids, ignore_models=mids)
+                    moving = overlap.colliders_from_pose(prj, prj.item_pose(bids, mids), bids, mids)
+                    shifted = [overlap.shift_collider(c, dx, dy, dz) for c in moving]
+                    blocker = overlap.first_overlap(shifted, static)
+                    if blocker is not None:
+                        raise ValueError(f"{overlap.BLOCKED_MSG} ({blocker})")
                 prj.move_items(bids, mids, dx, dy, dz, checkpoint=True)
             except ValueError as e:
                 if hasattr(self, "cmd_bar"):
                     self.cmd_bar.log(str(e))
+                if hasattr(self, "statusBar"):
+                    self.statusBar().showMessage(str(e))
                 return True
             self._after_model_change()
         msg = f"Moved by ({dx:+.2f}, {dy:+.2f}, {dz:+.2f} m) (Ctrl+Z to undo)"
@@ -1039,32 +1089,69 @@ class FreeMoveTools:
 
     # ------------------------------------------------------------------ bar actions on selected models
     def set_selected_models_elevation(self, z_bottom: float) -> None:
+        from .. import overlap
+
         mids = self._freemove_selected_models()
         if not mids:
             return
+        z_target = float(z_bottom)
+        clamped_note = None
+        if hasattr(self, "_overlap_colliders"):
+            base = self.project.item_pose([], mids)
+            bounds = self.project._pose_bounds(base)
+            if bounds is not None:
+                dz = z_target - float(bounds[0][2])
+                static = self._overlap_colliders(ignore_models=mids)
+                moving = overlap.colliders_from_pose(self.project, base, [], mids)
+                _cx, _cy, cdz, clamped, blocker = overlap.clamp_move_delta(moving, 0.0, 0.0, dz, static)
+                if clamped:
+                    if abs(cdz) < 1e-4 and abs(dz) >= 1e-4:
+                        if hasattr(self, "_overlap_notify_blocked"):
+                            self._overlap_notify_blocked(blocker)
+                        return
+                    z_target = float(bounds[0][2]) + cdz
+                    clamped_note = overlap.stopped_msg(blocker) if blocker else overlap.BLOCKED_MSG
         try:
-            set_model_elevation(self.project, mids, float(z_bottom), checkpoint=True)
+            set_model_elevation(self.project, mids, z_target, checkpoint=True)
         except ValueError as e:
             if hasattr(self, "statusBar"):
                 self.statusBar().showMessage(str(e))
             return
         self._after_model_change()
         if hasattr(self, "statusBar"):
-            self.statusBar().showMessage(f"Model elevation set to Z = {float(z_bottom):.2f} m (Ctrl+Z to undo)")
+            self.statusBar().showMessage(
+                f"{clamped_note} (Z = {z_target:.2f} m)" if clamped_note
+                else f"Model elevation set to Z = {z_target:.2f} m (Ctrl+Z to undo)"
+            )
 
     def drop_selected_models_to_ground(self) -> None:
         self.set_selected_models_elevation(0.0)
 
     def rotate_selected_models_3d(self, axis, angle_deg: float) -> None:
+        from .. import overlap
+
         mids = self._freemove_selected_models()
         if not mids:
             return
+        prj = self.project
+        before = (list(prj._undo), list(prj._redo), prj._rev)
         try:
-            rotate_models_3d(self.project, mids, axis, float(angle_deg), checkpoint=True)
+            rotate_models_3d(prj, mids, axis, float(angle_deg), checkpoint=True)
         except ValueError as e:
             if hasattr(self, "statusBar"):
                 self.statusBar().showMessage(str(e))
             return
+        if hasattr(self, "_overlap_hidden"):
+            ok_ov, _dz_ov, ref_ov = overlap.check_new_items(
+                prj, [], mids, allow_stack=False, hidden=self._overlap_hidden()
+            )
+            if not ok_ov:
+                prj.undo()
+                prj._undo[:], prj._redo[:], prj._rev = before
+                self._after_model_change()
+                if hasattr(self, "_overlap_notify_blocked"):
+                    self._overlap_notify_blocked(ref_ov)
+                return
         self._after_model_change()
         key = AXIS_ALIASES.get(str(axis).strip().lower(), str(axis))
         label = AXIS_LABELS.get(key, str(axis))

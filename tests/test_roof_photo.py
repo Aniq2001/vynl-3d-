@@ -214,3 +214,185 @@ def test_a_step_of_the_drag_stays_quick(house):
         prj.move_roof_line(bid, a, a, (-0.7 * k, -0.1 * k, 0.0), checkpoint=False, base=base)
         took.append(time.perf_counter() - t)
     assert np.median(took) < 0.15
+
+
+# ---------------------------------------------------------------------------- what the reviews found
+def _old_file(prj, bid):
+    """As a file of before 23 December opens: nobody wrote down where the pictures were cut."""
+    prj.building_face_textures[bid] = {k: replace(t, cut=None) for k, t in prj.building_face_textures[bid].items()}
+
+
+@pytest.mark.parametrize("old", [False, True], ids=["new", "old file"])
+def test_a_house_moved_a_metre_keeps_the_photo_of_where_it_was_painted(house, old):
+    prj, bid, _gm = house
+    if old:
+        _old_file(prj, bid)
+    prj.move_items([bid], [], 1.5, -1.0)
+    frame = mp.frame_of(prj.building(bid))
+    p, q = _ends(prj, bid)
+    _drag(prj, bid, p, p + (p - q) * 8 + (1.0, 2.0, 0.0))
+    assert _drawn(prj, np.linalg.inv(frame))[0].max() < 0.8
+
+
+def test_a_tif_moved_after_the_painting_does_not_mix_two_places(house):
+    prj, bid, gm = house
+    gm.matrix = np.array([[1.0, 0, 0, 1.5], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]) @ gm.matrix
+    _to_the_photo(prj, bid)
+    assert _drawn(prj)[0].max() < 0.8
+
+
+def test_an_old_file_still_gets_the_tif_past_its_pictures(house):
+    prj, bid, _gm = house
+    _old_file(prj, bid)
+    p = min(rp.handles(prj.building(bid).roof)[0], key=lambda p: p[0] + p[1])
+    _drag(prj, bid, p, p + (-3.0, -2.0, 0.0))
+    assert _drawn(prj)[0].max() < 0.8
+
+
+def _south(prj, bid):
+    s = prj.building(bid).roof.solid
+    return f"roof_solid:{min(range(len(s.faces)), key=lambda f: s.normal(f)[1] + 9 * (s.normal(f)[2] < 0.05))}"
+
+
+@pytest.mark.parametrize("old", [False, True], ids=["new", "old file"])
+def test_a_slope_lined_up_by_hand_is_not_used_for_the_others(house, old):
+    """Position Texture makes a picture over the whole roof's box, sharper than the TIF."""
+    prj, bid, _gm = house
+    slot, key = prj.building_face_textures[bid], _south(prj, bid)
+    img = np.repeat(np.repeat(np.roll(_photo(), (40, 60), axis=(0, 1)), 2, axis=0), 2, axis=1)
+    name = slot[key].name if old else mp.named_by_hand(slot[key].name)
+    hand = SurfaceTexture(img, 60.0, 60.0, name, (1 / 60, 0.0, 0.5, 0.0, 1 / 60, 0.5))
+    if old:
+        _old_file(prj, bid)
+    prj.building_face_textures[bid][key] = hand
+    _to_the_photo(prj, bid)
+    after = prj.building_face_textures[bid]
+    assert sum(t.image is img for t in after.values()) == 1 and after[_south(prj, bid)].image is img
+    off, _shows, on = _drawn(prj)
+    assert off[on != 1].max() < 0.8
+
+
+def test_a_slope_placed_by_hand_gets_another_name():
+    assert {mp.named_by_hand("site" + end) for end in (mp.OF_ITS_PLACE, mp.FROM_ABOVE)} == {"site" + mp.BY_HAND}
+    assert mp.named_by_hand("Brick") == "Brick"
+
+
+def test_a_pitch_typed_after_a_steep_drag_puts_the_photo_right(house):
+    prj, bid, _gm = house
+    prj.change_roof(bid, pitch=52.0)  # (much steeper in one go: the photo was gone from it)
+    assert len(prj.building_face_textures[bid]) == 4 and _drawn(prj)[0].max() < 0.8
+    base = prj.building_pose([bid])
+    prj.change_roof(bid, pitch=64.0, checkpoint=False, base=base)
+    assert _drawn(prj)[0].max() < 0.8
+    prj.change_roof(bid, pitch=55.0, checkpoint=False, base=base)
+    assert _drawn(prj)[0].max() < 0.8
+
+
+def test_a_steep_slope_made_less_steep_shows_its_place(tmp_path):
+    """The lower slopes of a mansard take the photo as a wall does."""
+    prj = Project()
+    at = np.array([[-HALF, HALF], [HALF, HALF], [HALF, -HALF], [-HALF, -HALF]])
+    gm = _add_geotiff_ground_model(prj, tmp_path, img=_photo(), corners=at)
+    b = prj.add_building(box(-17.6, -18.1, 17.6, 18.1), 6.0)
+    prj.set_roof(b.id, RoofSpec("mansard"))
+    piece = mp.copy_whole(prj, gm)
+    for r in prj._face_records(prj.building(b.id)):
+        if r[6] and r[2][2] > 0.05:
+            mp.paste_on_face(prj, b.id, r[0], piece)
+    p = min(rp.handles(prj.building(b.id).roof)[0], key=lambda p: p[0] + p[1])
+    _drag(prj, b.id, p, p + (-6.0, -6.0, 0.0))
+    s, slot, seen = prj.building(b.id).roof.solid, prj.building_face_textures[b.id], 0
+    for o in prj._building_mesh_objects():
+        if o.uv is None or o.image is None:
+            continue
+        T, UV = np.asarray(o.vertices)[o.faces], np.asarray(o.uv)[o.faces]
+        n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+        n /= np.linalg.norm(n, axis=1)[:, None] + 1e-12
+        for t, uv, m in zip(T, UV, n):
+            if 0.55 < m[2] < 0.95 and np.linalg.norm(np.cross(t[1] - t[0], t[2] - t[0])) > 2.0:
+                q, h, wd = uv.mean(axis=0) % 1.0, *o.image.shape[:2]
+                c = np.asarray(o.image)[int((1 - q[1]) * h) % h, int(q[0] * wd) % wd].astype(float)
+                assert np.hypot(c[0] / 4 - HALF - t[:, 0].mean(), c[1] / 4 - HALF - t[:, 1].mean()) < 0.8
+                seen += 1
+    assert seen >= 2 and slot and s.is_closed()
+
+
+def test_a_roof_over_two_tifs_takes_each_ones_part(tmp_path):
+    prj, img = Project(), _photo()
+    maps = []
+    for name, part, x0, x1 in (("west.tif", img[:, :PX // 2], -HALF, 0.0), ("east.tif", img[:, PX // 2:], 0.0, HALF)):
+        at = np.array([[x0, HALF], [x1, HALF], [x1, -HALF], [x0, -HALF]])
+        maps.append(_add_geotiff_ground_model(prj, tmp_path, name=name, img=part, corners=at))
+    b = prj.add_building(box(-12.0, -18.1, 12.0, 18.1), 6.0)
+    prj.set_roof(b.id, RoofSpec("gable", overhang=0.0))
+    for r in prj._face_records(prj.building(b.id)):
+        if r[6] and r[2][2] > 0.05:
+            mp.paste_on_face(prj, b.id, r[0], mp.copy_whole(prj, maps[int(r[2][0] > 0)]))
+    top = max(p[2] for p in rp.handles(prj.building(b.id).roof)[0])
+    a, c = sorted((p for p in rp.handles(prj.building(b.id).roof)[0] if p[2] > top - 0.01), key=lambda p: p[1])
+    prj.move_roof_line(b.id, a, c, (3.0, 0.0, 0.0))
+    assert _drawn(prj)[0].max() < 0.8
+
+
+def test_past_the_edge_of_the_tif_the_part_on_it_is_still_right(tmp_path):
+    prj = Project()
+    at = np.array([[-HALF, HALF], [-4.0, HALF], [-4.0, -HALF], [-HALF, -HALF]])  # it ends 4 m west of the middle
+    gm = _add_geotiff_ground_model(prj, tmp_path, img=_photo()[:, :int(26 * 15)], corners=at)
+    b = prj.add_building(box(-17.6, -18.1, 17.6, 18.1), 6.0)
+    prj.set_roof(b.id, RoofSpec("hip", overhang=0.0))
+    piece = mp.copy_whole(prj, gm)
+    for r in prj._face_records(prj.building(b.id)):
+        if r[6] and r[2][2] > 0.05 and r[2][0] < 0.3:
+            mp.paste_on_face(prj, b.id, r[0], piece)
+    for old in (False, True):
+        if old:
+            _old_file(prj, b.id)
+        prj.change_roof(b.id, overhang=1.0 + old)
+        off = []
+        for o in prj._building_mesh_objects():
+            if o.uv is None or o.image is None:
+                continue
+            for t, uv in zip(np.asarray(o.vertices)[o.faces], np.asarray(o.uv)[o.faces]):
+                if np.cross(t[1] - t[0], t[2] - t[0])[2] < 0.05:
+                    continue
+                w = np.random.default_rng(2).dirichlet([1, 1, 1], 400)
+                p, q = w @ t, (w @ uv) % 1.0
+                h, wd = o.image.shape[:2]
+                rows, cols = ((1 - q[:, 1]) * h).astype(int) % h, (q[:, 0] * wd).astype(int) % wd
+                c = np.asarray(o.image)[rows, cols].astype(float)
+                d = np.hypot(c[:, 0] / 4 - HALF - p[:, 0], c[:, 1] / 4 - HALF - p[:, 1])
+                off.append(d[p[:, 0] < -4.3])
+        assert np.concatenate(off).max() < 0.8, old
+
+
+@pytest.mark.parametrize("way", ["wall", "roof moved", "roof scaled"])
+def test_the_photo_stays_when_the_roof_changes_another_way(house, way):
+    prj, bid, _gm = house
+    if way == "wall":
+        prj.set_roof_locked(bid, True)
+        prj.push_pull_face(bid, (17.6, 0.0, 3.0), (1.0, 0.0, 0.0), 3.0)
+    else:
+        prj.set_roof_locked(bid, False)
+        base = prj.roof_pose(bid)
+        for k in (0.5, 1.0):
+            if way == "roof moved":
+                prj.move_items([bid], [], 3.0 * k, 0.0, base=base)
+            else:
+                prj.scale_items([bid], [], 1.0 + 0.2 * k, base=base)
+    V = prj.building(bid).roof.solid.vertices
+    assert max(np.abs(V[:, 0]).max(), np.abs(V[:, 1]).max()) > 19.0
+    assert _drawn(prj)[0].max() < 0.8
+
+
+def test_a_look_at_a_few_points_does_not_copy_the_whole_tif():
+    import tracemalloc
+    from types import SimpleNamespace
+
+    sample = SimpleNamespace(image=np.zeros((2000, 2000, 3), np.uint8), bounds=None,
+                             world_to_uv=np.array([[1.0, 0, 0], [0, 1.0, 0]]))
+    X, Y = np.meshgrid(np.linspace(0, 1, 16), np.linspace(0, 1, 16))
+    tracemalloc.start()
+    mp._sample_points(sample, X, Y, (0, 0, 0))
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 4e6

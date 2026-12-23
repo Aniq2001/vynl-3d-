@@ -31,6 +31,8 @@ COLOUR_TOL = 34.0  # how far (RGB) a pixel's colour may be from the clicked colo
 MIN_SIDE = 1.0  # metres: a piece is at least this big
 MAX_PX = 2048  # the copied picture's longest side, in pixels
 OF_ITS_PLACE = " of its place"  # the name of the photo a roof took of its own place ends so (roof_photo.py)
+FROM_ABOVE = OF_ITS_PLACE + ", from above"  # a steep slope's: not squeezed over it as over a wall (roof_photo.py)
+BY_HAND = ", placed by hand"  # and of one moved with Position Texture: it is that slope's own from then on
 WALL_LIMIT = 0.5  # faces steeper than this (|normal z| below it) take the picture as a wall does
 
 _EYE = np.eye(4)
@@ -47,6 +49,7 @@ class MapPiece:
     # the map itself (a MapTextureSample), not a piece of it: each roof it is pasted on takes the map of its own
     # place, straight from above, and keeps it when the building moves (copy_whole, piece_for_face)
     place: object = None
+    cut: tuple | None = None  # where on the map a picture of its place was cut (place_of)
 
     @property
     def size(self) -> tuple:
@@ -62,6 +65,27 @@ def frame_of(b) -> np.ndarray:
         return _EYE
     a = np.asarray(f, float).reshape(4, 4)
     return a if np.all(np.isfinite(a)) else _EYE
+
+
+def place_of(sample, frame) -> tuple | None:
+    """Where on map *sample* a building with this *frame* stands: the 2x3 affine, as six numbers, from the plan metres
+    of its own frame to the map's uv. It is another one once the building or the map has moved."""
+    M = sample.world_to_uv
+    if M is None and sample.bounds is not None:
+        M = mtc._bounds_to_world_to_uv(sample.bounds)
+    if M is None:
+        return None
+    M, f = np.asarray(M, float), np.asarray(frame, float)
+    at = np.column_stack([M[:2, :2] @ f[:2, :2], M[:2, :2] @ f[:2, 3] + M[:2, 2]])
+    return tuple(float(v) for v in at.ravel())
+
+
+def named_by_hand(name: str) -> str:
+    """The name of picture *name* once it is placed by hand."""
+    for end in (FROM_ABOVE, OF_ITS_PLACE):
+        if name.endswith(end):
+            return name[:-len(end)] + BY_HAND
+    return name
 
 
 def composed(a, frame) -> tuple | None:
@@ -277,9 +301,9 @@ def _sample_points(sample, wx: np.ndarray, wy: np.ndarray, outside) -> np.ndarra
     c0, r0 = np.floor(sc).astype(np.intp), np.floor(sr).astype(np.intp)
     c1, r1 = np.minimum(c0 + 1, w - 1), np.minimum(r0 + 1, h - 1)
     fc, fr = (sc - c0)[..., None], (sr - r0)[..., None]
-    s = src.astype(np.float32)
-    top = s[r0, c0] * (1 - fc) + s[r0, c1] * fc
-    bot = s[r1, c0] * (1 - fc) + s[r1, c1] * fc
+    s = [src[r, c].astype(np.float32) for r in (r0, r1) for c in (c0, c1)]  # (not all of a big map's pixels)
+    top = s[0] * (1 - fc) + s[1] * fc
+    bot = s[2] * (1 - fc) + s[3] * fc
     out = np.clip(np.rint(top * (1 - fr) + bot * fr), 0, 255).astype(np.uint8)
     off = (u < -0.5 / w) | (u > 1 + 0.5 / w) | (v < -0.5 / h) | (v > 1 + 0.5 / h)
     out[off] = np.asarray(outside, np.uint8)[:3]
@@ -320,7 +344,7 @@ def piece_for_face(project, bid: int, keys, sample, *, max_px: int = MAX_PX) -> 
     if img is None:
         raise ValueError("There is no map there to copy.")
     return MapPiece(img, (float(wx.min()), float(wy.min()), float(wx.max()), float(wy.max())),
-                    sample.label + OF_ITS_PLACE, sample.label)
+                    sample.label + OF_ITS_PLACE, sample.label, cut=place_of(sample, fr))
 
 
 def _faces_up(T: np.ndarray) -> bool:
@@ -407,7 +431,7 @@ def paste_on_face(project, bid: int, face_key: str, piece, name: str | None = No
     pinned, (w, h) = fit
     tex = project.set_face_texture(bid, str(face_key), image, w, h, label, checkpoint=checkpoint,
                                    include_merged=include_merged)
-    glued = replace(tex, pinned=pinned)
+    glued = replace(tex, pinned=pinned, cut=getattr(piece, "cut", None))
     if getattr(b, "tex_frame", None) is None:  # from now on its moves are kept: the picture goes with it
         b.tex_frame = tuple(float(v) for v in _EYE.ravel())  # no shape change, so set on the building itself
     slot = project.building_face_textures.setdefault(bid, {})

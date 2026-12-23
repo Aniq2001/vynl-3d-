@@ -8,7 +8,8 @@ photo squeezed over it. So after a roof has changed (Project._put_roof) each suc
 
 * its picture still covers it: it is left alone,
 * it grew past it: it takes a picture of the whole roof's place. That is cut from the map when the map is still under it
-  (told by comparing the two), else put together from the pictures the roof's slopes had,
+  (the picture knows where it was cut: map_piece.place_of; in an older file the two are compared), else put together
+  from the pictures the roof's slopes had,
 * it is steep: it keeps the photo as seen straight from above.
 
 A picture moved by hand (Position Texture), a material and the photo on a wall are left as they were. No Qt here.
@@ -24,12 +25,14 @@ import numpy as np
 from . import map_piece
 from . import map_texture_copy as mtc
 
-FROM_ABOVE = map_piece.OF_ITS_PLACE + ", from above"  # a steep slope's: not squeezed over it as over a wall
+FROM_ABOVE = map_piece.FROM_ABOVE
 MAX_PX = 4096  # the longest side of the picture of a whole roof
 MORE = 0.25  # past the old roof the picture is made this much bigger, so a drag does not make a new one at each step
-SAME = 14.0  # the roof's picture and the map differ less than this (of 255, the middle one): it is the map's place still
+SAME = 14.0  # two pictures of one place differ less than this (of 255, the middle one)
+ASIDE = 0.5  # m: and half as much as they do this far aside, or nobody can tell where it was cut
+NEAR = 0.02  # m: a building or a map moved less than this stands where it stood
 ROWS = 256
-KEPT = "_roof_photo"  # Project.__dict__: the last picture made, for the next step of the drag
+KEPT = "_roof_photo"  # Project.__dict__: the last pictures made, for the next step of the drag
 
 
 @dataclass
@@ -58,7 +61,12 @@ class _Laid:
 
     @property
     def label(self) -> str:
-        return str(self.tex.name).split(map_piece.OF_ITS_PLACE)[0]
+        return _label(self.tex)
+
+
+def _label(tex) -> str:
+    """The name of the map the picture *tex* was cut from."""
+    return str(tex.name).split(map_piece.OF_ITS_PLACE)[0]
 
 
 def _after(a, g) -> np.ndarray:
@@ -100,21 +108,24 @@ def _is_level(g) -> bool:
     return bool(np.array_equal(g, np.eye(2, 3)))
 
 
-def _laid(project, b, textures) -> dict:
-    """{id of the picture: _Laid} of the pictures of building *b*'s roof that show their place from above."""
-    faces, out = None, {}
+def _laid(project, b, textures) -> tuple:
+    """({id of the picture: _Laid} of the pictures of building *b*'s roof that show their place from above, {id: the
+    picture} of those stretched over a steep face, as the photo is over a wall)."""
+    faces, out, steep = None, {}, {}
     for key, tex in textures.items():
         name = str(getattr(tex, "name", ""))
         if not map_piece.is_pinned(tex) or not name.endswith((map_piece.OF_ITS_PLACE, FROM_ABOVE)):
             continue
         faces = _faces(project, b) if faces is None else faces
         if key not in faces or _is_level(faces[key][1]) != name.endswith(map_piece.OF_ITS_PLACE):
-            continue  # (stretched over a steep face, as the photo is over a wall)
+            if key in faces and name.endswith(map_piece.OF_ITS_PLACE):
+                steep[id(tex)] = tex
+            continue
         to_uv = _after(np.asarray(tex.pinned, float).reshape(2, 3), faces[key][1])
         a, d = np.diag(to_uv)
         if a > 0 and d > 0 and max(abs(to_uv[0, 1]), abs(to_uv[1, 0])) < 1e-6 * min(a, d) + 1e-9:
             out[id(tex)] = _Laid(tex, to_uv)
-    return out
+    return out, steep
 
 
 def keep_in_place(project, old_b, old: dict, bid: int) -> None:
@@ -123,7 +134,7 @@ def keep_in_place(project, old_b, old: dict, bid: int) -> None:
     slot = project.building_face_textures.get(int(bid))
     if not slot or not old:
         return
-    was = _laid(project, old_b, old)
+    was, steep = _laid(project, old_b, old)
     if not was:
         return
     b = project.building(int(bid))
@@ -131,6 +142,10 @@ def keep_in_place(project, old_b, old: dict, bid: int) -> None:
     for key, tex in slot.items():
         pic = was.get(id(tex))
         if pic is None:
+            if id(tex) in steep and key in faces and _is_level(faces[key][1]):  # it is less steep now
+                pics = _of_one_place(tex.cut, None, _label(tex), was.values())
+                if pics:
+                    grown.setdefault(tuple(id(p) for p in pics), (pics, []))[1].append(key)
             continue
         if key not in faces:  # the upright edge of the roof beside a slope that was steep: not its picture
             edge.add(key)
@@ -139,15 +154,16 @@ def keep_in_place(project, old_b, old: dict, bid: int) -> None:
         uv = P @ pic.to_uv[:, :2].T + pic.to_uv[:, 2]
         spare = 0.75 / np.array(np.asarray(tex.image).shape[1::-1], float)
         if (uv < -spare).any() or (uv > 1 + spare).any():
-            grown.setdefault(pic.label, []).append(key)
+            pics = _of_one_place(tex.cut, pic, pic.label, was.values())
+            grown.setdefault(tuple(id(p) for p in pics), (pics, []))[1].append(key)
         else:
             new[key] = _on(tex, pic.to_uv, g, pic.label)
-    for label, keys in grown.items():
-        pics = [p for p in was.values() if p.label == label]
+    for pics, keys in grown.values():
         P = np.vstack([faces[k][0] for k in keys])
-        sheet = _whole(project, b, label, pics, np.array([P.min(axis=0), P.max(axis=0)]))
+        others = [p for p in was.values() if p.label != pics[0].label and p.tex.cut is not None]
+        sheet = _whole(project, b, pics, others, np.array([P.min(axis=0), P.max(axis=0)]))
         for k in keys:
-            new[k] = _on(sheet.tex, sheet.to_uv, faces[k][1], label)
+            new[k] = _on(sheet.tex, sheet.to_uv, faces[k][1], pics[0].label)
     if edge or any(new[k] is not slot[k] for k in new):
         project.building_face_textures[int(bid)] = {k: new.get(k, t) for k, t in slot.items() if k not in edge}
 
@@ -166,17 +182,61 @@ def _on(tex, to_uv, g, label):
 
 
 # --------------------------------------------------------------------------- the picture of the whole roof
-def _whole(project, b, label, pics, need) -> _Laid:
-    """The photo of the place of the whole roof: all that *pics* cover and the box *need*."""
+def _same_cut(a, b, box) -> bool:
+    """Are *a* and *b* (map_piece.place_of) one place of the map, over the *box* of plan metres?"""
+    a, b = (np.asarray(v, float).reshape(2, 3) for v in (a, b))
+    at = np.array([[x, y, 1.0] for x in np.asarray(box)[:, 0] for y in np.asarray(box)[:, 1]])
+    return bool((np.abs(at @ (a - b).T) / np.linalg.norm(b[:, :2], axis=1)).max() < NEAR)
+
+
+def _of_one_place(cut, own, label, pics) -> list:
+    """Those of *pics*, cut from map *label*, that lie as the picture *own* does (None: as one cut at *cut*). One that
+    was lined up by hand (in a file of before 23 December: BY_HAND) is no picture for the slopes beside it."""
+    out = []
+    for p in pics:
+        if p.label != label:
+            continue
+        if p is not own and cut is not None and p.tex.cut is not None:
+            if not _same_cut(cut, p.tex.cut, p.box):
+                continue
+        elif p is not own and own is not None:
+            lo, hi = np.maximum(own.box[0], p.box[0]), np.minimum(own.box[1], p.box[1])
+            if (hi - lo > 0.1).all() and _differ(own, p, lo, hi) >= SAME:
+                continue
+        out.append(p)
+    return out
+
+
+def _spots(lo, hi) -> tuple:
+    k = (np.arange(16) + 0.5) / 16
+    U, T = np.meshgrid(k, k)
+    return lo[0] + U * (hi[0] - lo[0]), lo[1] + T * (hi[1] - lo[1])
+
+
+def _colours(p, X, Y) -> np.ndarray:
+    return map_piece._sample_points(SimpleNamespace(image=p.tex.image, world_to_uv=p.to_uv, bounds=None), X, Y,
+                                    (0, 0, 0)).astype(int)
+
+
+def _differ(p, q, lo, hi) -> float:
+    """How much the pictures *p* and *q* differ over the box *lo*, *hi*."""
+    X, Y = _spots(lo, hi)
+    return float(np.median(np.abs(_colours(p, X, Y) - _colours(q, X, Y)).max(axis=2)))
+
+
+def _whole(project, b, pics, others, need) -> _Laid:
+    """The photo of the place of the whole roof: all that *pics* cover and the box *need*. *others*: the roof's pictures
+    of other maps, for what lies past the edge of this one."""
     sharp = max(p.sharp for p in pics)
     for p in pics:  # one of an earlier change covers it
         if p.sharp > 0.98 * sharp and p.covers(need):
             return p
-    key = (int(b.id), label, map_piece.frame_of(b).tobytes(), tuple(sorted(id(p.tex.image) for p in pics)))
-    kept = project.__dict__.get(KEPT)
+    key = (int(b.id), map_piece.frame_of(b).tobytes(), tuple(sorted(id(p.tex.image) for p in pics)))
+    made = [v for v in project.__dict__.get(KEPT, ()) if v[0][0] == key[0]]  # (a roof over two maps has two)
+    kept = next((v for v in made if v[0] == key), None)
     boxes = np.array([p.box for p in pics])
     lo, hi = boxes[:, 0].min(axis=0), boxes[:, 1].max(axis=0)
-    if kept is not None and kept[0] == key:
+    if kept is not None:
         if kept[2].covers(need):
             return kept[2]
         lo, hi = kept[2].box
@@ -187,53 +247,80 @@ def _whole(project, b, label, pics, need) -> _Laid:
     sharp = min(sharp, MAX_PX / max(w, h))
     W, H = max(2, math.ceil(w * sharp - 1e-6)), max(2, math.ceil(h * sharp - 1e-6))
     to_uv = np.array([[1.0 / w, 0.0, -lo[0] / w], [0.0, 1.0 / h, -lo[1] / h]])
-    image = _from_map(project, b, label, pics, lo, hi, W, H)
+    image = _from_map(project, b, pics, others, lo, hi, W, H)
     if image is None:
-        image = _from_pictures(project, pics, lo, hi, W, H)
+        image = _from_pictures(project, others + pics, lo, hi, W, H)
     tex = replace(pics[0].tex, image=image, tile_w=float(w), tile_h=float(h), pinned=None)
     sheet = _Laid(tex, to_uv)
-    project.__dict__[KEPT] = (key, pics, sheet)  # (*pics* are kept so that their ids stay theirs)
+    # (*pics* are kept so that their ids stay theirs)
+    project.__dict__[KEPT] = [v for v in made if v is not kept][-1:] + [(key, pics, sheet)]
     return sheet
 
 
-def _from_map(project, b, label, pics, lo, hi, W, H):
-    """The picture cut from the map *label* itself, or None: it is gone, or the building stands elsewhere now."""
+def _from_map(project, b, pics, others, lo, hi, W, H):
+    """The picture cut from the map of *pics* itself, or None: it is gone, or the building stands elsewhere now. Past its
+    edge, from the maps of *others*."""
     fr = map_piece.frame_of(b)
+    maps = {}
     for m in mtc.find_ground_map_models(project, include_hidden=True):
         s = mtc.sample_from_ground_model(m)
-        if s is None or s.image is None or s.label != label or not _still_there(s, fr, pics):
+        if s is None or s.image is None:
             continue
-        s = replace(s, image=mtc._to_rgb_uint8(s.image, bg=mtc.NO_DATA))
-        x = lo[0] + (np.arange(W) + 0.5) * (hi[0] - lo[0]) / W
-        y = hi[1] - (np.arange(H) + 0.5) * (hi[1] - lo[1]) / H
-        plain, out = mtc.plain_colour(project, "roof"), np.empty((H, W, 3), np.uint8)
-        for r in range(0, H, ROWS):  # (in strips: the sums take 30 times the picture's own memory)
-            X, Y = np.meshgrid(x, y[r:r + ROWS])
-            got = map_piece._sample_points(s, fr[0, 0] * X + fr[0, 1] * Y + fr[0, 3],
-                                           fr[1, 0] * X + fr[1, 1] * Y + fr[1, 3], plain)
-            if got is None:
-                return None
-            out[r:r + ROWS] = got
-        return out
-    return None
+        mine = pics if s.label == pics[0].label else [p for p in others if p.label == s.label]
+        if mine and s.label not in maps and _still_there(s, fr, mine):
+            maps[s.label] = replace(s, image=mtc._to_rgb_uint8(s.image, bg=mtc.NO_DATA))
+    own = maps.pop(pics[0].label, None)
+    if own is None:
+        return None
+    x = lo[0] + (np.arange(W) + 0.5) * (hi[0] - lo[0]) / W
+    y = hi[1] - (np.arange(H) + 0.5) * (hi[1] - lo[1]) / H
+    plain, out = mtc.plain_colour(project, "roof"), np.empty((H, W, 3), np.uint8)
+    for r in range(0, H, ROWS):  # (in strips: the sums take 30 times the picture's own memory)
+        X, Y = _in_world(fr, *np.meshgrid(x, y[r:r + ROWS]))
+        got = map_piece._sample_points(own, X, Y, plain)
+        past = ~_on_map(own, X, Y)
+        for s in maps.values():
+            here = past & _on_map(s, X, Y)
+            if here.any():
+                got[here] = map_piece._sample_points(s, X[here][None], Y[here][None], plain)[0]
+                past &= ~here
+        out[r:r + ROWS] = got
+    return out
+
+
+def _in_world(fr, X, Y) -> tuple:
+    return fr[0, 0] * X + fr[0, 1] * Y + fr[0, 3], fr[1, 0] * X + fr[1, 1] * Y + fr[1, 3]
+
+
+def _on_map(sample, X, Y) -> np.ndarray:
+    """Which of the world's points (X, Y) are on map *sample*."""
+    m = np.asarray(map_piece.place_of(sample, np.eye(4))).reshape(2, 3)
+    u, v = (m[k, 0] * X + m[k, 1] * Y + m[k, 2] for k in (0, 1))
+    return (u >= 0) & (u <= 1) & (v >= 0) & (v <= 1)
 
 
 def _still_there(sample, fr, pics) -> bool:
-    """Do the roof's pictures show what map *sample* has there now?"""
-    k = (np.arange(16) + 0.5) / 16
-    U, T = np.meshgrid(k, k)
-    diff = []
+    """Is the place the roof's pictures were cut at still the one it stands on, on map *sample*?"""
+    now = map_piece.place_of(sample, fr)
+    if now is None:
+        return False
+    if all(p.tex.cut is not None for p in pics):
+        return all(_same_cut(p.tex.cut, now, p.box) for p in pics)
+    ours, at, on = [], [], []  # a file of before 23 December: do they show what the map has there, and only there?
     for p in pics:
-        lo, hi = p.box
-        X, Y = lo[0] + U * (hi[0] - lo[0]), lo[1] + T * (hi[1] - lo[1])
-        ours = map_piece._sample_points(SimpleNamespace(image=p.tex.image, world_to_uv=p.to_uv, bounds=None), X, Y,
-                                        (0, 0, 0))
-        there = map_piece._sample_points(sample, fr[0, 0] * X + fr[0, 1] * Y + fr[0, 3],
-                                         fr[1, 0] * X + fr[1, 1] * Y + fr[1, 3], (0, 0, 0))
-        if there is None:
-            return False
-        diff.append(np.abs(ours.astype(int) - there.astype(int)).max(axis=2).ravel())
-    return float(np.median(np.concatenate(diff))) < SAME
+        X, Y = _spots(*p.box)
+        ours.append(_colours(p, X, Y))
+        at.append(_in_world(fr, X, Y))
+        on.append(_on_map(sample, *at[-1]))
+    on = np.concatenate(on)
+    if not on.any():
+        return False
+
+    def differ(dx, dy):
+        there = [map_piece._sample_points(sample, X + dx, Y + dy, (0, 0, 0)).astype(int) for X, Y in at]
+        return float(np.median(np.abs(np.concatenate(ours) - np.concatenate(there)).max(axis=2)[on]))
+    aside = min(differ(dx, dy) for dx, dy in ((ASIDE, 0), (-ASIDE, 0), (0, ASIDE), (0, -ASIDE)))
+    return differ(0, 0) < min(SAME, max(0.5 * aside, 1.0))
 
 
 def _from_pictures(project, pics, lo, hi, W, H) -> np.ndarray:

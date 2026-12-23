@@ -22,6 +22,7 @@ from dataclasses import replace
 import numpy as np
 
 from ..automodel import tiled_for_world_uv
+from ..map_piece import named_by_hand
 from ..outlines import WALL
 from ..project import SurfaceTexture
 from ..texture_uv import (
@@ -904,7 +905,8 @@ class TexturePositionTools:
             g = st.get("glue")
             if g is not None:  # a map piece glued to its building stays glued, now placed by the pins
                 pinned = np.vstack([(g[0] - np.array([0.0, 0.0, s0])) / w_m, (g[1] - np.array([0.0, 0.0, t0])) / h_m])
-                tex = SurfaceTexture(warped, w_m, h_m, st["tex_name"], tuple(float(v) for v in pinned.ravel()))
+                tex = SurfaceTexture(warped, w_m, h_m, named_by_hand(st["tex_name"]),
+                                     tuple(float(v) for v in pinned.ravel()))
             else:
                 rolled = tiled_for_world_uv(warped, s0, t0, w_m, h_m)
                 tex = SurfaceTexture(rolled, w_m, h_m, st["tex_name"])

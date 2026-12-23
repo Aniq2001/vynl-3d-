@@ -269,16 +269,38 @@ class MoreDrawing:
 
     # ------------------------------------------------------------------ the commands on the selection
     def _md_make_face(self, _text=""):
-        got = face_make.make_faces(self.project, self._selection()[1])
+        from .. import overlap
+
+        prj = self.project
+        before = (list(prj._undo), list(prj._redo), prj._rev)
+        got = face_make.make_faces(prj, self._selection()[1])
+        ok_ov, _dz_ov, ref_ov = overlap.check_new_items(
+            prj, [], got["faces"], allow_stack=False, hidden=self._overlap_hidden()
+        )
+        if not ok_ov:
+            prj.undo()
+            prj._undo[:], prj._redo[:], prj._rev = before
+            raise ValueError(f"{overlap.BLOCKED_MSG} ({ref_ov})" if ref_ov else overlap.BLOCKED_MSG)
         n = len(got["faces"])
         left = f" · {got['lines_left']} line(s) not part of a closed shape stay" if got["lines_left"] else ""
         self._md_done(got["faces"], (f"{n} faces made" if n > 1 else "Face made") + left)
 
     def _md_thicken(self, text=""):
+        from .. import overlap
+
         mids = self._selection()[1]
         if not text:
             return self._md_start(THICK)
-        got = face_make.thicken(self.project, mids, cad.parse_length(text))
+        prj = self.project
+        before = (list(prj._undo), list(prj._redo), prj._rev)
+        got = face_make.thicken(prj, mids, cad.parse_length(text))
+        ok_ov, _dz_ov, ref_ov = overlap.check_new_items(
+            prj, [], got["ids"], allow_stack=False, hidden=self._overlap_hidden()
+        )
+        if not ok_ov:
+            prj.undo()
+            prj._undo[:], prj._redo[:], prj._rev = before
+            raise ValueError(f"{overlap.BLOCKED_MSG} ({ref_ov})" if ref_ov else overlap.BLOCKED_MSG)
         self._md_thick_done(got)
 
     def _md_thick_done(self, got):
@@ -1137,9 +1159,23 @@ class MoreDrawing:
                                                                      else "")
                 self._md_done([m.id], text)
                 return
-            text = {"face": "Face made: type THICKNESS 0.2 to make it a solid",
-                    "cut": "Face made, cut out of the one round it",
-                    "split": "The line cut the face in two"}[got["what"]]
+            from .. import overlap
+
+            ok_ov, dz_ov, ref_ov = overlap.check_new_items(
+                prj, [], got["faces"], allow_stack=(got["what"] == "face"), hidden=self._overlap_hidden()
+            )
+            if not ok_ov:
+                prj.undo()
+                prj._undo[:], prj._redo[:], prj._rev = before
+                self._after_model_change(select=[])
+                self._overlap_notify_blocked(ref_ov)
+                return
+            if abs(dz_ov) > 1e-6 and ref_ov:
+                text = f"{overlap.stacked_msg(ref_ov)} · Face made"
+            else:
+                text = {"face": "Face made: type THICKNESS 0.2 to make it a solid",
+                        "cut": "Face made, cut out of the one round it",
+                        "split": "The line cut the face in two"}[got["what"]]
             self._md_done(got["faces"], text)
         finally:
             self._md_busy = busy
@@ -1194,21 +1230,45 @@ class MoreDrawing:
         self._show_preview([P + off for P in st["edges"]] + sides, [st["at"] + off], [self._md_len(abs(d))])
 
     def _md_thick_typed(self, text):
+        from .. import overlap
+
         d = cad.parse_length(text)
         st = self._md_state
         if st is None:
-            got = face_make.thicken(self.project, self._selection()[1], d)
+            prj = self.project
+            before = (list(prj._undo), list(prj._redo), prj._rev)
+            got = face_make.thicken(prj, self._selection()[1], d)
+            ok_ov, _dz_ov, ref_ov = overlap.check_new_items(
+                prj, [], got["ids"], allow_stack=False, hidden=self._overlap_hidden()
+            )
+            if not ok_ov:
+                prj.undo()
+                prj._undo[:], prj._redo[:], prj._rev = before
+                raise ValueError(f"{overlap.BLOCKED_MSG} ({ref_ov})" if ref_ov else overlap.BLOCKED_MSG)
             self.set_mode("select")
             self._md_thick_done(got)
             return
         self._md_thick_go(d * st.get("way", 1.0))
 
     def _md_thick_go(self, d):
+        from .. import overlap
+
         st = self._md_state
+        prj = self.project
+        before = (list(prj._undo), list(prj._redo), prj._rev)
         try:
-            got = face_make.thicken(self.project, [st["mid"]], d * st["flip"])
+            got = face_make.thicken(prj, [st["mid"]], d * st["flip"])
         except ValueError as e:
             self._md_say(str(e))
+            return
+        ok_ov, _dz_ov, ref_ov = overlap.check_new_items(
+            prj, [], got["ids"], allow_stack=False, hidden=self._overlap_hidden()
+        )
+        if not ok_ov:
+            prj.undo()
+            prj._undo[:], prj._redo[:], prj._rev = before
+            self._after_model_change()
+            self._overlap_notify_blocked(ref_ov)
             return
         self._md_drop()
         self._md_thick_done(got)

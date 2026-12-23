@@ -5254,8 +5254,24 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self._after_model_change(select=[])
 
     def set_building_height(self):
-        for i, bid in enumerate(self._selected_building_ids()):  # one undo step for the whole selection
-            self.project.set_building_height(bid, self.bld_height.value(), checkpoint=(i == 0))
+        from . import overlap
+
+        ids = self._selected_building_ids()
+        if not ids:
+            return
+        want_h = float(self.bld_height.value())
+        clamped_note = None
+        for i, bid in enumerate(ids):  # one undo step for the whole selection
+            h = want_h
+            b = self.project.building(bid)
+            if b is not None:
+                h, blocker = self._overlap_clamp_height(b, h, ignore_buildings=ids)
+                if blocker is not None:
+                    clamped_note = overlap.stopped_msg(blocker)
+            self.project.set_building_height(bid, h, checkpoint=(i == 0))
+        if clamped_note:
+            self._hint(clamped_note)
+            self.statusBar().showMessage(clamped_note)
         self._refresh_building_list()
         self.render_outlines()
         if self.project.building_mesh is not None:
@@ -6263,16 +6279,121 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             return False
         return self._create_building(poly)
 
+    def _overlap_hidden(self) -> tuple[set[int], set[int]]:
+        if hasattr(self, "_hidden_now"):
+            return self._hidden_now()
+        return self.project.hidden_items() if hasattr(self.project, "hidden_items") else (set(), set())
+
+    def _overlap_colliders(self, ignore_buildings=(), ignore_models=(), *, include_drawn_faces: bool = True):
+        from . import overlap
+
+        hb, hm = self._overlap_hidden()
+        return overlap.iter_colliders(
+            self.project,
+            ignore_buildings=ignore_buildings,
+            ignore_models=ignore_models,
+            hidden_buildings=hb,
+            hidden_models=hm,
+            include_drawn_faces=include_drawn_faces,
+        )
+
+    def _overlap_notify_blocked(self, blocker: str | None = None):
+        from . import overlap
+
+        msg = overlap.BLOCKED_MSG if not blocker else f"{overlap.BLOCKED_MSG} ({blocker})"
+        if hasattr(self, "_hint"):
+            self._hint(msg)
+        if hasattr(self, "statusBar"):
+            self.statusBar().showMessage(msg)
+
+    def _overlap_drag_cache(self, d: dict, bids, mids):
+        """Cache static and base-pose moving colliders once per drag for fast frame updates."""
+        from . import overlap
+
+        cache = d.get("_overlap_cache")
+        if cache is None:
+            static = self._overlap_colliders(ignore_buildings=bids, ignore_models=mids)
+            base = d.get("base")
+            moving = (
+                overlap.colliders_from_pose(self.project, base, bids, mids)
+                if base is not None
+                else [
+                    c for c in (
+                        [overlap.collider_from_building(self.project.building(i)) for i in bids]
+                        + [overlap.collider_from_model(self.project.model(i)) for i in mids
+                           if overlap.is_collidable_model(self.project.model(i), self.project)]
+                    )
+                    if c is not None
+                ]
+            )
+            cache = (moving, static)
+            d["_overlap_cache"] = cache
+        return cache
+
+    def _overlap_clamp_height(self, b, new_h: float, *, ignore_buildings=()) -> tuple[float, str | None]:
+        """Clamp a building's new height *new_h* so its roof never penetrates a model stacked above it."""
+        from . import overlap
+
+        if isinstance(b, (int, np.integer)):
+            b = self.project.building(int(b))
+        if b is None:
+            return float(new_h), None
+        ign = set(int(i) for i in ignore_buildings) | {int(b.id)}
+        static = self._overlap_colliders(ignore_buildings=ign)
+        if not static:
+            return float(new_h), None
+        cur_z1 = max(float(b.roof_z), float(b.top_z) if b.top_z is not None else float(b.roof_z))
+        old_h = max(float(b.roof_z) - float(b.base_z), 1e-6)
+        if b.solid is not None:
+            target_z1 = float(b.base_z) + (cur_z1 - float(b.base_z)) * (float(new_h) / old_h)
+        else:
+            target_z1 = float(b.base_z) + float(new_h)
+        delta_z = target_z1 - cur_z1
+        if delta_z <= 1e-9:
+            return float(new_h), None
+        clamped_dz, blocker = overlap.clamp_push_z(b.polygon, float(b.base_z), cur_z1, delta_z, static, moving_top=True)
+        if blocker is None:
+            return float(new_h), None
+        max_z1 = cur_z1 + clamped_dz
+        if b.solid is not None:
+            ratio = max(0.05, (max_z1 - float(b.base_z)) / max(cur_z1 - float(b.base_z), 1e-6))
+            return max(0.1, old_h * ratio), blocker
+        return max(0.1, max_z1 - float(b.base_z)), blocker
+
     def _create_building(self, poly):
         if not self.new_h.value():
             return self._flat_face(poly)  # (ui/plane_draw.py)
+        from . import overlap
+
+        h = float(self.new_h.value())
+        c = poly.representative_point()
+        active = self.project.active_storey()
+        base = float(self.project.ground_z((c.x, c.y)))
+        if active is None:
+            base = float(self.project._foot_z(poly, base))
+        cand = overlap.collider_from_polygon(poly, base, base + h, name="New building")
+        stacked_on = None
+        base_override = None
+        if cand is not None:
+            ok, resolved_z, ref = overlap.resolve_placement(cand, self._overlap_colliders(), allow_stack=True)
+            if not ok:
+                self._overlap_notify_blocked(ref)
+                return False
+            if ref is not None:
+                stacked_on = ref
+                base_override = resolved_z
         try:
-            b = self.project.add_building(poly, self.new_h.value())
+            b = self.project.add_building(poly, h, base_z=base_override)
         except ValueError as e:
             self._hint(str(e))
             return False
         self._after_model_change(select=[b.id])
-        self._hint(f"Building #{b.id} added ({poly.area:,.1f} m²) · Push/Pull (P) its roof to change the height")
+        if stacked_on is not None:
+            msg = f"{overlap.stacked_msg(stacked_on)} · Building #{b.id} ({poly.area:,.1f} m²)"
+            self._hint(msg)
+            self.statusBar().showMessage(msg)
+        else:
+            self._hint(f"Building #{b.id} added ({poly.area:,.1f} m²) · Push/Pull (P) its roof to change the height")
         return True
 
     def _after_model_change(self, select=None):
@@ -6719,17 +6840,80 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             prj._defer_rebuild = gpu_sess
         try:
             if d["kind"] == "roof":
+                from . import overlap
+
                 t = self._level_t(d, o, ray, lambda v: snap(d["h0"] + v) - d["h0"])  # level snap (level_snap_tools)
                 h = max(0.5, d["h0"] + t)
-                prj.set_building_height(d["ids"][0], h, checkpoint=False)
-                msg = f"Height {h:.2f} m"
+                bid = d["ids"][0]
+                b0 = (d.get("base") or {}).get("buildings", {}).get(bid) or prj.building(bid)
+                blocker = None
+                if b0 is not None:
+                    static = d.get("_overlap_static")
+                    if static is None:
+                        static = self._overlap_colliders(ignore_buildings=[bid])
+                        d["_overlap_static"] = static
+                    cur_z1 = max(float(b0.roof_z), float(b0.top_z) if b0.top_z is not None else float(b0.roof_z))
+                    old_h = max(float(b0.roof_z) - float(b0.base_z), 1e-6)
+                    target_z1 = (float(b0.base_z) + (cur_z1 - float(b0.base_z)) * (h / old_h)
+                                 if b0.solid is not None else float(b0.base_z) + h)
+                    if target_z1 > cur_z1 + 1e-9:
+                        cdz, blocker = overlap.clamp_push_z(b0.polygon, float(b0.base_z), cur_z1,
+                                                            target_z1 - cur_z1, static, moving_top=True)
+                        if blocker is not None:
+                            max_z1 = cur_z1 + cdz
+                            if b0.solid is not None:
+                                h = max(0.5, old_h * ((max_z1 - float(b0.base_z)) / max(cur_z1 - float(b0.base_z), 1e-6)))
+                            else:
+                                h = max(0.5, max_z1 - float(b0.base_z))
+                prj.set_building_height(bid, h, checkpoint=False)
+                msg = f"Height {h:.2f} m" + (f" · {overlap.stopped_msg(blocker)}" if blocker else "")
             elif d["kind"] == "wall":
+                from . import overlap
+                from .modeling import push_pull_polygon
+
                 t = self._level_t(d, o, ray, snap)  # what the cursor points at gives the level (level_snap_tools)
-                prj.push_pull_wall(d["ids"][0], d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
+                bid = d["ids"][0]
+                static = d.get("_overlap_static")
+                if static is None:
+                    static = self._overlap_colliders(ignore_buildings=[bid])
+                    d["_overlap_static"] = static
+                blocker = None
+                b0 = (d.get("base") or {}).get("buildings", {}).get(bid)
+                if b0 is not None and static and abs(t) > 1e-9:
+                    if b0.solid is None:
+                        z0 = float(b0.base_z)
+                        z1 = max(float(b0.roof_z), float(b0.top_z) if b0.top_z is not None else float(b0.roof_z))
+
+                        def _wall_cand(val):
+                            np_poly = push_pull_polygon(b0.polygon, d["ring"], d["edge"], val)
+                            c = overlap.collider_from_polygon(np_poly, z0, z1, item_id=bid)
+                            return [c] if c is not None else []
+
+                        t, _cl, blocker = overlap.clamp_param(_wall_cand, t, static, zero=0.0)
+                    else:
+                        from .modeling import edge_geometry
+                        from . import room_ops
+
+                        p_e, q_e, n_e = edge_geometry(b0.polygon, d["ring"], d["edge"])
+                        mid = (np.asarray(p_e) + np.asarray(q_e)) / 2.0
+                        pt = (mid[0], mid[1], b0.base_z + 0.25 * max(b0.roof_z - b0.base_z, 0.1))
+                        fi = b0.solid.face_at(pt, (n_e[0], n_e[1], 0.0), tol=0.05)
+                        if fi is not None:
+                            follow = ("wall_groups", bid, d["ring"], d["edge"])
+                            recesses = d["base"].get(follow, ([], None))[0] if d.get("base") else []
+
+                            def _wall_solid_cand(val):
+                                ms = room_ops.push_wall_face(b0.solid, fi, val, recesses)
+                                c = overlap.collider_from_solid(ms, item_id=bid)
+                                return [c] if c is not None else []
+
+                            t, _cl, blocker = overlap.clamp_param(_wall_solid_cand, t, static, zero=0.0)
+                prj.push_pull_wall(bid, d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
                 d["t"] = t  # how far: a double click on another face repeats it
                 if t:
                     d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way it was dragged
-                msg = f"Wall {'pushed out' if t >= 0 else 'pulled in'} {abs(t):.2f} m"
+                msg = f"Wall {'pushed out' if t >= 0 else 'pulled in'} {abs(t):.2f} m" + (
+                    f" · {overlap.stopped_msg(blocker)}" if blocker else "")
             elif d["kind"] == "curve":
                 msg = self._curve_drag_update(d, snap(line_ray_param(d["pos"], d["dir"], o, ray)))
             elif d["kind"] in ("face", "edge"):
@@ -6755,6 +6939,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                 if p is None:
                     return
                 if d["kind"] == "move":
+                    from . import overlap
+
                     infer_res = None
                     if hasattr(self, "_infer_move_snap"):
                         dx, dy, infer_res = self._infer_move_snap(
@@ -6766,29 +6952,64 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                         dx, dy = snap(dx), snap(dy)
                         if self.ortho_on:  # only along X or along Y
                             dx, dy = (dx, 0.0) if abs(dx) >= abs(dy) else (0.0, dy)
+                    blocker = None
+                    if not is_only_photo_grounds(prj, d["ids"], d.get("mids", [])) and not (d.get("base") or {}).get("roofs"):
+                        moving, static = self._overlap_drag_cache(d, d["ids"], d.get("mids", []))
+                        dx, dy, _dz, _cl, blocker = overlap.clamp_move_delta(moving, dx, dy, 0.0, static)
                     prj.move_items(d["ids"], d.get("mids", []), dx, dy, checkpoint=False, base=d["base"])
                     d["last"] = (dx, dy)
                     hint = f" · {infer_res.label}" if infer_res is not None else ""
-                    msg = f"Moved {math.hypot(dx, dy):.2f} m{hint} · type a distance to make it exact" + (
+                    stop = f" · {overlap.stopped_msg(blocker)}" if blocker else ""
+                    msg = f"Moved {math.hypot(dx, dy):.2f} m{hint}{stop} · type a distance to make it exact" + (
                         ", or 5x or /5 for more copies" if d.get("copy") else "")
                 elif d["kind"] == "scale":
+                    from . import overlap
+                    from .project import _scaling
+
                     r = math.hypot(p[0] - d["origin"][0], p[1] - d["origin"][1])
                     f = max(0.05, r / d["r0"])
                     if step:
                         f = max(0.1, round(f * 10.0) / 10.0)
+                    blocker = None
+                    if not is_only_photo_grounds(prj, d["ids"], d.get("mids", [])) and not (d.get("base") or {}).get("roofs"):
+                        moving, static = self._overlap_drag_cache(d, d["ids"], d.get("mids", []))
+                        bounds = prj._pose_bounds(d["base"]) if d.get("base") else None
+                        z_o = float(bounds[0][2]) if bounds is not None else 0.0
+                        orig = (float(d["origin"][0]), float(d["origin"][1]), z_o)
+
+                        def _scale_cands(val):
+                            mat = _scaling(val, orig)
+                            return [c for c in (overlap.transform_collider(m, mat) for m in moving) if c is not None]
+
+                        f, _cl, blocker = overlap.clamp_param(_scale_cands, f, static, zero=1.0)
                     prj.scale_items(d["ids"], d.get("mids", []), f, origin=tuple(d["origin"]), checkpoint=False,
                                     base=d["base"])
                     d["scale_factor"] = f
-                    msg = f"Scale × {f:.2f} · type a factor to make it exact"
+                    stop = f" · {overlap.stopped_msg(blocker)}" if blocker else ""
+                    msg = f"Scale × {f:.2f}{stop} · type a factor to make it exact"
                 else:
+                    from . import overlap
+                    from .project import _rotation_z
+
                     a = math.degrees(math.atan2(p[1] - d["origin"][1], p[0] - d["origin"][0]) - d["a0"])
                     a = (a + 180.0) % 360.0 - 180.0
                     if step:
                         a = round(a / 15.0) * 15.0
+                    blocker = None
+                    if not is_only_photo_grounds(prj, d["ids"], d.get("mids", [])) and not (d.get("base") or {}).get("roofs"):
+                        moving, static = self._overlap_drag_cache(d, d["ids"], d.get("mids", []))
+                        orig = (float(d["origin"][0]), float(d["origin"][1]))
+
+                        def _rot_cands(val):
+                            mat = _rotation_z(val, orig)
+                            return [c for c in (overlap.transform_collider(m, mat) for m in moving) if c is not None]
+
+                        a, _cl, blocker = overlap.clamp_param(_rot_cands, a, static, zero=0.0)
                     prj.rotate_items(d["ids"], d.get("mids", []), a, origin=tuple(d["origin"]), checkpoint=False,
                                      base=d["base"])
                     d["angle"] = a
-                    msg = f"Turned {a:.0f}°" + (" · type 6x or /6 for more copies" if d.get("copy") else "")
+                    stop = f" · {overlap.stopped_msg(blocker)}" if blocker else ""
+                    msg = f"Turned {a:.0f}°{stop}" + (" · type 6x or /6 for more copies" if d.get("copy") else "")
         except ValueError as e:
             self.statusBar().showMessage(str(e))
             return

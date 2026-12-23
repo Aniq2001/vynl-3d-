@@ -345,11 +345,26 @@ class IngeLine:
             prj.remove_models([old])
         got = self._il_auto_face(pts)
         if got is not None:  # it closed a loop with lines or faces already there, or cut a face: the line ends
+            from .. import overlap
+
+            ok_ov, dz_ov, ref_ov = overlap.check_new_items(
+                prj, [], got["faces"], allow_stack=(got["what"] == "face"), hidden=self._overlap_hidden()
+            )
+            if not ok_ov:
+                prj.undo()
+                del prj._redo[-1:]
+                self._il = None
+                self._cancel_drawing()
+                self._after_model_change(select=[])
+                self._overlap_notify_blocked(ref_ov)
+                return
             del prj._undo[before + 1:]
             self._il = None
             self._cancel_drawing()
-            self._md_done(got["faces"], {"face": "Face made", "cut": "Face made, cut out of the one round it",
-                                         "split": "The line cut the face in two"}.get(got["what"], "Face made"))
+            msg = (f"{overlap.stacked_msg(ref_ov)} · Face made" if abs(dz_ov) > 1e-6 and ref_ov else
+                   {"face": "Face made", "cut": "Face made, cut out of the one round it",
+                    "split": "The line cut the face in two"}.get(got["what"], "Face made"))
+            self._md_done(got["faces"], msg)
             self._hint(START)
             return
         m = lines3d.add_lines(prj, [(np.array(pts), False)])
@@ -400,8 +415,7 @@ class IngeLine:
         if flat:
             ok = self._create_building(poly)
         else:
-            self._pd_finish(pts, True)
-            ok = True
+            ok = self._pd_finish(pts, True)
         if ok:
             del prj._undo[before + 1:]  # one step: the face
         else:  # no face: the pieces stay as they were

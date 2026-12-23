@@ -17,6 +17,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from .. import overlap
 from ..groups import GLUE_CHOICES, GLUE_LABELS
 from ..loose_faces import can_explode, whole_again
 
@@ -946,15 +947,30 @@ class ComponentTools:
             normal = np.array([0.0, 0.0, 1.0])
             if point is None:
                 return False
+        before_b = {b.id for b in self.project.buildings}
+        before_m = {m.id for m in self.project.models}
         try:
             matrix, axis = self.project.glue_matrix(name, point, normal)
             g = self.project.place_component(name, matrix, parent=self.edit_context, glue_axis=axis)
         except ValueError as e:
             self._hint(str(e))
             return False
+        stack_note = ""
+        if not d.cut_opening and d.glue not in ("vertical", "sloped"):
+            new_b = [x.id for x in self.project.buildings if x.id not in before_b]
+            new_m = [x.id for x in self.project.models if x.id not in before_m]
+            hidden = self._overlap_hidden() if hasattr(self, "_overlap_hidden") else None
+            ok, dz, ref = overlap.check_new_items(self.project, new_b, new_m, allow_stack=True, hidden=hidden)
+            if not ok:
+                if self.project.undo():
+                    self.project._redo.pop()
+                self._overlap_notify_blocked(ref)
+                return False
+            if abs(dz) > 1e-6 and ref is not None:
+                stack_note = f"{overlap.stacked_msg(ref)} · "
         self._after_model_change()
         self.select_group(g.id)
-        self.statusBar().showMessage(f"Placed a copy of '{name}' · click again for another, Esc to stop")
+        self.statusBar().showMessage(f"{stack_note}Placed a copy of '{name}' · click again for another, Esc to stop")
         return True
 
     # ------------------------------------------------------------------ always face the camera

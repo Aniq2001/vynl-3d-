@@ -21,6 +21,7 @@ from .. import cad
 from .. import depth_order
 from .. import group_tags
 from .. import line_erase
+from .. import overlap
 from ..cad import CadInputError
 from ..other_models import EXTS as OWN_EXTS
 from ..other_models import IFC_EXTS, NO_UNIT
@@ -1471,6 +1472,15 @@ class CadTools:
     def _cmd_select(self):
         self.set_mode("select")
 
+    def _cad_reject_overlap(self, bids, mids, *, allow_stack: bool = False):
+        hidden = self._overlap_hidden() if hasattr(self, "_overlap_hidden") else None
+        ok, dz, ref = overlap.check_new_items(self.project, bids, mids, allow_stack=allow_stack, hidden=hidden)
+        if not ok:
+            if self.project.undo():
+                self.project._redo.pop()
+            raise CadInputError(overlap.BLOCKED_MSG if allow_stack else overlap.stopped_msg(ref))
+        return dz, ref
+
     def _cmd_height(self):
         bids, _mids = yield from self._select_step("buildings")
         if not bids:
@@ -1481,6 +1491,7 @@ class CadTools:
             raise CadInputError("The height must be more than 0")
         for i, bid in enumerate(bids):
             self.project.set_building_height(bid, h, checkpoint=(i == 0))
+        self._cad_reject_overlap(bids, [], allow_stack=False)
         unit = getattr(self.project, "display_unit", "m")
         self._items_after_change(bids, [], f"Height set to {cad.format_length(h, unit=unit)} on {len(bids)} building(s)")
 
@@ -1490,6 +1501,7 @@ class CadTools:
         to = yield _Ask("point", "Second point (or type @dx,dy or a distance)", base=base)
         d = np.asarray(to, float) - np.asarray(base, float)
         self.project.move_items(bids, mids, float(d[0]), float(d[1]), float(d[2]))
+        self._cad_reject_overlap(bids, mids, allow_stack=False)
         unit = getattr(self.project, "display_unit", "m")
         self._items_after_change(bids, mids, f"Moved {len(bids) + len(mids)} object(s) "
                                              f"{cad.format_length(float(np.linalg.norm(d)), unit=unit)}")
@@ -1504,9 +1516,11 @@ class CadTools:
                 break
             d = np.asarray(to, float) - np.asarray(base, float)
             nb, nm = self.project.copy_items(bids, mids, float(d[0]), float(d[1]), float(d[2]))
+            dz, ref = self._cad_reject_overlap(nb, nm, allow_stack=True)
             made_b += list(nb)
             made_m += list(nm)
-            self._items_after_change(bids, mids, f"Copied {len(nb) + len(nm)} object(s)")
+            note = f" ({overlap.stacked_msg(ref)})" if abs(dz) > 1e-6 and ref is not None else ""
+            self._items_after_change(bids, mids, f"Copied {len(nb) + len(nm)} object(s){note}")
         if made_b or made_m:
             self._items_after_change(made_b, made_m)
 
@@ -1515,6 +1529,7 @@ class CadTools:
         base = yield _Ask("point", "Base point (the turning point)")
         angle = yield _Ask("angle", "Rotation angle in degrees (or click the new direction)", base=base)
         self.project.rotate_items(bids, mids, float(angle), origin=(float(base[0]), float(base[1])))
+        self._cad_reject_overlap(bids, mids, allow_stack=False)
         self._items_after_change(bids, mids, f"Rotated {len(bids) + len(mids)} object(s) {angle:.2f}°")
 
     def _cmd_scale(self):
@@ -1522,6 +1537,7 @@ class CadTools:
         base = yield _Ask("point", "Base point (stays where it is)")
         f = yield _Ask("number", "Scale factor (2 = twice as big, 0.5 = half)", unit="factor")
         self.project.scale_items(bids, mids, float(f), origin=(float(base[0]), float(base[1])))
+        self._cad_reject_overlap(bids, mids, allow_stack=False)
         self._items_after_change(bids, mids, f"Scaled {len(bids) + len(mids)} object(s) by {f:g}")
 
     def _cmd_mirror(self):
@@ -1532,6 +1548,7 @@ class CadTools:
                           default="yes")
         nb, nm = self.project.mirror_items(bids, mids, (float(p1[0]), float(p1[1])), (float(p2[0]), float(p2[1])),
                                            keep_original=(keep == "yes"))
+        self._cad_reject_overlap(nb, nm, allow_stack=False)
         self._items_after_change(nb, nm, f"Mirrored {len(bids) + len(mids)} object(s)"
                                          + (" (originals kept)" if keep == "yes" else ""))
 
@@ -1565,6 +1582,7 @@ class CadTools:
             total = yield _Ask("angle", "Angle to fill (degrees)", default=360.0)
             nb, nm = self.project.polar_array_items(bids, mids, int(count), (float(center[0]), float(center[1])),
                                                     float(total))
+        self._cad_reject_overlap(nb, nm, allow_stack=False)
         self._items_after_change(list(bids) + list(nb), list(mids) + list(nm),
                                  f"Array made {len(nb) + len(nm)} new object(s)")
 
@@ -1574,6 +1592,7 @@ class CadTools:
             raise CadInputError("OFFSET works on building footprints: select a building")
         dist = yield _Ask("number", "Offset distance (+ grows the walls out, - pulls them in)", default=1.0)
         self.project.offset_buildings(bids, float(dist))
+        self._cad_reject_overlap(bids, [], allow_stack=False)
         unit = getattr(self.project, "display_unit", "m")
         self._items_after_change(bids, [], f"Walls of {len(bids)} building(s) offset by {cad.format_length(dist, unit=unit)}")
 

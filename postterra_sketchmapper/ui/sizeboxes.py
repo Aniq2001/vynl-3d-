@@ -12,7 +12,7 @@ from typing import NamedTuple
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
-from .. import cad
+from .. import cad, overlap
 
 
 LABEL_TOOLS = ("movebld", "rotatebld", "scalebld")  # the size labels take a press in these tools too
@@ -167,9 +167,20 @@ class SizeBoxes:
                 if value <= 0:
                     raise ValueError("The size must be more than 0.")
                 if box.kind == "height":
+                    if hasattr(self, "_overlap_clamp_height"):
+                        clamped, blocker = self._overlap_clamp_height(bid, value)
+                        if blocker is not None and clamped < value - 1e-4:
+                            raise ValueError(overlap.stopped_msg(blocker))
                     self.project.set_building_height(bid, value)
                 else:
                     self.project.set_wall_length(bid, box.side, value)
+                    hidden = self._overlap_hidden() if hasattr(self, "_overlap_hidden") else None
+                    ok, _dz, ref = overlap.check_new_items(self.project, [int(bid)], [], allow_stack=False,
+                                                           hidden=hidden)
+                    if not ok:
+                        if self.project.undo():
+                            self.project._redo.pop()
+                        raise ValueError(overlap.stopped_msg(ref))
         except ValueError as exc:  # stays open to put right
             self._hint(str(exc))
             editor.selectAll()

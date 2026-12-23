@@ -52,13 +52,15 @@ class RoomChange(NamedTuple):
 # --- doors and windows --------------------------------------------------------------------------------------------
 
 
-def wall_designs(prj) -> list:
+def wall_designs(prj, only=None) -> list:
     """[(group, key, values)] of every door and window (and traced wall ornament) group, as designs.openings_on
-    finds them."""
+    finds them (*only*: of the groups with these ids)."""
     from . import designs as ds
 
     out = []
     for g in prj.groups:
+        if only is not None and g.id not in only:
+            continue
         cd = prj.definition(g.definition) if g.definition else None
         a = cd.attributes if cd is not None else {}
         if a.get("type") == "Traced ornament":  # ornament.KIND: its outline is kept with it
@@ -168,13 +170,14 @@ def place_in_room_wall(prj, key: str, rid: int, edge: int, at: float, values=Non
 
 
 def group_pose(prj, gids) -> dict:
-    """Project.item_pose of everything in groups *gids* (pass to move_groups)."""
+    """Project.item_pose of everything in groups *gids* (pass to move_groups). The pulls and stretches that use it move
+    the holes in the walls themselves."""
     bids, mids = set(), set()
     for gid in gids:
         b, m = prj.group_items(gid)
         bids |= b
         mids |= m
-    return prj.item_pose(bids, mids)
+    return prj.item_pose(bids, mids, holes=False)
 
 
 def move_groups(prj, pose, vector) -> None:

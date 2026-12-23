@@ -848,6 +848,9 @@ class FreeMoveTools:
                 continue
             candidates.append(a)
             by_addr[a.__this__ if hasattr(a, "__this__") else id(a)] = obj
+        live = getattr(self, "_live", None)
+        if live is not None and live["bid"] not in ex_b:  # the wall of a door that is dragged (smooth_drag._draw_wall)
+            candidates += [a for a in map(self.plotter.actors.get, live["names"]) if a is not None]
         if not candidates or not hasattr(self, "_pick"):
             return None
         hit = self._pick(x, y, candidates)

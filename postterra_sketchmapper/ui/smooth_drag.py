@@ -281,6 +281,7 @@ class GpuDragSession:
         self._last_mat: np.ndarray | None = None
         self._deferred_buildings = False
         self._deferred_stickers: set[int] = set()
+        self._holes = (drag.get("base") or {}).get("holes")  # of doors that leave their wall (door_holes.py)
 
     def activate(self) -> bool:
         """Prepare dragged actors once on the first drag update. Returns False to fall back to regular redraw."""
@@ -432,6 +433,20 @@ class GpuDragSession:
         self._last_mat = delta.copy()
         for actor, orig in self._tracked:
             actor.SetUserMatrix(compose_vtk_matrix(delta, orig))
+        return self._holes is None or self._draw_wall()
+
+    def _draw_wall(self) -> bool:
+        """The wall that a door is dragged along, drawn with its hole where the door is now. False when that takes more
+        than one building (the door goes from one to another): the model is drawn again then."""
+        win, bids = self.win, sorted(self._holes.before)
+        if not bids:
+            return True
+        hidden = set(win._hidden_now()[0]) | set(win.outside_context()[0]) | set(win.hidden_roof_ids)
+        if len(bids) > 1 or bids[0] in hidden:
+            return False
+        win._live_show(bids[0], *win.project.building_triangles(bids[0]), solid=win.project.view_solid(bids[0]))
+        for name in win._live["names"]:
+            win.plotter.actors[name].SetPickable(True)  # the door is held by the wall under the mouse
         return True
 
     def note_deferred(self, buildings: bool, stickers=()) -> None:
@@ -455,6 +470,8 @@ class GpuDragSession:
     def cleanup(self) -> None:
         """Restore every tracked actor's original UserMatrix, flush deferred project rebuilds, and remove proxies."""
         win = self.win
+        if self._holes is not None:
+            win._live_clear()
         for actor, orig in self._tracked:
             try:
                 actor.SetUserMatrix(orig)

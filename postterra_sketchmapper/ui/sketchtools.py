@@ -2226,6 +2226,12 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             self._last_drag_undo = len(self.project._undo)
             self.cmd_bar.set_prompt(f"Type the exact {DRAG_UNITS[d['kind']]}")
 
+    def _pose_before_typed(self, d) -> dict:
+        """Where the things dragged are now: what a typed value that is refused goes back to. The holes of doors go back
+        by the drag's own pose, which knows the walls without them (door_holes.follow)."""
+        return {**self.project.item_pose(d["ids"], d.get("mids", []), holes=False),
+                "holes": (d.get("base") or {}).get("holes")}
+
     def _typed_after_drag(self, text) -> bool:
         d = self._last_drag
         if d is None or len(self.project._undo) != self._last_drag_undo:
@@ -2283,7 +2289,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                 last = tuple(d.get("last", (1.0, 0.0)))[:3]  # (dx, dy), or (dx, dy, dz) after an Up-arrow lock
                 v[:len(last)] = last
                 v = v / np.linalg.norm(v) if np.linalg.norm(v) > 1e-9 else np.array([1.0, 0.0, 0.0])
-                prev = prj.item_pose(d["ids"], d.get("mids", []))
+                prev = self._pose_before_typed(d)
                 prj.move_items(d["ids"], d.get("mids", []), float(v[0] * value), float(v[1] * value),
                                float(v[2] * value), checkpoint=False, base=d["base"])
                 ok, _dz, ref = overlap.check_new_items(prj, d["ids"], d.get("mids", []), allow_stack=False,
@@ -2296,7 +2302,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             elif d["kind"] == "rotate" and d.get("axis", "z") != "z":  # a tilt round red / green (ui/turntools.py)
                 msg = self._tilt_typed(d, value)
             elif d["kind"] == "rotate":
-                prev = prj.item_pose(d["ids"], d.get("mids", []))
+                prev = self._pose_before_typed(d)
                 prj.rotate_items(d["ids"], d.get("mids", []), value, origin=tuple(d["origin"]), checkpoint=False,
                                  base=d["base"])
                 ok, _dz, ref = overlap.check_new_items(prj, d["ids"], d.get("mids", []), allow_stack=False,
@@ -2309,7 +2315,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             else:
                 if abs(value) < 1e-6:
                     raise ValueError("The scale factor must be a non-zero number")
-                prev = prj.item_pose(d["ids"], d.get("mids", []))
+                prev = self._pose_before_typed(d)
                 prj.scale_items(d["ids"], d.get("mids", []), value, origin=tuple(d["origin"]), checkpoint=False,
                                 base=d["base"])
                 ok, _dz, ref = overlap.check_new_items(prj, d["ids"], d.get("mids", []), allow_stack=False,

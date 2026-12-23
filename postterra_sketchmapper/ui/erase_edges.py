@@ -455,7 +455,7 @@ class EraseEdges:
                     self.plotter.remove_actor(self.sticker_actors.pop(key), render=False)
                 prj.remove_sticker(st)
             if bids or mids:
-                prj.remove_items(sorted(bids), sorted(mids))
+                prj.remove_items(sorted(bids), sorted(mids), holes=True)
         self.selected_roof = None
         self.hidden_models -= mids
         self.placed_list.setCurrentRow(-1)

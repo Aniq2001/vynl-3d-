@@ -25,6 +25,7 @@ from . import dimensions as dims
 from . import round_dims  # noqa: F401 - teaches dimensions.py the radius, diameter and angle kinds
 from . import depth_order
 from . import dims_follow
+from . import door_holes
 from . import export as exp
 from . import features
 from . import lighting as scene_lighting
@@ -2642,7 +2643,8 @@ class Project(GroupOps):
             self.checkpoint()
         self.buildings = [nb if x.id == b.id else x for x in self.buildings]
         if gb or gm:
-            self._apply_transform(self.item_pose(gb, gm), _translation(*d3))  # members, axes and their pictures
+            pose = self.item_pose(gb, gm, holes=False)  # (the faces moved above: their holes went with the wall)
+            self._apply_transform(pose, _translation(*d3))  # members, axes and their pictures
         for st in self.stickers:
             if st.building_id == b.id and np.asarray(st.center)[:2] @ u >= far:
                 st.center = np.asarray(st.center, float) + d3
@@ -4191,14 +4193,16 @@ class Project(GroupOps):
         self._refresh_stickers(only=moved)
         return [x.id for x in new]
 
-    def remove_items(self, bids, mids):
-        """Erase buildings and models together, with their stickers (one undo step). Things on locked layers stay."""
+    def remove_items(self, bids, mids, holes: bool = False):
+        """Erase buildings and models together, with their stickers (one undo step). Things on locked layers stay. With
+        *holes*, the walls close where doors and windows were set in them (door_holes.py)."""
         locked_b, locked_m = self.locked_items()
         bids = ({int(i) for i in bids} & {b.id for b in self.buildings}) - locked_b
         mids = ({int(i) for i in mids} & {m.id for m in self.models}) - locked_m
         mids = self._with_attached(bids, mids) - locked_m  # what was made on a building goes with it
         if not bids and not mids:
             return
+        left = door_holes.start(self, self.groups_within(bids, mids), bids) if holes else None
         self.checkpoint()
         self.attached = {m: b for m, b in self.attached.items() if m not in mids and b not in bids}
         self.buildings = [b for b in self.buildings if b.id not in bids]
@@ -4220,6 +4224,7 @@ class Project(GroupOps):
         owned = set(self._owned_dimensions(bids, mids))
         self.dimensions = [d for i, d in enumerate(self.dimensions) if i not in owned]
         self._tidy_groups()
+        door_holes.follow(self, left)
         if self.building_mesh is not None:
             self._rebuild()
         else:
@@ -4517,14 +4522,16 @@ class Project(GroupOps):
         lb, lm = self.locked_items()
         return bids - lb, mids - lm
 
-    def item_pose(self, bids, mids) -> dict:
+    def item_pose(self, bids, mids, holes: bool = True) -> dict:
         """Copy of buildings, model placements and their stickers; pass it as *base* to the drag tools
-        (move_items, rotate_items, scale_items) so the steps of a drag don't add up."""
+        (move_items, rotate_items, scale_items) so the steps of a drag don't add up. With *holes*, the doors and
+        windows in it take the holes they are set in along (door_holes.py)."""
         bids = {int(i) for i in (bids or ())}
         mids = self._with_attached(bids, {int(i) for i in (mids or ())})  # what was made on a building goes too
         mine = [i for i, st in enumerate(self.stickers)
                 if (st.building_id is not None and st.building_id in bids)
                 or (st.model_id is not None and st.model_id in mids)]
+        gids = self.groups_within(bids, mids)
         return {"buildings": {b.id: replace(b) for b in self.buildings if b.id in bids},
                 "models": {m.id: np.array(m.matrix, float) for m in self.models if m.id in mids},
                 "stickers": {i: (np.array(self.stickers[i].center, float), np.array(self.stickers[i].normal, float))
@@ -4533,7 +4540,8 @@ class Project(GroupOps):
                 "dimensions": {i: dims.copy_dimension(self.dimensions[i])
                                for i in self._owned_dimensions(bids, mids)},
                 "labels": _labels_of(self, bids, mids),
-                "groups": {gid: np.array(self.group(gid).matrix, float) for gid in self.groups_within(bids, mids)}}
+                "groups": {gid: np.array(self.group(gid).matrix, float) for gid in gids},
+                "holes": door_holes.start(self, gids, bids) if holes else None}
 
     def _pose_bounds(self, base, turn: float = 0.0) -> tuple | None:
         """(min xyz, max xyz) of the items in a pose that may move (not locked), on axes turned *turn* degrees."""
@@ -4629,6 +4637,7 @@ class Project(GroupOps):
             if moved_models and self.geotiff_follow_surfaces:
                 self._refresh_geotiff_textures()
             self._refresh_stickers(only=moved)
+        door_holes.follow(self, base.get("holes"))
 
     def _transform_items(self, bids, mids, make, checkpoint: bool, base) -> None:
         """Shared by move/rotate/scale: *make(base)* gives the 4x4 transform once the pose is known."""
@@ -4701,8 +4710,9 @@ class Project(GroupOps):
         self._apply_transform(base, a)
         return [b.id for b in self.buildings if b.id in bids], [m.id for m in self.models if m.id in mids]
 
-    def _copy_with(self, bids, mids, transforms) -> tuple:
-        """One copy of the items (with stickers and building materials) per transform, in one undo step."""
+    def _copy_with(self, bids, mids, transforms, holes: bool = True) -> tuple:
+        """One copy of the items (with stickers and building materials) per transform, in one undo step. With *holes*,
+        copies of doors and windows in a wall get holes of their own (door_holes.py)."""
         bids, mids = self._selection(bids, mids)
         mids = self._with_attached(bids, mids)  # copies of a building get copies of what was made on it
         if not transforms:
@@ -4713,6 +4723,7 @@ class Project(GroupOps):
                   if (st.building_id is not None and st.building_id in bids)
                   or (st.model_id is not None and st.model_id in mids)]
         full, owners = self.groups_within(bids, mids), self._owner_maps()
+        had = {g.id for g in self.groups}
         self.checkpoint()
         next_b = max((b.id for b in self.buildings), default=0) + 1
         next_m = self._next_model_id()
@@ -4760,6 +4771,8 @@ class Project(GroupOps):
                     self.attached[mmap[m.id]] = bmap[self.attached[m.id]]
             if full or self.groups:
                 self._copy_groups(full, owners, bmap, mmap, a)
+        if holes:
+            door_holes.add(self, [g.id for g in self.groups if g.id not in had])
         if new_b or any(self.definition(self.group(g).definition) is not None
                         and self.definition(self.group(g).definition).cut_opening for g in full):
             self._rebuild()

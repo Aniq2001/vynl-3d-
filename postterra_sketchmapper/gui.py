@@ -3804,7 +3804,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
     def _live_lines_key(self):
         """What the lines drawn now depend on besides the shape of the live building; None when they can't just follow."""
         live = getattr(self, "_live", None)
-        if live is None or self.highlight_actor is None or self.outline_actor is None or self.is_presenting:
+        if live is None or self.outline_actor is None or self.is_presenting:
             return None
         box = self.section_box() if hasattr(self, "section_box") else None
         if (self.section_on and self.project.active_section_planes()) or (box is not None and box["on"]):
@@ -3812,7 +3812,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         sel = frozenset(self._selected_building_ids())
         look = self.edge_look() if hasattr(self, "edge_look") else None
         if (self.back_edges or self.selected_roof_building() is not None or self.project.is_outline_file
-                or live["bid"] not in sel or self._dashed_tags() or (look is not None and lines_changed(look))):
+                or (live["bid"] in sel and self.highlight_actor is None) or self._dashed_tags()
+                or (look is not None and lines_changed(look))):
             return None
         off = self._hidden_now()[0] | set(getattr(self, "_drag_hidden_bids", ()))
         vs = self.view_style
@@ -3831,11 +3832,13 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         blds = self.project.buildings
         default = np.array(QtGui.QColor(self._edge_colour_hex(vs.outline)).getRgbF()[:3])
         mesh = joined(*self._outline_blocks(blds, off, default)[:2])
-        lines = self._outline_polylines([b for b in blds if b.id in sel])
-        if mesh is None or not lines:
+        chosen = live["bid"] in sel  # (else it is the wall of a door: no highlight of its own)
+        lines = self._outline_polylines([b for b in blds if b.id in sel]) if chosen else []
+        if mesh is None or chosen and not lines:
             return False
         self.outline_actor.GetMapper().SetInputData(mesh)
-        self.highlight_actor.GetMapper().SetInputData(lines_mesh(lines))
+        if chosen:
+            self.highlight_actor.GetMapper().SetInputData(lines_mesh(lines))
         self.plotter.render()
         return True
 
@@ -7054,13 +7057,19 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         msg = with_level_note(msg, d.get("_lvl_note"))  # "level with ..." / "flush with ..." (ui/level_snap_tools.py)
         if defer_active:
             mat = drag_transform_matrix(prj, d)
-            if mat is not None and gpu_sess.apply(mat):
+            prev_fast, self._in_fast_drag = self._in_fast_drag, True
+            try:
                 with self.glass.held(), one_redraw(self):
-                    if hasattr(self, "render_photo_grips"):
-                        self.render_photo_grips(render=False)
-                    if self.click_mode == "scalebld" and d["kind"] == "move" and hasattr(self, "_grip_refresh"):
-                        self._grip_refresh(force=True)
-                    self.plotter.render()
+                    applied = mat is not None and gpu_sess.apply(mat)
+                    if applied:
+                        if hasattr(self, "render_photo_grips"):
+                            self.render_photo_grips(render=False)
+                        if self.click_mode == "scalebld" and d["kind"] == "move" and hasattr(self, "_grip_refresh"):
+                            self._grip_refresh(force=True)
+                        self.plotter.render()
+            finally:
+                self._in_fast_drag = prev_fast
+            if applied:
                 self.statusBar().showMessage(msg)
                 return
             # Could not compute GPU matrix (unexpected state): tear down proxy cleanly and fall back
@@ -7087,6 +7096,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                 if stickers_affected:
                     self.render_stickers()
                 self.render_outlines()
+                if not drag_mids.isdisjoint(self.selected_models):
+                    self._render_model_highlight()  # the frame round what is selected goes along
                 if hasattr(self, "render_photo_grips"):
                     self.render_photo_grips(render=False)
                 if self.click_mode == "scalebld" and d["kind"] == "move" and hasattr(self, "_grip_refresh"):

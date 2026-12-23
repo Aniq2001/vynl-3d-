@@ -1270,8 +1270,9 @@ class Solid:
 
     def _sweep_meets_others(self, f: int, d: float, direction=None) -> bool:
         """Might face *f* moved *d* along its normal (or *direction*) run into a face that isn't next to it (one
-        sharing none of its corners)? A quick box + half-space test: when it might, push_pull cuts or adds the
-        swept block instead (_swept_push), which is right either way."""
+        sharing none of its corners)? A quick box + half-space test, and one along the face's own directions for what
+        that leaves (along x and y, all of a turned wall is in the way of a hole in it): when it might, push_pull cuts
+        or adds the swept block instead (_swept_push), which is right either way."""
         lo, hi = self._sweep_box(f, d, direction)
         lo, hi = lo + 1e-6, hi - 1e-6
         o = self.vertices[self.faces[f][0][0]]
@@ -1279,6 +1280,7 @@ class Solid:
         move_dir = n if direction is None else np.asarray(direction, float)
         dn = d * float(np.dot(move_dir, n))
         mine = {v for loop in self.faces[f] for v in loop}
+        swept = own = None
         for g, face in enumerate(self.faces):
             if g == f or mine.intersection(face[0]):
                 continue
@@ -1292,7 +1294,14 @@ class Solid:
             else:
                 if float(proj.min()) >= -1e-6 or float(proj.max()) < dn - 1e-6:
                     continue
-            return True
+            if swept is None:
+                here = self.vertices[sorted(mine)] - o
+                swept, own = np.vstack([here, here + move_dir * d]), face_axes(n)
+            ways = np.array([*own, self.normal(g)]).T
+            a, b = swept @ ways, (P - o) @ ways
+            apart = (a.max(axis=0) <= b.min(axis=0) + 1e-6) | (a.min(axis=0) >= b.max(axis=0) - 1e-6)
+            if not apart.any():  # (apart along one of them: a plane fits in between)
+                return True
         return False
 
     def push_limit(self, f: int, direction=None) -> float | None:

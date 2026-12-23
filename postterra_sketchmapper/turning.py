@@ -10,6 +10,7 @@ import math
 import numpy as np
 
 from . import dimensions as dims
+from . import door_holes
 
 AXES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
 AXIS_WORDS = {"x": "red", "y": "green", "z": "blue"}
@@ -187,6 +188,7 @@ def fold_items(prj, bids, mids, angle_deg, axis_vec, pivot, checkpoint: bool = T
         prj._rebuild()
     else:
         prj._refresh_stickers(only=moved)
+    door_holes.follow(prj, pose.get("holes"))
 
 
 # ---------------------------------------------------------------------------------------------- dimensions

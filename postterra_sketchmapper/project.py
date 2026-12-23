@@ -2714,28 +2714,37 @@ class Project(GroupOps):
         return replace(nb, roof=roofs.RoofPiece(roofs.RoofSpec("custom"), lid, F, eave))
 
     def _put_roof(self, b0: Building, nb: Building, checkpoint: bool, note: str = "",
-                  source_textures: dict | None = None, faces: dict | None = None) -> Building:
-        """*faces*: {face of the new roof: the face of the old one it was}, where that is known: its paint goes along."""
+                  source_textures: dict | None = None, faces: dict | None = None,
+                  walls: dict | None = None) -> Building:
+        """*faces*, *walls*: as in :meth:`_put_building`."""
         if checkpoint:
             self.checkpoint()
+        self._put_building(b0, nb, source_textures, faces, walls)
+        self._rebuild()
+        if note:
+            self.last_roof_note = note
+        return self.building(b0.id)
+
+    def _put_building(self, b0: Building, nb: Building, source_textures: dict | None = None,
+                      faces: dict | None = None, walls: dict | None = None) -> None:
+        """*nb* in the place of *b0*, with its paint; the project is not rebuilt. *faces*: {face of the new roof: the
+        face of the old one it was}, where that is known: its paint goes along. *walls*: the same for the faces of the
+        walls' solid."""
         self.buildings = [nb if b.id == b0.id else b for b in self.buildings]
         old = self.building_face_textures.get(b0.id, {}) if source_textures is None else source_textures
         self._migrate_face_textures(b0, nb, source_textures=source_textures)
-        if faces and old:
+        if (faces or walls) and old:
             slot = dict(self.building_face_textures.get(b0.id, {}))
-            for f, was in faces.items():
-                slot.pop(f"roof_solid:{f}", None)
-                if f"roof_solid:{was}" in old:
-                    slot[f"roof_solid:{f}"] = old[f"roof_solid:{was}"]
+            for part, same in (("roof_solid", faces), ("solid", walls)):
+                for f, was in (same or {}).items():
+                    slot.pop(f"{part}:{f}", None)
+                    if f"{part}:{was}" in old:
+                        slot[f"{part}:{f}"] = old[f"{part}:{was}"]
             self.building_face_textures[b0.id] = slot
             if not slot:
                 self.building_face_textures.pop(b0.id)
         self._roof_photo_stays(b0, nb, old)
         self._sync_merged_face_textures(b0.id)
-        self._rebuild()
-        if note:
-            self.last_roof_note = note
-        return self.building(b0.id)
 
     def _roof_photo_stays(self, b0: Building, nb: Building, old: dict | None) -> None:
         """The map's photo on the roof of *b0*, which had the pictures *old*, stays in its place on *nb*'s."""
@@ -4224,7 +4233,7 @@ class Project(GroupOps):
         owned = set(self._owned_dimensions(bids, mids))
         self.dimensions = [d for i, d in enumerate(self.dimensions) if i not in owned]
         self._tidy_groups()
-        door_holes.follow(self, left)
+        door_holes.follow(self, left, rebuild=False)
         if self.building_mesh is not None:
             self._rebuild()
         else:
@@ -4602,7 +4611,7 @@ class Project(GroupOps):
         cutting = False
         for gid, matrix in base.get("groups", {}).items():
             g = self.group(gid)
-            if g is not None and not g.locked:
+            if g is not None and not self._stays(g, lb, lm):
                 g.matrix = a @ matrix
                 d = self.definition(g.definition)
                 cutting = cutting or (d is not None and d.cut_opening)
@@ -4629,15 +4638,25 @@ class Project(GroupOps):
 
             turning.move_labels(self, base, a, lb, lm)
         defer = getattr(self, "_defer_rebuild", None)
+        holes = base.get("holes")
+        walls = (defer is None or not defer.walls_wait) and door_holes.follow(self, holes, rebuild=False)
         if defer is not None:
-            defer.note_deferred(moved_buildings, moved)
+            defer.note_deferred(moved_buildings, moved, walls)
         elif moved_buildings:
             self._rebuild()
+        elif walls:
+            self._rebuild(walls=holes.before, pictures=moved)
         else:
             if moved_models and self.geotiff_follow_surfaces:
                 self._refresh_geotiff_textures()
             self._refresh_stickers(only=moved)
-        door_holes.follow(self, base.get("holes"))
+
+    def _stays(self, g, lb, lm) -> bool:
+        """Is group *g* locked, or all that is in it (*lb*, *lm*: :meth:`locked_items`)?"""
+        if g.locked or not (lb or lm):
+            return bool(g.locked)
+        bids, mids = self.group_items(g.id)
+        return bool(bids or mids) and bids <= lb and mids <= lm
 
     def _transform_items(self, bids, mids, make, checkpoint: bool, base) -> None:
         """Shared by move/rotate/scale: *make(base)* gives the 4x4 transform once the pose is known."""
@@ -4772,7 +4791,7 @@ class Project(GroupOps):
             if full or self.groups:
                 self._copy_groups(full, owners, bmap, mmap, a)
         if holes:
-            door_holes.add(self, [g.id for g in self.groups if g.id not in had])
+            door_holes.add(self, [g.id for g in self.groups if g.id not in had], own=new_b)
         if new_b or any(self.definition(self.group(g).definition) is not None
                         and self.definition(self.group(g).definition).cut_opening for g in full):
             self._rebuild()
@@ -4815,17 +4834,22 @@ class Project(GroupOps):
     # ------------------------------------------------------------------ 3D model
     def _building_mesh_now(self) -> BuildingMesh:
         """The 3D blocks of the buildings, with the openings that components cut in them."""
-        mesh = extrude_buildings(self.buildings, self.__dict__.setdefault("_building_blocks", {}))
+        return self._mesh_of(self.buildings)
+
+    def _mesh_of(self, buildings) -> BuildingMesh:
+        mesh = extrude_buildings(buildings, self.__dict__.setdefault("_building_blocks", {}))
         openings = self.component_openings() if self.groups else []
         if openings:
             from .openings import cut_openings
             mesh = cut_openings(mesh, openings)
         return mesh
 
-    def _rebuild(self):
+    def _rebuild(self, walls=None, pictures=()):
+        """The buildings' mesh and all that hangs on it. When only the *walls* of some buildings changed (their ids),
+        the pictures far from those stay as they are; *pictures*: the numbers of others that moved."""
         self._refit_roofs()
         self.building_mesh = self._building_mesh_now()
-        self._refresh_stickers()
+        self._refresh_stickers(only=None if walls is None else self._pictures_near(walls) | set(pictures))
         dims_follow.follow(self)  # dimensions go with the corners they measure
         self._refresh_geotiff_textures()
         return self.building_mesh
@@ -5071,6 +5095,19 @@ class Project(GroupOps):
     def remove_sticker(self, st: Sticker):
         self.checkpoint()
         self.stickers.remove(st)
+
+    def _pictures_near(self, bids) -> set:
+        """The numbers of the stickers on the buildings *bids*, or so close that they may reach one."""
+        out, bids = set(), {int(i) for i in bids}
+        boxes = np.array([(*b.polygon.bounds[:2], b.base_z, *b.polygon.bounds[2:],
+                           max(b.roof_z, b.roof.top() if b.roof is not None else b.roof_z))
+                          for b in self.buildings if b.id in bids], float).reshape(-1, 6)
+        for i, st in enumerate(self.stickers):
+            c, far = np.asarray(st.center, float), 2.0 * max(st.width, st.height) + 1.0
+            near = np.all((c > boxes[:, :3] - far) & (c < boxes[:, 3:] + far), axis=1)
+            if st.building_id in bids or near.any():
+                out.add(i)
+        return out
 
     def _refresh_stickers(self, only=None):
         """Project the stickers onto target_mesh() again (*only*: just the stickers with those indices)."""
@@ -5768,6 +5805,21 @@ class Project(GroupOps):
         m = bm.building_ids == int(bid)
         v, f, _ = _subset(bm.vertices, bm.faces, m)
         return v, f, bm.kinds[m]
+
+    def building_block(self, bid: int) -> BuildingMesh:
+        """Building *bid* as it is now, a mesh of its own: also between the steps of a drag, before the _rebuild."""
+        return self._mesh_of([self.building(int(bid))])
+
+    def stick_on_block(self, bid: int, block: BuildingMesh) -> list:
+        """The stickers on building *bid*, put on its *block* (:meth:`building_block`) as it is now."""
+        mine = [st for st in self.stickers if st.building_id == bid]
+        whole, self.building_mesh = self.building_mesh, block
+        try:
+            for st in mine:
+                st.decal = self._decal_for(st)
+        finally:
+            self.building_mesh = whole
+        return mine
 
     def preview_objects(self, bid: int, V, F, kinds) -> list:
         """Surfaces that draw building *bid* as the mesh (V, F, kinds) in place of its own (a Cut being pushed or

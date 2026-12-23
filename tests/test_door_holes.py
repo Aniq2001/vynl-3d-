@@ -5,15 +5,16 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import pyvista as pv
+import shapely
 from shapely import affinity
 from shapely.geometry import box
 
-from postterra_sketchmapper import designs as ds, door_holes, roofs
+from postterra_sketchmapper import designs as ds, door_holes, roofs, wall_hole
 from postterra_sketchmapper.project import Project, _solid_of
 from postterra_sketchmapper.roofs import RoofSpec
 from test_face_editing import win  # noqa: F401 (a fixture)
 from test_more_drawing import made  # noqa: F401 (a fixture)
-from test_window_on_wall import moving, prj_bounds  # noqa: F401 (moving is a fixture)
+from test_window_on_wall import event, look, moving, prj_bounds, px  # noqa: F401 (moving is a fixture)
 
 S, W = (0.0, -1.0, 0.0), (-1.0, 0.0, 0.0)
 
@@ -493,7 +494,9 @@ def test_a_hole_takes_no_more_than_there_is(ground, second, gone):
     for x, y, n in [(3.0 if second is None or second[1] == .3 else .55, 0.0, (0.0, -1.0))] + [second] * bool(second):
         m = np.eye(4)
         m[:3, 0], m[:3, 1], m[:3, 3] = (-n[1], n[0], 0), (-n[0], -n[1], 0), (x, y, .02)
-        b = door_holes._with(b, door_holes._Hole(ds.opening_shape(key, vals), vals["depth"], m))
+        door = door_holes.Door(None, ds.opening_shape(key, vals), vals["depth"], m)
+        b, left = door_holes.Walls().cut(b, [(door, m)])
+        assert left == []
     s = _solid_of(b)
     assert s.is_closed() and house - s.volume() == pytest.approx(gone, abs=1e-6)
 
@@ -521,7 +524,7 @@ def drawn(win_, y=0.0):
 
 
 def over_ground(hole):
-    return hole[0], hole[1], max(hole[2], door_holes.EDGE), hole[3]  # a cm of wall stays where it would go under it
+    return hole[0], hole[1], max(hole[2], wall_hole.EDGE), hole[3]  # a cm of wall stays where it would go under it
 
 
 def test_dragging_a_door_draws_its_wall_and_nothing_else(moving, monkeypatch):
@@ -546,7 +549,8 @@ def test_dragging_a_door_draws_its_wall_and_nothing_else(moving, monkeypatch):
     assert len(seen) >= 3 and not any(made_again), "the rest of the scene stays as it is drawn"
     for shown, hole in seen:
         assert len(shown) == 1 and shown[0] == pytest.approx(hole, abs=2e-3)
-    assert getattr(win_, "_live", None) is None and drawn(win_) == [pytest.approx(over_ground(hole_of(prj, gid)), abs=2e-3)]
+    assert getattr(win_, "_live", None) is None
+    assert drawn(win_) == [pytest.approx(over_ground(hole_of(prj, gid)), abs=2e-3)]
     win_.project.undo()
     win_._after_model_change()
     assert drawn(win_) == [pytest.approx(over_ground(hole_of(prj, gid)), abs=2e-3)]
@@ -564,3 +568,745 @@ def test_a_door_dragged_onto_another_wall_is_drawn_right_too(moving):
     assert prj_bounds(prj, gid)[0][0] > x1
     assert drawn(win_) == [pytest.approx(over_ground(hole_of(prj, gid)), abs=2e-3)] and plain(prj, 0)
     assert getattr(win_, "_live", None) is None
+
+
+# ---------------------------------------------------------------------- what else is there: copies, paint, locks, twins
+def where(prj, gid):
+    lo, hi = prj_bounds(prj, gid)
+    return round((lo[0] + hi[0]) / 2, 3)
+
+
+def middles(prj, k=0):
+    return [round((h[0] + h[1]) / 2, 3) for h in holes(prj, k)]
+
+
+@pytest.mark.parametrize("how", ["flip", "row", "paste", "upside down"])
+def test_a_copy_of_the_house_with_its_window_leaves_the_house_alone(prj, how):
+    """The copy lies over the house, or along its wall, and has its own hole already."""
+    from postterra_sketchmapper import quick_ops
+    from postterra_sketchmapper.ui.clipboard_tools import paste_snapshot, snapshot_selection
+
+    gid, bid = put(prj, "window_casement", z=2.3), prj.buildings[0].id
+    mids, was, wall = prj.group_items(gid)[1], holes(prj), prj.buildings[0].solid
+    if how == "flip":
+        new = prj.mirror_items([bid], mids, (6, 2), (6, 4), keep_original=True)
+    elif how == "row":
+        new = prj.copy_items({bid}, mids, 4.0, 0.0)
+    elif how == "paste":
+        new = paste_snapshot(prj, snapshot_selection(prj, [bid], mids), offset=(1.5, 0, 0))
+    else:
+        new = prj.copy_items({bid}, mids, 0.0, 0.0)
+        quick_ops.flip_z(prj, *new)
+    assert prj.buildings[0].solid is wall and holes(prj) == was
+    assert len(holes(prj, -1)) == 1
+    prj.move_items(*new, 0.0, -30.0)
+    assert holes(prj) == was and len(holes(prj, -1)) == 1
+
+
+def test_a_row_of_houses_changed_leaves_each_its_own_hole(prj):
+    from postterra_sketchmapper import copy_rows
+
+    gid, bid = put(prj, "window_casement"), prj.buildings[0].id
+    prj.array_items({bid}, prj.group_items(gid)[1], 1, 3, 14.0, 0.0)
+    row, = copy_rows._all(prj)
+    copy_rows.change(prj, row["id"], dx=4.0)
+    assert [len(holes(prj, k)) for k in range(len(prj.buildings))] == [1, 0, 1, 1]
+
+
+@pytest.mark.parametrize("key", ["door_panel", "window_casement"])
+@pytest.mark.parametrize("cuts", [(6.0,), (4.0, 8.0)])
+def test_each_part_of_a_wall_keeps_its_own_paint(prj, key, cuts):
+    bid = prj.buildings[0].id
+    for x in cuts:
+        prj.split_face(bid, (x, 0, 1), S, (x, 0, 0), (x, 0, 3.2))
+    gid = put(prj, key, 2.0)
+    ends = [0.0, *cuts, 12.0]
+    spots = [((a + b) / 2, 0, 3.0) for a, b in zip(ends, ends[1:])]
+    for k, p in enumerate(spots[:-1] if len(cuts) == 2 else spots):  # (one with no paint at all)
+        prj.set_face_texture(bid, prj.face_key_at(bid, p, S), np.full((8, 8, 3), 40 * (k + 1), np.uint8), 1.0)
+
+    def paint():
+        out = []
+        for p in spots:
+            f = _solid_of(prj.building(bid)).face_at(np.array(p), np.array(S), tol=1e-3)
+            t = prj.building_face_textures.get(bid, {}).get(f"solid:{f}")
+            out.append(None if t is None else int(t.image[0, 0, 0]))
+        return out
+
+    was = paint()
+    assert was == ([40, 80] if len(cuts) == 1 else [40, 80, None])
+    for dx in (0.5, 4.0, 3.5, -4.2, -3.8):
+        move(prj, gid, dx, 0.0)
+        assert paint() == was and middles(prj) == [where(prj, gid)], dx
+
+
+@pytest.mark.parametrize("lock", ["tag", "model"])
+def test_a_locked_door_keeps_its_hole(prj, lock):
+    door, window = put(prj, "door_panel", 3.0), put(prj, "window_casement", 8.0)
+    mids = prj.group_items(door)[1] | prj.group_items(window)[1]
+    if lock == "tag":
+        prj.add_layer("Doors")
+        prj.move_to_layer([], prj.group_items(door)[1], "Doors")
+        prj.set_layer_locked("Doors", True)
+    else:
+        prj.set_model_locked(prj.group_items(door)[1])
+    was = np.array(prj.group(door).matrix)
+    prj.move_items([], mids, 1.0, 0.0, checkpoint=False, base=prj.item_pose([], mids))
+    assert middles(prj) == [3.0, 9.0] and where(prj, door) == pytest.approx(3.0, abs=.01)
+    assert np.allclose(prj.group(door).matrix, was), "its place is where the door is"
+
+
+@pytest.mark.parametrize("twin", ["with its window", "a plain block"])
+def test_a_hidden_house_in_the_same_place_is_not_touched(prj, twin):
+    from postterra_sketchmapper.ui.clipboard_tools import paste_snapshot, snapshot_selection
+
+    bid = prj.buildings[0].id
+    if twin == "a plain block":
+        prj.add_building(box(0, 0, 12, 6), 3.2, base_z=0.0)
+        gid, seen = put(prj, "window_casement", k=2), 2
+        hide = ([bid], [])
+    else:
+        old = put(prj, "window_casement")
+        hide = ([bid], prj.group_items(old)[1])
+        paste_snapshot(prj, snapshot_selection(prj, *hide), offset=(0, 0, 0))
+        gid, seen = next(g.id for g in prj.groups if g.id != old), 2
+    prj.add_layer("Before")
+    prj.move_to_layer(*hide, "Before")
+    prj.set_layer_visible("Before", False)
+    was = holes(prj)
+    move(prj, gid, 4.0, 0.0)
+    assert holes(prj) == was and middles(prj, seen) == [7.0]
+
+
+def test_a_house_hidden_with_hide_is_not_touched(moving):
+    prj, win_ = moving.prj, moving.win
+    gid = moving.design("window_casement", 2.0, 1.5)
+    mids = prj.group_items(gid)[1]
+    bid = prj.buildings[0].id
+    win_._set_selection({bid}, set(mids))
+    win_.copy_selection()
+    win_.paste_in_place()
+    win_._hide({bid}, set(mids), "{n} hidden")
+    new = next(g.id for g in prj.groups if g.id != gid)
+    was = holes(prj)
+    moving.drag(new, ((3, 0, 1.5), False), ((5, 0, 1.5), False))
+    assert holes(prj) == was and holes(prj, -1) == [hole_of(prj, new)]
+
+
+@pytest.mark.parametrize("k", [1.3, 0.8])
+def test_a_window_made_its_own_size_has_a_hole_of_that_size(prj, k):
+    from postterra_sketchmapper import more_editing
+
+    gid = put(prj, "window_casement")
+    second = put(prj, "window_casement", 10.0)
+    prj.scale_items(*prj.group_items(gid), k)
+    was = holes(prj)
+    assert more_editing.own_scale(prj, gid)
+    assert holes(prj) == was == sorted([hole_of(prj, gid), hole_of(prj, second)])
+    move(prj, gid, 3.5, 0.0)
+    assert holes(prj) == [hole_of(prj, gid), hole_of(prj, second)]
+    assert holes(prj)[0][1] - holes(prj)[0][0] == pytest.approx(1.2 * k)
+    third = put(prj, "window_casement", 2.0, k=1)  # (one put in now is as big as it says)
+    lo, hi = prj_bounds(prj, third)
+    assert holes(prj, 1) == [hole_of(prj, third)] and hi[0] - lo[0] < 1.4
+
+
+@pytest.mark.parametrize("size", [0.6, 1.6])
+def test_a_window_swapped_for_another_gets_its_hole(prj, size):
+    from postterra_sketchmapper import more_editing
+
+    gid = put(prj, "window_casement")
+    b = prj.buildings[1]
+    sizes = {"width": size, "height": size}
+    other = ds.place_in_wall(prj, "window_casement", b.id, (9, 20, 1.6), S, values=sizes)[1].id
+    steps = len(prj._undo)
+    more_editing.swap_components(prj, [gid], prj.group(other).definition)
+    assert holes(prj) == [hole_of(prj, gid)] and len(prj._undo) == steps + 1
+    move(prj, gid, 3.0, 0.0)
+    assert holes(prj) == [hole_of(prj, gid)] and holes(prj)[0][1] - holes(prj)[0][0] == pytest.approx(size)
+    prj.remove_items(*prj.group_items(gid), holes=True)
+    assert plain(prj)
+
+
+def test_the_windows_of_the_other_copies_take_their_holes_along(prj):
+    """Two windows as one component, twice on a wall: one moved inside a copy moves in the other too."""
+    a, b = put(prj, "window_casement", 1.5), put(prj, "window_round", 3.5)
+    mids = prj.group_items(a)[1] | prj.group_items(b)[1]
+    pair = prj.make_component([], mids, "Pair")[1].id
+    prj.copy_items(set(), prj.group_items(pair)[1], 6.0, 0.0)
+    was = holes(prj)
+    assert middles(prj) == [1.5, 3.5, 7.5, 9.5]
+    inner = next(g.id for g in prj.groups if g.parent == pair and where(prj, g.id) == pytest.approx(3.5, abs=.01))
+    move(prj, inner, 1.0, 0.0)
+    prj.sync_definition(pair)
+    assert middles(prj) == [1.5, 4.5, 7.5, 10.5]
+    prj.undo()
+    assert holes(prj) == was
+
+
+def test_windows_spaced_evenly_keep_their_holes(prj):
+    from postterra_sketchmapper import smart_automation
+
+    a, b = put(prj, "window_casement", 3.0), put(prj, "window_casement", 9.0)
+    steps = len(prj._undo)
+    mids = sorted(prj.group_items(a)[1] | prj.group_items(b)[1])
+    smart_automation.run_align_space(prj, [], mids, gap_m=1.0, axis="X")
+    assert len(prj._undo) == steps + 1
+    assert holes(prj) == [hole_of(prj, a), hole_of(prj, b)] and where(prj, b) == pytest.approx(middles(prj)[1], abs=.02)
+
+
+# ------------------------------------------------------------------------------------ walls that share more than that
+def volume(prj, k=0):
+    return _solid_of(prj.buildings[k]).volume()
+
+
+def flat_faces(prj, k=0):
+    """Do all faces of building *k* look the way a house of upright walls and level floors does?"""
+    n = np.abs(_solid_of(prj.buildings[k]).normals())
+    return bool(np.all(n.max(axis=1) > 1 - 1e-6))
+
+
+def hollow(t, floor=0.1, partition=None):
+    """A house drawn as a block and pushed down inside: walls *t* thick, and a slab."""
+    p = Project()
+    p.new_scene()
+    room = box(t, t, 10 - t, 6 - t)
+    if partition is not None:
+        room = room.difference(box(partition - .05, 0, partition + .05, 6))
+    if floor:
+        bid = p.add_building(box(0, 0, 10, 6), 3.0, base_z=0.0).id
+        p.offset_face(bid, (5, 3, 3.0), (0, 0, 1), t)
+        p.push_pull_face(bid, (5, 3, 3.0), (0, 0, 1), floor - 3.0)
+    else:
+        p.add_building(box(0, 0, 10, 6).difference(room), 3.0, base_z=0.0)
+    return p
+
+
+@pytest.mark.parametrize("t", [0.1, 0.15, 0.2, 0.3])
+@pytest.mark.parametrize("key, x", [("door_panel", 3.0), ("window_casement", 0.7), ("window_casement", 0.75),
+                                    ("window_round", 5.0)])
+def test_the_wall_of_a_hollow_house_closes_whole(key, x, t):
+    """The hole goes into the room, and into the slab or the wall round the corner beside it."""
+    p = hollow(t)
+    was, faces = volume(p), len(_solid_of(p.buildings[0]).faces)
+    gid = put(p, key, x, z=1.5)
+    one = was - volume(p)
+    assert one > .05
+    move(p, gid, 3.0, 0.0)
+    assert flat_faces(p) or key == "window_round"
+    there = volume(p)
+    move(p, gid, 0.0, -5.0)
+    s = _solid_of(p.buildings[0])
+    assert s.volume() == pytest.approx(was, abs=1e-6) and len(s.faces) == faces and s.is_closed()
+    q = hollow(t)
+    put(q, key, x + 3.0, z=1.5)
+    assert there == pytest.approx(volume(q), abs=1e-6), "as if it had been put there at first"
+
+
+def test_a_window_over_the_end_of_an_inner_wall():
+    p = hollow(0.15, floor=0.0, partition=5.0)
+    was, faces = volume(p), len(_solid_of(p.buildings[0]).faces)
+    gid = put(p, "window_casement", 2.5)
+    for dx in (2.5, 2.5, -2.3, -2.9):
+        move(p, gid, dx, 0.0)
+        assert flat_faces(p)
+    move(p, gid, 0.0, -5.0)
+    assert volume(p) == pytest.approx(was, abs=1e-6) and len(_solid_of(p.buildings[0]).faces) == faces
+
+
+@pytest.mark.parametrize("a, b, gap", [("door_panel", "door_glass", 1.0), ("door_panel", "door_panel", 1.0),
+                                       ("window_casement", "window_casement", 1.2)])
+@pytest.mark.parametrize("who", [0, 1])
+def test_a_door_leaves_the_one_it_touches_as_it_was(prj, a, b, gap, who):
+    was = volume(prj)
+    ids = [put(prj, a, 3.0), put(prj, b, 8.0)]
+    first = prj.group(ids[0]).matrix[0, 3]
+    move(prj, ids[1], first + gap - prj.group(ids[1]).matrix[0, 3], 0.0)
+    move(prj, ids[who], (-1.4, 3.0)[who], 0.0)
+    assert flat_faces(prj) and holes(prj) == sorted(hole_of(prj, g) for g in ids)
+    for g in ids:
+        prj.remove_items(*prj.group_items(g), holes=True)
+    assert plain(prj) and volume(prj) == pytest.approx(was, abs=1e-6)
+
+
+def test_doors_side_by_side_go_one_at_a_time(prj):
+    ids = [put(prj, "door_glass", 3.0 + k) for k in range(4)]
+    for g in (ids[3], ids[1], ids[0], ids[2]):
+        left = volume(prj)
+        prj.remove_items(*prj.group_items(g), holes=True)
+        assert volume(prj) == pytest.approx(left + 1.0 * 2.3 * .15, abs=1e-6)
+    assert plain(prj)
+
+
+@pytest.mark.parametrize("t", [0.3, 0.35])
+def test_doors_on_both_sides_of_one_wall(t):
+    N = (0.0, 1.0, 0.0)
+    p = Project()
+    p.new_scene()
+    bid = p.add_building(box(0, 0, 12, t), 3.2, base_z=0.0).id
+    a = put(p, "door_panel", 3.0)
+    b = ds.place_in_wall(p, "door_panel", bid, (8, t, 1), N)[1].id
+    was = p.buildings[0].solid.volume()
+    move(p, b, 3.0 - 8.0, 0.0)
+    move(p, a, 3.0, 0.0)
+    assert holes(p) == [hole_of(p, a)] and len(holes(p, 0, N)) == 1 and volume(p) == pytest.approx(was, abs=1e-6)
+
+
+@pytest.mark.parametrize("deep", [0.1, 0.3])
+def test_a_recess_made_by_hand_stays_when_a_window_was_over_it(prj, deep):
+    bid = prj.buildings[0].id
+    prj.cut_shape(bid, (8.5, 0, 1.5), S, [(8, 0, 1), (9, 0, 1), (9, 0, 2), (8, 0, 2)], -deep)
+    was = volume(prj)
+    gid = put(prj, "window_casement", 3.0, z=1.5)
+    one = was - volume(prj)
+    for dx in (5.5, -2.0, 1.2, -4.0):  # over all of it, past it, over a side of it, away
+        move(prj, gid, dx, 0.0)
+    assert volume(prj) == pytest.approx(was - one, abs=1e-6) and len(holes(prj)) == 2
+    move(prj, gid, 0.0, -3.0)
+    assert volume(prj) == pytest.approx(was, abs=1e-6) and holes(prj) == [(8, 9, 1, 2, deep)]
+
+
+@pytest.mark.parametrize("d", [0.005, 0.01, 0.019, -0.01])
+def test_a_wall_with_a_small_step_in_it_stays_flat(prj, d):
+    bid = prj.buildings[0].id
+    prj.cut_shape(bid, (7.5, 0, 1.6), S, [(6, 0, .3), (9, 0, .3), (9, 0, 2.9), (6, 0, 2.9)], d)
+    was = volume(prj)
+    gid = put(prj, "window_casement", 3.0)
+    for dx in (3.2, 1.3, 1.6):
+        move(prj, gid, dx, 0.0)
+        assert flat_faces(prj)
+    move(prj, gid, 0.0, -3.0)
+    assert flat_faces(prj) and volume(prj) == pytest.approx(was, abs=1e-6)
+
+
+def test_a_leaning_wall_closes_too(prj):
+    from postterra_sketchmapper.project import _with_solid
+
+    b = prj.buildings[0]
+    s = _solid_of(b)
+    V = s.vertices.copy()
+    V[(V[:, 1] < .001) & (V[:, 2] > 3), 1] += .02
+    prj.buildings[0] = _with_solid(b, type(s)(V, s.faces))
+    was = volume(prj)
+    gid = ds.place_in_wall(prj, "window_casement", b.id, (3, .01, 1.6), S)[1].id
+    one = was - volume(prj)
+    assert one > .3
+    move(prj, gid, 3.0, 0.0)
+    assert volume(prj) == pytest.approx(was - one, abs=.02)
+    move(prj, gid, 0.0, -3.0)
+    assert volume(prj) == pytest.approx(was, abs=1e-6) and len(_solid_of(prj.buildings[0]).faces) == 6
+
+
+@pytest.mark.parametrize("deep", [0.4, 1.0])
+def test_a_hole_made_deeper_by_hand_stays_that_deep(prj, deep):
+    bid = prj.buildings[0].id
+    gid = put(prj, "door_panel")
+    prj.push_pull_face(bid, (3, .2, 1), S, .2 - deep)
+    was = volume(prj)
+    move(prj, gid, 4.0, 0.0)
+    (h,) = holes(prj)
+    assert h[4] == pytest.approx(deep) and volume(prj) == pytest.approx(was, abs=1e-6)
+
+
+@pytest.mark.parametrize("turned", [0, 30])
+def test_a_doorway_into_the_room_stays_a_doorway(turned):
+    from shapely import affinity
+
+    a = np.radians(turned)
+    R = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+    n = R @ np.array(S)
+    p = Project()
+    p.new_scene()
+    bid = p.add_building(affinity.rotate(box(0, 0, 10, 6), turned, origin=(0, 0)), 3.0, base_z=0.0).id
+    p.offset_face(bid, tuple(R @ (5, 3, 3.0)), (0, 0, 1), .3)
+    p.push_pull_face(bid, tuple(R @ (5, 3, 3.0)), (0, 0, 1), -2.9)
+    gid = ds.place_in_wall(p, "door_panel", bid, tuple(R @ (3, 0, 1.6)), tuple(n))[1].id
+    p.push_pull_face(bid, tuple(R @ (3, .2, 1)), tuple(n), -.1)
+
+    def way(x):  # what stands in the doorway at x, on both sides of where the wall ends
+        s = _solid_of(p.buildings[0])
+        return [s.face_at(R @ (x, y, 1), k * n, tol=.01) is not None for y in (0, .2, .3) for k in (1, -1)]
+
+    was, there = volume(p), way(3)
+    move(p, gid, *(R @ (4.0, 0, 0))[:2])
+    assert not any(way(7)) and volume(p) == pytest.approx(was, abs=1e-6)
+    assert any(there) == (turned == 0)  # (Push/Pull just as far as the other side left a skin there)
+
+
+@pytest.mark.parametrize("apart", [0, 1e-6, -1e-7, -3e-6, -5e-5, -4e-4, 4e-4])
+@pytest.mark.parametrize("wall", [None, .2, .15, .1])
+@pytest.mark.parametrize("keys", [("door_panel", "door_panel"), ("door_glass", "door_panel"),
+                                  ("window_casement", "door_glass"), ("door_glass", "window_casement")])
+def test_doors_brought_side_by_side_have_a_hole_each(keys, wall, apart):
+    """Of any depth, in any wall, and a hair *apart* or over each other, as they are when they were dragged there."""
+    p = Project()
+    p.new_scene()
+    bid = p.add_building(box(0, 0, 14, 6), 3.0, base_z=0.0).id
+    if wall:
+        p.offset_face(bid, (7, 3, 3.0), (0, 0, 1), wall)
+        p.push_pull_face(bid, (7, 3, 3.0), (0, 0, 1), -2.9)
+    empty = volume(p)
+    first, second = (ds.place_in_wall(p, k, bid, (x, 0, 1.6 if k.startswith("win") else 1), S)[1].id
+                     for k, x in zip(keys, (3, 7)))
+    was = volume(p)
+    gap = hole_of(p, second)[0] - hole_of(p, first)[1]
+    move(p, second, apart - gap, 0.0)
+    assert volume(p) == pytest.approx(was, abs=2e-3)
+    for gid, dx in ((first, -1.5), (second, 2.0)):
+        move(p, gid, dx, 0.0)
+        assert volume(p) == pytest.approx(was, abs=2e-3) and (wall or len(holes(p)) == 2)
+        p.undo()
+    p.remove_items([], p.group_items(first)[1], holes=True)
+    p.remove_items([], p.group_items(second)[1], holes=True)
+    assert volume(p) == pytest.approx(empty, abs=1e-5)
+
+
+def test_lines_that_meet_behind_a_window_are_whole_again(prj):
+    bid = prj.buildings[0].id
+    prj.split_face(bid, (3, 0, 1), S, (0, 0, 1), (12, 0, 1))
+    prj.split_face(bid, (3, 0, 2), S, (6, 0, 1), (6, 0, 3.2))
+    was = len(_solid_of(prj.building(bid)).faces)
+    gid = put(prj, "window_casement", 3.0)
+    for dx in (3.0, 3.0):
+        move(prj, gid, dx, 0.0)
+    move(prj, gid, 0.0, -3.0)
+    s = _solid_of(prj.building(bid))
+    assert len(s.faces) == was and holes(prj) == []
+    front = sorted(round(s.area(f), 6) for f in range(len(s.faces)) if s.normal(f) @ np.array(S) > .999)
+    assert front == [12.0, 13.2, 13.2]
+
+
+# ---------------------------------------------------------------------------------- in the window: Scale, marks, views
+def drag_chosen(moving, gid, *points, end=None):
+    """All that is selected, held by the door *gid* and dragged to the *points* on the wall."""
+    win_, mode = moving.win, moving.win.click_mode
+    lo, hi = prj_bounds(moving.prj, gid)
+    look(win_)
+    x, y = px(win_, ((lo[0] + hi[0]) / 2, lo[1], (lo[2] + hi[2]) / 2))
+    event(win_, x, y)
+    assert win_._begin_select_move(x, y) if mode == "select" else win_._begin_drag(x, y)
+    for p in points:
+        x, y = px(win_, p)
+        event(win_, x, y)
+        win_._drag_update(x, y)
+    (end or win_._end_drag)()
+
+
+@pytest.mark.parametrize("key, z", [("window_casement", 1.5), ("door_panel", 0)])
+@pytest.mark.parametrize("factor", [0.7, 1.3])
+def test_the_scale_tool_keeps_a_door_on_its_wall(moving, key, z, factor):
+    prj, win_ = moving.prj, moving.win
+    gid = moving.design(key, 4.0, z)
+    w, h = np.diff(np.array(hole_of(prj, gid)[:4]).reshape(2, 2)).ravel()
+    win_.select_group(gid)
+    win_.set_mode("scalebld")
+    mids = prj.group_items(gid)[1]
+    lo, hi = prj_bounds(prj, gid)
+    for spot in ((lo + hi) / 2, np.array([hi[0], lo[1], hi[2]])):  # its middle; near a corner: the opposite one is held
+        assert win_._begin_item_drag({"mid": next(iter(mids)), "bid": None, "pos": spot})
+        d, win_._drag = win_._drag, None
+        prj.scale_items(d["ids"], d["mids"], factor, origin=d["origin"], checkpoint=False, base=d["base"])
+        assert prj.group(gid).matrix[1, 3] == pytest.approx(0, abs=1e-9)
+        x0, x1, z0, z1, deep = hole_of(prj, gid)
+        assert (x1 - x0, z1 - z0) == pytest.approx((w * factor, h * factor), abs=2e-3)
+        assert holes(prj) == [pytest.approx((x0, x1, max(z0, wall_hole.EDGE), z1, .2 * factor), abs=2e-3)]
+        prj.undo()
+
+
+@pytest.mark.parametrize("grip", [(1, -1, 1), (-1, -1, 1), (1, 1, 1), (1, 0, 0), (0, -1, 0)])
+def test_the_green_grips_keep_a_window_on_its_wall(moving, grip):
+    prj, win_ = moving.prj, moving.win
+    gid = moving.design("window_casement", 4.0, 1.5)
+    win_.select_group(gid)
+    win_.set_mode("scalebld")
+    win_._grip_refresh(force=True)
+    lo, hi, frame, pad, _keys = win_._grip_box
+    st = {"key": grip, "lo": lo, "hi": hi, "frame": frame, "pad": pad, "target": win_._grip_target, "f": None,
+          "base": win_._grip_items_pose(win_._grip_target), "wall": win_._grip_wall(win_._grip_target, frame)}
+    f = np.where(np.array(grip) != 0, 1.4, 1.0)
+    win_._grip_apply(st, f, win_._grip_anchor(st), all(grip))
+    assert prj.group(gid).matrix[1, 3] == pytest.approx(0, abs=1e-9)
+    assert holes(prj) == [pytest.approx((*hole_of(prj, gid)[:4], .2 * f[1]), abs=2e-3)]
+
+
+@pytest.mark.parametrize("keys", [("window_casement", "window_casement"), ("door_panel", "window_casement")])
+@pytest.mark.parametrize("mode", ["select", "movebld"])
+def test_several_dragged_together_stay_on_their_wall(moving, keys, mode):
+    prj, win_ = moving.prj, moving.win
+    gids = [moving.design(k, x, 0 if k.startswith("door") else 1.5) for k, x in zip(keys, (2.0, 4.5))]
+    win_.set_mode(mode)
+    win_._set_selection(set(), set().union(*(prj.group_items(g)[1] for g in gids)))
+    was = [where(prj, g) for g in gids]
+    drag_chosen(moving, gids[0], (2.6, 0, 1.0), (3.0, 0, 1.0), (3.4, 0, 1.0))
+    assert [where(prj, g) - x for g, x in zip(gids, was)] == [pytest.approx(where(prj, gids[0]) - was[0])] * 2
+    assert where(prj, gids[0]) - was[0] > .5
+    assert all(prj.group(g).matrix[1, 3] == pytest.approx(0, abs=1e-9) for g in gids)
+    assert holes(prj) == [pytest.approx(over_ground(hole_of(prj, g)) + (.2,), abs=2e-3) for g in gids]
+
+
+def test_the_marks_go_with_the_door_at_each_step(moving, monkeypatch):
+    prj, win_ = moving.prj, moving.win
+    x1 = prj.buildings[0].polygon.bounds[2]
+    other = prj.add_building(box(x1 + 3, 0, x1 + 9, 6), 3.2, base_z=0.0).id
+    win_._after_model_change()
+    gid = moving.design("door_panel", 2.0, 0)
+    step, off = win_._drag_update, []
+
+    def stepped(x, y):
+        step(x, y)
+        if win_._drag.get("last") is None:
+            return
+        assert win_._drag.get("_gpu_session") is not None, "drawn the quick way"
+        lo, hi = prj.group_bounds(gid)
+        want = np.column_stack([np.asarray(lo) - .08, np.asarray(hi) + .08]).ravel()
+        off.append(np.abs(np.array(win_.plotter.actors["group_highlight"].GetBounds()) - want).max())
+        x0, y0, x9, y9 = prj.building(other).polygon.bounds
+        off.append(np.abs(np.array(win_.highlight_actor.GetBounds()[:4]) - np.array([x0, x9, y0, y9])).max())
+
+    monkeypatch.setattr(win_, "_drag_update", stepped)
+    win_.set_mode("movebld")
+    win_._set_selection({other}, set(prj.group_items(gid)[1]))
+    drag_chosen(moving, gid, (2.5, 0, 1.0), (3.0, 0, 1.0), (3.5, 0, 1.0))
+    assert len(off) >= 6 and max(off) < 5e-3
+
+
+@pytest.mark.parametrize("view", ["section box", "see-through", "by tag"])
+def test_the_view_stays_as_it_is_while_a_door_is_dragged(moving, monkeypatch, view):
+    prj, win_ = moving.prj, moving.win
+    gid = moving.design("door_panel", 2.0, 0)
+    cut = {"on": view == "section box", "lo": [-1, -1, -1], "hi": [30, 30, 2]}
+    monkeypatch.setattr(win_, "section_box", lambda: cut)
+    monkeypatch.setattr(win_, "_ml_by_tag", view == "by tag")
+    if view == "see-through":
+        real = win_._render_model_now
+
+        def glassy():
+            real()
+            for o, a in zip(win_.model_objs, win_.model_actors):
+                if getattr(o, "building_ids", None) is not None:
+                    a.GetProperty().SetOpacity(.35)
+
+        monkeypatch.setattr(win_, "_render_model_now", glassy)
+        win_.render_model()
+    step, seen = win_._drag_update, []
+
+    def stepped(x, y):
+        step(x, y)
+        seen.append(win_._drag.get("_gpu_session"))
+        assert getattr(win_, "_live", None) is None
+
+    monkeypatch.setattr(win_, "_drag_update", stepped)
+    moving.drag(gid, ((3, 0, 1.0), False), ((4, 0, 1.0), False))
+    assert seen and not any(seen) and middles(prj) == [where(prj, gid)]
+
+
+def test_the_picture_on_the_wall_opens_and_closes_with_the_drag(moving, monkeypatch):
+    prj, win_ = moving.prj, moving.win
+    gid = moving.design("door_panel", 2.0, 0)
+    st = prj.add_sticker(np.full((8, 16, 4), 200, np.uint8), (4, 0, 1.6), S, 7.0, 3.0)
+    win_.render_all()
+    step, seen = win_._drag_update, []
+
+    def covers(x):
+        V, F = np.asarray(st.decal.vertices), np.asarray(st.decal.faces)
+        t = V[F][:, :, [0, 2]]
+        return bool(shapely.union_all(shapely.polygons(t)).covers(shapely.Point(x, 1.0)))
+
+    def stepped(x, y):
+        step(x, y)
+        if win_._drag.get("last") is not None:
+            seen.append((covers(2.0), covers(where(prj, gid))))
+
+    monkeypatch.setattr(win_, "_drag_update", stepped)
+    moving.drag(gid, ((4, 0, 1.0), False), ((5, 0, 1.0), False))
+    assert seen[-1] == (True, False) and covers(2.0) and not covers(where(prj, gid))
+
+
+def test_past_the_next_house_the_drag_is_quick_again(moving, monkeypatch):
+    prj, win_ = moving.prj, moving.win
+    x1 = prj.buildings[0].polygon.bounds[2]
+    prj.add_building(box(x1 + 1, 0, x1 + 9, 6), 3.2, base_z=0.0)
+    win_._after_model_change()
+    gid = moving.design("door_panel", 2.0, 0)
+    step, seen = win_._drag_update, []
+
+    def stepped(x, y):
+        step(x, y)
+        if win_._drag.get("last") is None:
+            return
+        a = next(a for o, a in zip(win_.model_objs, win_.model_actors) if o.model_id in prj.group_items(gid)[1])
+        seen.append((win_._drag.get("_gpu_session") is not None, round((a.GetBounds()[0] + a.GetBounds()[1]) / 2, 2),
+                     round(where(prj, gid), 2), len(drawn(win_))))
+
+    monkeypatch.setattr(win_, "_drag_update", stepped)
+    moving.drag(gid, ((3, 0, 1.0), False), ((x1 + 3, 0, 1.0), False), ((x1 + 4, 0, 1.0), False),
+                ((x1 + 5, 0, 1.0), False), ((x1 + 5.5, 0, 1.0), False))
+    assert [row[0] for row in seen].count(False) == 1 and seen[-1][0], "one full drawing, where it changes houses"
+    assert all(abs(shown - at) < .02 and n == 1 for _quick, shown, at, n in seen)
+
+
+# ------------------------------------------------------------------------------------------ how much work it is
+def test_many_windows_are_moved_with_one_rebuild(monkeypatch):
+    p = Project()
+    p.new_scene()
+    for k in range(6):
+        p.add_building(box(20 * k, 0, 20 * k + 12, 6), 3.2, base_z=0.0)
+    gids = [ds.place_in_wall(p, "window_casement", p.buildings[k].id, (20 * k + x, 0, 1.6), S)[1].id
+            for k in range(6) for x in (3, 6)]
+    mids = set().union(*(p.group_items(g)[1] for g in gids))
+    calls, real = [], Project._rebuild
+    monkeypatch.setattr(Project, "_rebuild", lambda self, **k: (calls.append(1), real(self, **k))[1])
+    p.move_items([], mids, 2.0, 0.0)
+    assert calls == [1] and [middles(p, k) for k in range(6)] == [[20 * k + 5, 20 * k + 8] for k in range(6)]
+    p.remove_items([], mids, holes=True)
+    assert calls == [1, 1] and all(plain(p, k) for k in range(6))
+
+
+def test_a_drag_leaves_the_rebuild_for_the_end(moving, monkeypatch):
+    prj, win_ = moving.prj, moving.win
+    gid = moving.design("window_casement", 2.0, 1.5)
+    calls, real = [], Project._rebuild
+    monkeypatch.setattr(Project, "_rebuild",
+                        lambda self, **k: (calls.append(win_._drag is not None), real(self, **k))[1])
+    moving.drag(gid, ((3, 0, 2.0), False), ((4, 0, 2.0), False), ((5, 0, 2.0), False))
+    assert not any(calls) and calls and middles(prj) == [where(prj, gid)]
+
+
+def test_windows_of_many_houses_dragged_at_once_change_their_walls_at_the_end(moving, monkeypatch):
+    prj, win_ = moving.prj, moving.win
+    first = len(prj.buildings)
+    houses = [prj.add_building(box(10 * k, 8, 10 * k + 8, 14), 3.0, base_z=0.0).id for k in range(6)]
+    win_._after_model_change()
+    gids = [moving.design("window_casement", 2.0, 1.5)]
+    gids += [ds.place_in_wall(prj, "window_casement", b, (10 * k + 2, 8, 1.5), S)[1].id for k, b in enumerate(houses)]
+    win_._after_model_change()
+    win_.set_mode("movebld")
+    win_._set_selection(set(), set().union(*(prj.group_items(g)[1] for g in gids)))
+    step, full = win_._drag_update, []
+
+    def stepped(x, y):
+        step(x, y)
+        full.append(win_._drag.get("_gpu_session") is None)
+
+    monkeypatch.setattr(win_, "_drag_update", stepped)
+    drag_chosen(moving, gids[0], (2.5, 0, 1.6), (3.5, 0, 1.6), (4.5, 0, 1.6))
+    assert full and not any(full) and where(prj, gids[0]) > 3.5
+    assert [middles(prj, k) for k in (0, *range(first, first + 6))] == [[where(prj, g)] for g in gids]
+    prj.undo()
+    assert [middles(prj, k) for k in (0, *range(first, first + 6))] == [[where(prj, g)] for g in gids]
+
+
+@pytest.mark.parametrize("many", [False, True])
+def test_esc_in_the_middle_leaves_the_holes_with_the_windows(moving, many):
+    prj, win_ = moving.prj, moving.win
+    first = len(prj.buildings)
+    houses = [prj.add_building(box(10 * k, 8, 10 * k + 8, 14), 3.0, base_z=0.0).id for k in range(6 if many else 0)]
+    win_._after_model_change()
+    gids = [moving.design("window_casement", 2.0, 1.5)]
+    gids += [ds.place_in_wall(prj, "window_casement", b, (10 * k + 2, 8, 1.5), S)[1].id for k, b in enumerate(houses)]
+    win_._after_model_change()
+    win_._set_selection(set(), set().union(*(prj.group_items(g)[1] for g in gids)))
+    drag_chosen(moving, gids[0], (2.5, 0, 1.6), (3.5, 0, 1.6), end=lambda: win_._cancel_active_drag())
+    assert win_._drag is None and prj._defer_rebuild is None
+    assert [middles(prj, k) for k in (0, *range(first, first + len(houses)))] == [[where(prj, g)] for g in gids]
+
+
+@pytest.mark.parametrize("how", ["dragged", "moved", "copied"])
+def test_only_the_pictures_near_the_wall_are_put_on_again(moving, monkeypatch, how):
+    prj, win_ = moving.prj, moving.win
+    prj.add_building(box(0, 40, 8, 45), 3.0, base_z=0.0)
+    win_._after_model_change()
+    gid = moving.design("window_casement", 2.0, 1.5)
+    near = prj.add_sticker(np.full((8, 16, 4), 200, np.uint8), (4, 0, 1.6), S, 7.0, 3.0)
+    far = prj.add_sticker(np.full((8, 16, 4), 90, np.uint8), (4, 40, 1.6), S, 4.0, 2.0)
+    win_._after_model_change()
+    was, put_on = far.decal, []
+    real = Project._decal_for
+    monkeypatch.setattr(Project, "_decal_for", lambda self, st, tm=None: (put_on.append(st), real(self, st, tm))[1])
+    mids = prj.group_items(gid)[1]
+    if how == "dragged":
+        moving.drag(gid, ((3, 0, 1.6), False), ((5, 0, 1.6), False))
+    elif how == "moved":
+        prj.move_items([], mids, 3.0, 0.0)
+    else:
+        prj.copy_items([], mids, 3.0, 0.0)
+    assert far.decal is was and any(st is near for st in put_on) and not any(st is far for st in put_on)
+    V, F = np.asarray(near.decal.vertices), np.asarray(near.decal.faces)
+    shown = shapely.union_all(shapely.polygons(V[F][:, :, [0, 2]]))
+    assert len(middles(prj)) == 1 + (how == "copied")
+    assert not any(shown.covers(shapely.Point(x, 1.5)) for x in middles(prj))
+
+
+def test_a_whole_front_is_cut_as_one_by_one():
+    """All at once is only a quicker way to the same wall: also with windows that touch, and a door at the corner."""
+    from postterra_sketchmapper.wall_hole import cut_holes, fill_holes
+
+    p = Project()
+    p.new_scene()
+    s = _solid_of(p.add_building(box(0, 0, 20, 8), 9.6, base_z=0.0))
+    shape, rows = np.array([(-.6, 0), (.6, 0), (.6, 1.4), (-.6, 1.4)], float), []
+    for x, z in [(2 + 2 * i, 1 + 3 * k) for i in range(8) for k in range(3)] + [(17.2, 1), (19.6, 5), (17.2, 2)]:
+        m = np.eye(4)
+        m[:3, 3] = x, 0, z
+        rows.append(wall_hole.Hole(shape, .2, m, np.zeros(3)))
+    new, _zones, left = cut_holes({"walls": s}, rows)
+    one = {"walls": s}
+    for h in rows:
+        one.update(cut_holes(one, [h])[0])
+    a, b = new["walls"], one["walls"]
+    assert not left and a.is_closed() and b.is_closed() and len(a.faces) == len(b.faces)
+    assert a.volume() == pytest.approx(b.volume(), abs=1e-9)
+    assert sorted(np.round([a.area(f) for f in range(len(a.faces))], 6)) == sorted(
+        np.round([b.area(f) for f in range(len(b.faces))], 6))
+    back = fill_holes(new, rows)["walls"]
+    assert back.is_closed() and len(back.faces) == 6 and back.volume() == pytest.approx(s.volume(), abs=1e-6)
+
+
+def test_a_push_at_an_angle_on_a_gable_end():
+    from postterra_sketchmapper.ui.facetools import push_direction_for_angle, push_solid_face
+
+    p = Project()
+    p.new_scene()
+    b = p.add_building(box(0, 0, 12, 7), 3.0, base_z=0.0)
+    p.set_roof(b.id, RoofSpec("gable", pitch=35.0, overhang=.3))
+    s = p.buildings[0].roof.solid
+    f = int(np.argmax([s.area(k) if abs(s.normal(k)[0]) > .99 else 0 for k in range(len(s.faces))]))
+    n = s.normal(f)
+    out = push_solid_face(s, s.centroid(f), n, -1.5, direction=push_direction_for_angle(n, 60.0))
+    assert out.is_closed() and out.volume() == pytest.approx(118.230, abs=2e-3)
+
+
+FINE = ["window_star", "window_lancet", "window_twin_lancet", "window_flower_six", "window_flower_twelve",
+        "window_trefoil", "window_rose_foiled", "ml_star_grille_window", "ml_horseshoe_arch", "ml_pishtaq_arch",
+        "cn_vase_opening", "cn_sunburst_fanlight", "ch_gothic_double_door", "door_pointed"]
+
+
+@pytest.mark.parametrize("kind", [None, "gambrel"])
+@pytest.mark.parametrize("key", FINE)
+def test_a_fine_shape_leaves_no_line_in_a_turned_wall(key, kind):
+    """Scaled, tilted and turned upside down in a wall at 30 degrees, then taken away: the wall and the roof are as they
+    were, with no sliver where two of its many short edges met."""
+    from postterra_sketchmapper import turning
+
+    p = Project()
+    p.new_scene()
+    b = p.add_building(affinity.rotate(box(0, 0, 14, 7), 30, origin=(0, 0)), 4.6, base_z=0.0)
+    if kind:
+        p.set_roof(b.id, RoofSpec(kind, pitch=35.0, overhang=.3))
+
+    def shape():
+        b = p.buildings[0]
+        solids = [_solid_of(b), *([b.roof.solid] if b.roof else [])]
+        return [len(s.faces) for s in solids], [wall_hole._room(s) for s in solids]
+
+    n = np.array([np.sin(np.pi / 6), -np.cos(np.pi / 6), 0.0])
+    faces, room = shape()
+    gid = ds.place_in_wall(p, key, b.id, (6 * np.cos(np.pi / 6), 6 * .5, 2.3), tuple(n))[1].id
+    mids = p.group_items(gid)[1]
+    for k in (0.61, 1.2155):
+        o = p.group(gid).matrix[:3, 3]
+        p.scale_items([], mids, k, origin=tuple(o[:2]))
+        turning.fold_items(p, [], mids, 30.0, tuple(n), tuple(p.group(gid).matrix[:3, 3]))
+        p.move_items([], mids, .3 * np.cos(np.pi / 6), .15, .4)
+    p.move_items([], mids, *(5 * n))
+    assert shape()[0] == faces and shape()[1] == pytest.approx(room, abs=1e-6)

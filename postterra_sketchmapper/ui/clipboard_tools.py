@@ -381,7 +381,7 @@ def paste_snapshot(
             cdef = prj.definition(ng.definition)
             if cdef is not None and cdef.cut_opening:
                 has_cutting = True
-    door_holes.add(prj, gmap.values())
+    door_holes.add(prj, gmap.values(), own=new_b)
 
     if new_b or (has_cutting and prj.building_mesh is not None):
         prj._rebuild()

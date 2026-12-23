@@ -62,18 +62,9 @@ def wall_designs(prj, only=None) -> list:
         if only is not None and g.id not in only:
             continue
         cd = prj.definition(g.definition) if g.definition else None
-        a = cd.attributes if cd is not None else {}
-        if a.get("type") == "Traced ornament":  # ornament.KIND: its outline is kept with it
-            if a.get("place") != "wall" or not a.get("outline"):
-                continue
-            from .ornament import outline_from
-
-            out.append((g, "ornament", {"outline": outline_from(a["outline"]), "depth": float(a.get("depth", 0.2))}))
-            continue
-        key = a.get("design", "") if a.get("type") == ds.KIND else ""
-        if key not in ds.BY_KEY or ds.BY_KEY[key].place != "wall":
-            continue
-        out.append((g, key, ds.BY_KEY[key].values(ds.values_from(a.get("values", "")))))
+        opening = None if cd is None else ds.opening_of(cd.attributes)
+        if opening is not None:
+            out.append((g, *opening))
     return out
 
 

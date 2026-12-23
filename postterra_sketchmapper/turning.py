@@ -167,7 +167,7 @@ def fold_items(prj, bids, mids, angle_deg, axis_vec, pivot, checkpoint: bool = T
             m.matrix = a @ pose["models"][m.id]
     for gid, matrix in pose.get("groups", {}).items():
         g = prj.group(gid)
-        if g is not None and not g.locked:
+        if g is not None and not prj._stays(g, lb, lm):
             g.matrix = a @ matrix
     moved = set()
     for i, (sc, sn) in pose.get("stickers", {}).items():
@@ -184,11 +184,10 @@ def fold_items(prj, bids, mids, angle_deg, axis_vec, pivot, checkpoint: bool = T
             prj.dimensions[i] = dims.transformed(d0, a)
     if pose.get("labels"):
         move_labels(prj, pose, a, lb, lm)
-    if moved_buildings:
+    if door_holes.follow(prj, pose.get("holes"), rebuild=False) or moved_buildings:
         prj._rebuild()
     else:
         prj._refresh_stickers(only=moved)
-    door_holes.follow(prj, pose.get("holes"))
 
 
 # ---------------------------------------------------------------------------------------------- dimensions

@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from . import copy_rows, group_tags, soft_look
+from . import copy_rows, door_holes, group_tags, soft_look
 
 GLUE_CHOICES = ("none", "any", "horizontal", "vertical", "sloped")
 GLUE_LABELS = {"none": "None", "any": "Any", "horizontal": "Horizontal", "vertical": "Vertical", "sloped": "Sloped"}
@@ -902,13 +902,21 @@ class GroupOps:
         d.content, d.signature = content, sig
         around = set(self.group_chain(g.id))
         inside = {x.id for x in self.subtree(g.id)}
+        others = [x.id for x in self.instances(d.name) if x.id not in around and x.id not in inside]
+        holes = door_holes.start(self, *self._all_in(others))  # doors in them that go elsewhere take theirs along
         for other in self.instances(d.name):
             if other.id in around or other.id in inside:
                 continue
             self._clear_group(other)
             self._unpack_into(other, content)
         self._after_group_change()
+        door_holes.made_again(self, holes, *self._all_in(others))
         return True
+
+    def _all_in(self, gids) -> tuple:
+        """(the groups *gids* and all groups in them, the buildings in them): ids."""
+        inside = [g for gid in gids if self.group(gid) is not None for g in self.subtree(gid)]
+        return {g.id for g in inside}, {i for g in inside for i in g.buildings}
 
     def _clear_group(self, g: Group):
         """Remove everything inside *g* (its items, their stickers and the groups in it); *g* itself stays."""

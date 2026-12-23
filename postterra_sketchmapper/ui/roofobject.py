@@ -98,10 +98,10 @@ class RoofObject:
         b = self._roof_alone()
         return None if b is None else ("roof", (b.id,), ())
 
-    def _grip_pose(self, target) -> dict:
+    def _grip_pose(self, target, holes: bool = True) -> dict:
         if target[0] == "roof":
             return self.project.roof_pose(target[1][0])
-        return self.project.item_pose(list(target[1]), list(target[2]))
+        return self.project.item_pose(list(target[1]), list(target[2]), holes)
 
     # ------------------------------------------------------------------ the selected roof's labels, typed
     def _apply_roof_box(self, box, bid: int, text: str) -> None:

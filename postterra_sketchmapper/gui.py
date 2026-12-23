@@ -31,6 +31,7 @@ from . import demo_data
 from . import depth_order
 from . import group_tags  # a group's own tag
 from . import present_explore
+from . import opening_fit  # doors stay on their wall when they are scaled
 from . import handoff  # files from a second start (dropped on the icon) come to this window
 from .qt_env import set_windows_app_id
 from . import warehouse as wh
@@ -560,6 +561,15 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         if getattr(self, "_view_tools_added", False) and not getattr(self, "_laying_bars", False):
             if self._view_tools_share() != getattr(self, "_view_tools_shared", None):
                 QtCore.QTimer.singleShot(0, self, self._relay_view_tools)  # into the tool row, or a row of their own
+
+    @property
+    def project(self) -> Project:
+        return self._project
+
+    @project.setter
+    def project(self, prj):
+        self._project = prj
+        prj.hidden_in_view = self._hidden_now  # (door_holes.py: a hole goes in the wall that is seen)
 
     def __init__(self):
         super().__init__()
@@ -3812,7 +3822,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         sel = frozenset(self._selected_building_ids())
         look = self.edge_look() if hasattr(self, "edge_look") else None
         if (self.back_edges or self.selected_roof_building() is not None or self.project.is_outline_file
-                or (live["bid"] in sel and self.highlight_actor is None) or self._dashed_tags()
+                or (sel and self.highlight_actor is None) or self._dashed_tags()
                 or (look is not None and lines_changed(look))):
             return None
         off = self._hidden_now()[0] | set(getattr(self, "_drag_hidden_bids", ()))
@@ -3832,12 +3842,11 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         blds = self.project.buildings
         default = np.array(QtGui.QColor(self._edge_colour_hex(vs.outline)).getRgbF()[:3])
         mesh = joined(*self._outline_blocks(blds, off, default)[:2])
-        chosen = live["bid"] in sel  # (else it is the wall of a door: no highlight of its own)
-        lines = self._outline_polylines([b for b in blds if b.id in sel]) if chosen else []
-        if mesh is None or chosen and not lines:
+        lines = self._outline_polylines([b for b in blds if b.id in sel]) if sel else []
+        if mesh is None or sel and not lines:
             return False
         self.outline_actor.GetMapper().SetInputData(mesh)
-        if chosen:
+        if sel:
             self.highlight_actor.GetMapper().SetInputData(lines_mesh(lines))
         self.plotter.render()
         return True
@@ -7074,6 +7083,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                 return
             # Could not compute GPU matrix (unexpected state): tear down proxy cleanly and fall back
             gpu_sess.cleanup()
+            d["_gpu_tried"] = not gpu_sess.again  # (a door that came to another house: one that starts from there)
             d.pop("_gpu_session", None)
             self._active_gpu_drag = None
         drag_bids = set(d.get("ids") or ())
@@ -7083,6 +7093,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         base_models = (d.get("base") or {}).get("models")
         if base_models:
             drag_mids |= set(base_models)
+        holes = (d.get("base") or {}).get("holes")  # of doors that leave their wall: the pictures on it change
+        drag_bids |= set() if holes is None else set(holes.before)
         stickers_affected = any(
             (st.building_id is not None and st.building_id in drag_bids)
             or (st.model_id is not None and st.model_id in drag_mids)
@@ -7133,7 +7145,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             # In Scale mode, pressing inside a flat ground photo away from its green grips moves it immediately
             kind = "move"
         if kind == "scale":  # SketchUp: a corner holds the opposite corner still, Ctrl the middle
-            ctr = self._scale_origin(lo, hi, pos, ctr, self.project.item_pose(list(bids), list(mids)))
+            ctr = self._scale_origin(lo, hi, pos, ctr, self.project.item_pose(list(bids), list(mids), holes=False))
+            ctr = opening_fit.on_its_wall(self.project, bids, mids, ctr)  # a door stays on its wall, and in its hole
         copy = None
         if self._copy_wanted():  # SketchUp's Ctrl: the drag moves (or turns) a copy, the originals stay
             copy = (list(bids), list(mids))

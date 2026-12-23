@@ -221,7 +221,7 @@ class SelectMove:
         roof_base = roof(bids, mids) if roof is not None else None
         if not is_only_photo_grounds(prj, bids, mids) and not (roof_base and roof_base.get("roofs")) and hasattr(self, "_overlap_colliders"):
             static = self._overlap_colliders(ignore_buildings=bids, ignore_models=mids)
-            moving = overlap.colliders_from_pose(prj, prj.item_pose(bids, mids), bids, mids)
+            moving = overlap.colliders_from_pose(prj, prj.item_pose(bids, mids, holes=False), bids, mids)
             cdx, cdy, cdz, clamped, blocker = overlap.clamp_move_delta(moving, dx, dy, dz, static)
             if clamped:
                 if math.sqrt(cdx * cdx + cdy * cdy + cdz * cdz) < 1e-4:

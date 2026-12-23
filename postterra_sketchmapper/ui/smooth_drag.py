@@ -28,6 +28,8 @@ from PySide6 import QtCore
 from PySide6.QtCore import Qt
 from vtkmodules.vtkCommonMath import vtkMatrix4x4
 
+from .. import door_holes
+
 
 # ------------------------------------------------------------------ 4x4 affine transform builders
 def translation_matrix(dx: float, dy: float, dz: float = 0.0) -> np.ndarray:
@@ -218,6 +220,8 @@ def can_use_gpu_proxy(win, drag: dict) -> bool:
         return False
     if getattr(win, "_facecam", None):  # face-camera groups turn dynamically per frame
         return False
+    if (drag.get("base") or {}).get("holes") is not None and _walls_look_special(win):
+        return False
     prj = win.project
     raw_bids, raw_mids = _resolved_drag_items(prj, drag)
     if not raw_bids and not raw_mids:
@@ -231,6 +235,20 @@ def can_use_gpu_proxy(win, drag: dict) -> bool:
     if _has_cutting_component(prj, set(ub), set(um)):
         return False
     return True
+
+
+MANY_WALLS = 4  # doors of more houses than this dragged at once: their walls change when the mouse lets go
+
+
+def _walls_look_special(win) -> bool:
+    """Do the walls have a look that one drawn on its own (ui/cuttools.LiveBuilding) would lose: cut by the section box,
+    in the colours of their tags, see-through?"""
+    box = win.section_box() if hasattr(win, "section_box") else None
+    if (box is not None and box["on"]) or getattr(win, "_ml_by_tag", False):
+        return True
+    return win.face_style not in ("wire", "xray") and any(
+        actor.GetProperty().GetOpacity() < 1.0 for o, actor in zip(win.model_objs, win.model_actors)
+        if getattr(o, "building_ids", None) is not None)
 
 
 def drag_transform_matrix(prj, drag: dict) -> np.ndarray | None:
@@ -280,8 +298,14 @@ class GpuDragSession:
         self._hidden_bids: set[int] = set()
         self._last_mat: np.ndarray | None = None
         self._deferred_buildings = False
+        self._deferred_walls = False
         self._deferred_stickers: set[int] = set()
         self._holes = (drag.get("base") or {}).get("holes")  # of doors that leave their wall (door_holes.py)
+        self._drawn: dict = {}  # {id: Building} as the model draws them while this session goes on
+        self._back: np.ndarray | None = None  # from where things were when it began to where the drag began
+        self._steps = 0
+        self.walls_wait = self._holes is not None and len({d.host for d in self._holes.doors}) > MANY_WALLS
+        self.again = False  # it ended because a door came to another house: a new one can go on from there
 
     def activate(self) -> bool:
         """Prepare dragged actors once on the first drag update. Returns False to fall back to regular redraw."""
@@ -294,6 +318,14 @@ class GpuDragSession:
         bid_set, mid_set = set(ub), set(um)
         if not bid_set and not mid_set:
             return False
+
+        if self._holes is not None:
+            self._drawn = {b.id: b for b in prj.buildings}
+            if self._holes.before:  # (not the first session of this drag)
+                so_far = drag_transform_matrix(prj, self.drag)
+                if so_far is None or abs(np.linalg.det(so_far)) < 1e-12:
+                    return False
+                self._back = np.linalg.inv(so_far)
 
         tracked: list[tuple[object, vtkMatrix4x4 | None]] = []
         seen_ids: set[int] = set()
@@ -431,37 +463,57 @@ class GpuDragSession:
         if not np.all(np.isfinite(delta)):
             return False
         self._last_mat = delta.copy()
+        if self._back is not None:
+            delta = delta @ self._back
         for actor, orig in self._tracked:
             actor.SetUserMatrix(compose_vtk_matrix(delta, orig))
-        return self._holes is None or self._draw_wall()
+        if self._holes is not None and not self._draw_wall():
+            return False
+        self._steps += 1
+        return True
 
     def _draw_wall(self) -> bool:
         """The wall that a door is dragged along, drawn with its hole where the door is now. False when that takes more
         than one building (the door goes from one to another): the model is drawn again then."""
-        win, bids = self.win, sorted(self._holes.before)
+        win, prj = self.win, self.win.project
+        live = getattr(win, "_live", None)
+        bids = {i for i in self._holes.before if prj.building(i) is not self._drawn.get(i)}
+        bids |= set() if live is None else {live["bid"]}
         if not bids:
             return True
         hidden = set(win._hidden_now()[0]) | set(win.outside_context()[0]) | set(win.hidden_roof_ids)
-        if len(bids) > 1 or bids[0] in hidden:
+        if len(bids) > 1 or bids & hidden:
+            self.again = self._steps > 0 and not bids & hidden
             return False
-        win._live_show(bids[0], *win.project.building_triangles(bids[0]), solid=win.project.view_solid(bids[0]))
+        bid = bids.pop()
+        block = prj.building_block(bid)
+        win._live_show(bid, block.vertices, block.faces, block.kinds, solid=prj.view_solid(bid))
         for name in win._live["names"]:
             win.plotter.actors[name].SetPickable(True)  # the door is held by the wall under the mouse
+        for st in prj.stick_on_block(bid, block):  # the pictures on it: closed and open where the wall is
+            win._render_sticker(st, render=False)
+        win.render_group_marks()  # the box round the door
         return True
 
-    def note_deferred(self, buildings: bool, stickers=()) -> None:
+    def note_deferred(self, buildings: bool, stickers=(), walls: bool = False) -> None:
+        """*walls*: only the walls that doors were dragged along changed (door_holes.py)."""
         if buildings:
             self._deferred_buildings = True
+        self._deferred_walls |= bool(walls)
         if stickers:
             self._deferred_stickers.update(int(i) for i in stickers)
 
     def flush_project(self) -> None:
         """Commit any deferred Project._rebuild() / _refresh_stickers() once when the drag finishes."""
         prj = self.win.project
-        if self._deferred_buildings:
-            self._deferred_buildings = False
+        if self.walls_wait and self._steps:
+            self._deferred_walls |= door_holes.follow(prj, self._holes, rebuild=False)
+        if self._deferred_buildings or self._deferred_walls:
+            near = {} if self._deferred_buildings else {"walls": self._holes.before,
+                                                        "pictures": set(self._deferred_stickers)}
+            self._deferred_buildings = self._deferred_walls = False
             self._deferred_stickers.clear()
-            prj._rebuild()
+            prj._rebuild(**near)
         elif self._deferred_stickers:
             only = set(self._deferred_stickers)
             self._deferred_stickers.clear()

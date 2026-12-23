@@ -464,13 +464,7 @@ def run_align_space(prj, selected_bids=(), selected_mids=(), gap_m: float = 2.0,
         if kind == "b":
             prj.move_buildings([iid], dx, dy, checkpoint=False)
         else:
-            m = prj.model(iid)
-            if m is not None:
-                mat = np.array(m.matrix, float)
-                mat[0, 3] += dx
-                mat[1, 3] += dy
-                m.matrix = mat
-                m._bounds_cache = None
+            prj.move_items([], [iid], dx, dy, checkpoint=False)
     prj._rebuild()
     return AutomationResult(
         "align_space", "Auto-Align & Evenly Space", True,

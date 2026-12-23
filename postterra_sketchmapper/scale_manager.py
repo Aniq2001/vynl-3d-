@@ -60,7 +60,7 @@ def selection_box(prj, bids, mids) -> Box | None:
     bids, mids = bids - lb, mids - lm
     if not bids and not mids:
         return None
-    pose = prj.item_pose(sorted(bids), sorted(mids))
+    pose = prj.item_pose(sorted(bids), sorted(mids), holes=False)
     turn = sg.pose_angle(prj, pose)
     bounds = prj._pose_bounds(pose, turn)
     if bounds is None:

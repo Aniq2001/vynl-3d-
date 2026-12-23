@@ -253,7 +253,7 @@ def change(prj, rid: int, **settings) -> tuple:
     if prj._undo and prj._undo[-1] is not first:
         prj._undo.pop()  # one step for both
     door_holes.follow(prj, old_holes)  # the walls close first, then the new windows are set in them
-    door_holes.add(prj, [g.id for g in prj.groups if g.id not in had])
+    door_holes.add(prj, [g.id for g in prj.groups if g.id not in had], own=made[0])
     from . import panel_data
 
     new = _row(prj, rid, r["kind"], src, made, len(moves), s)

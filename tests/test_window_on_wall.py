@@ -18,6 +18,11 @@ from test_more_drawing import look, made, px, said  # noqa: F401 (made is a fixt
 S = (0.0, -1.0, 0.0)
 
 
+def prj_bounds(prj, gid):
+    pts = prj._items_points(*prj.group_items(gid))
+    return pts.min(axis=0), pts.max(axis=0)
+
+
 @pytest.fixture(params=["movebld", "select"])
 def moving(win, monkeypatch, request):  # noqa: F811
     """A building with a south wall at y = 0, another one further back, and drag(group, (to, alt), ...): the group
@@ -51,13 +56,15 @@ def moving(win, monkeypatch, request):  # noqa: F811
         return g.id
 
     def bounds(gid):
-        pts = prj._items_points(*prj.group_items(gid))
-        return pts.min(axis=0), pts.max(axis=0)
+        return prj_bounds(prj, gid)
 
     def drag(gid, *steps):
         win.set_mode("select")
         win.select_group(gid)
-        look(win, **view)
+        look(win, **{k: v for k, v in view.items() if k != "parallel"})
+        if "parallel" in view:
+            win.plotter.camera.SetParallelProjection(True)
+            win.plotter.camera.SetParallelScale(view["parallel"])
         if request.param != "select":
             win.set_mode(request.param)
         at, hi = bounds(gid)
@@ -178,6 +185,61 @@ def test_seen_from_the_top_a_window_keeps_its_height(moving):
     moving.view.update(eye=(4, -1, 40), at=(4, -.9, 0))
     moves = moving.drag(gid, *(((4 + .3 * i, -.1 - .1 * (i % 3), 2), False) for i in range(6)))
     assert np.abs(moves[:, 1]).max() < 1e-9 and np.abs(moves[:, 2]).max() < .05 and moves[-1][0] > 1
+
+
+@pytest.mark.parametrize("eye", [(-6, -2, 1.7), (-12, -2.5, 1.7), (-6, -2.5, 9), (15, -1, 3)])
+def test_seen_along_the_street_a_window_follows_the_mouse(moving, eye):
+    """6 to 11 degrees to the wall: a pixel is some centimetres of wall there. It nearly stood still."""
+    gid = moving.window(4)
+    moving.view.update(eye=eye, at=(4.5, -.1, 1.5))
+    moves = moving.drag(gid, *(((4.5 + .5 * i, -.1, 1.5), False) for i in range(1, 5)))
+    assert np.allclose(moves, [(.5 * i, 0, 0) for i in range(1, 5)], atol=.1)
+
+
+def test_seen_from_nearly_above_a_window_slides_level_under_the_mouse(moving):
+    gid = moving.window()
+    moving.view.update(eye=(0, -2, 12), at=(3.5, -.1, 1.5))
+    moves = moving.drag(gid, *(((3.5 + .5 * i, -.1, 1.5), False) for i in range(1, 5)))
+    assert np.allclose(moves, [(.5 * i, 0, 0) for i in range(1, 5)], atol=.06) and np.abs(moves[:, 2]).max() < 1e-9
+
+
+def test_a_window_slides_in_parallel_projection_far_from_the_middle_of_the_view(moving):
+    gid = moving.window()
+    moving.view.update(eye=(4, -16, 40), at=(4, -15.9, 0), parallel=25)
+    moves = moving.drag(gid, *(((3.5 + .5 * i, -.1, 1.5), False) for i in range(1, 5)))
+    assert np.allclose(moves[:, 0], [.5, 1, 1.5, 2], atol=.08)
+    assert np.abs(moves[:, 1:]).max() < 1e-6
+
+
+def test_a_big_door_stays_out_of_its_own_recess_with_alt(moving):
+    """An opening of 3 m or more both ways is no doorway, but it is this one's own."""
+    prj = moving.prj
+    b = prj.add_building(box(-14, 0, -2, 6), 8, base_z=0.0)
+    moving.view.update(eye=(-6, -20, 5), at=(-8, 0, 2))
+    for key in ("ch_timber_porch", "ch_fluted_porch"):
+        gid = ds.place_in_wall(prj, key, b.id, (-8, 0, 0), S)[1].id
+        moving.win._after_model_change()
+        moving.win.plotter.camera.is_set = True
+        at = sum(prj_bounds(prj, gid)) / 2
+        moves = moving.drag(gid, ((at[0] + .01, 0, at[2]), False), (None, True), ((at[0] + .3, 0, at[2]), True))
+        assert np.abs(moves[:, 1]).max() < 1e-6, key
+        moving.undo(), moving.undo()
+
+
+def test_a_window_at_the_back_of_a_niche_stays_there_with_alt(moving):
+    """Niches 30 cm deep: pressing Alt took it out to the front of the wall, into the air."""
+    prj, bid = moving.prj, moving.prj.buildings[0].id
+    for x in (.5, 4.5):
+        prj.draw_on_face(bid, (x + 1.2, 0, 1.2), S, [(x, 0, .3), (x + 2.5, 0, .3), (x + 2.5, 0, 2.7), (x, 0, 2.7)])
+        prj.push_pull_face(bid, (x + 1.2, 0, 1.2), S, -.3)
+    gid = moving.window(1)
+    prj.move_items([], prj.group_items(gid)[1], 0, .3, 0)
+    moving.win._after_model_change()
+    assert moving.wall(gid) == (0, 0)
+    moves = moving.drag(gid, ((1.6, .2, 1.5), False), (None, True), ((1.9, .2, 1.6), True), ((5.6, .2, 1.5), True),
+                        ((3.7, 0, 1.5), True))
+    assert np.abs(moves[:4, 1]).max() < 1e-6 and moves[3][0] > 3  # in its own niche, and in the other one
+    assert moves[4][1] == pytest.approx(-.3, abs=1e-6)  # on the wall between them
 
 
 def test_a_glued_block_goes_up_its_wall_and_off_it(moving):

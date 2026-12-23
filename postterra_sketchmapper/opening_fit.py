@@ -262,12 +262,13 @@ def on_plane(o, ray, p, n, least: float = 0.02) -> np.ndarray | None:
 class Walls:
     """Where component copy *g*, held at the point *held*, sits while the mouse moves it: on the wall (or sloping roof)
     seen under the mouse, when that faces its way. A door's or a window's opening in a wall is a part of it here, the
-    copy's own one too. ``hang``: the models that hang on walls facing that way, which the mouse looks through."""
+    copy's own one too; a copy that sits at the back of a ``niche`` goes on the backs of niches. ``hang``: the models
+    that hang on walls facing that way, which the mouse looks through."""
 
     def __init__(self, prj, g, held, skip=()):
         self.prj, self.n, self.at = prj, _out(g), np.array(g.matrix[:3, 3], float)
         self.held = np.asarray(held, float)
-        self.arm = self.held - self.at
+        self.arm, self.body = self.held - self.at, prj._items_points(*prj.group_items(g.id))
         self.buildings, self.faces = [b for b in prj.buildings if b.id not in skip], {}
         self.boxes = np.array([self._box(b) for b in self.buildings]).reshape(-1, 2, 3)
         self.hang = set()
@@ -298,8 +299,18 @@ class Walls:
         """[_Face] of building *b* that look the copy's way."""
         if b.id not in self.faces:
             s = self.prj.view_solid(b.id)
-            self.faces[b.id] = [_Face(s, int(f), self.at, self.held) for f in np.flatnonzero(s.normals() @ self.n > 0.99)]
+            self.faces[b.id] = [_Face(s, int(f), self) for f in np.flatnonzero(s.normals() @ self.n > 0.99)]
         return self.faces[b.id]
+
+    @cached_property
+    def niche(self) -> bool:
+        """Whether the copy sits on a wall at the back of a shallow recess in another one."""
+        if not len(self.body):
+            return False
+        mid = (self.body.min(axis=0) + self.body.max(axis=0)) / 2
+        faces = [f for b in self._under(mid + self.n, -self.n) for f in self._faces(b)]
+        return any(f.held is not None and f.has(f.outer, mid) for f in faces) and any(
+            ON_WALL < float((f.p - self.at) @ f.n) <= IN_WALL and f.has(f.filled, mid) for f in faces)
 
     def under(self, o, ray, seen=None) -> np.ndarray | None:
         """Where the point held goes for the mouse's *ray* (from *o*), so that the copy is on the wall under it. *seen*:
@@ -317,7 +328,7 @@ class Walls:
                 elif ahead >= -ON_WALL:
                     on = f.has(f.filled, seen)
                 elif ahead >= -IN_WALL:  # the back of an opening
-                    on = f.has(f.filled, at)
+                    on = f.has(f.mine, at) or (not self.niche and f.has(f.filled, at))
                 elif not (on := f.has(f.own, at)) and f.has(f.wall, at):  # a component's hole goes right through
                     holes = self.prj.component_openings() if holes is None else holes
                     on = any(f.cut(h, at) for h in holes)
@@ -327,13 +338,15 @@ class Walls:
 
 
 class _Face:
-    """Face *f* of solid *s* for Walls: the ``wall`` as it is, the same ``filled`` (its doors and windows, up to twice
-    GAP wide or high, are wall too), and ``own``, the gap in it that the copy stands in."""
+    """Face *f* of solid *s* for Walls *w*: the ``wall`` as it is, the same ``filled`` (its doors and windows, up to
+    twice GAP wide or high, are wall too), ``own``, the gap in it that the copy stands in, and ``mine``, that and all
+    the copy covers (a garage door's opening is bigger, and open at the foot of the wall). ``held``: None when the copy
+    sits elsewhere."""
 
-    def __init__(self, s, f: int, at, held):
+    def __init__(self, s, f: int, w):
         poly, self.p, self.u, self.v = s.polygon2d(f)
         self.n, self.wall, self.outer = s.normal(f), poly.buffer(0), Polygon(poly.exterior).buffer(0)
-        self.held = held if abs(float((at - self.p) @ self.n)) <= ON_WALL else None
+        self.held, self.body = w.held if abs(float((w.at - self.p) @ self.n)) <= ON_WALL else None, w.body
 
     @cached_property
     def filled(self):
@@ -343,6 +356,13 @@ class _Face:
     def own(self):
         gaps = Polygon() if self.held is None else self.outer.union(self.filled).difference(self.wall)
         return next((g for g in getattr(gaps, "geoms", [gaps]) if self.has(g, self.held)), Polygon()) if gaps else gaps
+
+    @cached_property
+    def mine(self):
+        if self.held is None or not len(self.body):
+            return self.own
+        flat = np.column_stack([(self.body - self.p) @ self.u, (self.body - self.p) @ self.v])
+        return self.own.union(box(*flat.min(axis=0), *flat.max(axis=0)).buffer(ON_IT))
 
     def has(self, outline, q) -> bool:
         return outline.intersects(Point((q - self.p) @ self.u, (q - self.p) @ self.v))

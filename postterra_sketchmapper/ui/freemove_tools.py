@@ -862,15 +862,20 @@ class FreeMoveTools:
         return np.asarray(pos, dtype=float)[:3]
 
     def _freemove_on_wall(self, d: dict, o, ray, n, view_dir) -> np.ndarray | None:
-        """Where the point held of something glued to a wall (normal *n*) goes: it stays under the mouse. None when the
-        drag began looking nearly along the wall (from straight above, say), where a pixel would be metres."""
+        """Where the point held of something glued to a wall (normal *n*) goes: it stays under the mouse. When the drag
+        began looking down along the wall it slides level: a pixel would be metres up or down there."""
         pos, cam = np.asarray(d["pos"], float), self.plotter.camera
-        if "along" not in d:
-            look = view_dir if getattr(cam, "parallel_projection", False) else pos - np.asarray(cam.position, float)
-            d["along"] = abs(float(look @ n)) < 0.25 * float(np.linalg.norm(look))
-        if d["along"]:
-            return None
-        at = opening_fit.on_plane(o, ray, pos, n, 0.1)
+        if "graze" not in d:
+            look = view_dir if cam.GetParallelProjection() else pos - np.asarray(cam.position, float)
+            look = look / max(float(np.linalg.norm(look)), 1e-12)
+            side, sine = np.cross(n, (0.0, 0.0, 1.0)), abs(float(look @ n))
+            side = side / max(float(np.linalg.norm(side)), 1e-12)
+            above = sine < 0.25 and abs(float(look[2])) > max(0.5, abs(float(look @ side)))
+            d["graze"] = side if above else None, min(0.1, max(0.02, sine / 2))
+        side, least = d["graze"]
+        if side is not None:
+            return pos + side * line_ray_param(pos, side, o, ray)
+        at = opening_fit.on_plane(o, ray, pos, n, least)
         return pos + (d.get("last") or (0.0, 0.0, 0.0)) if at is None else at  # past the horizon: it stays
 
     def _freemove_drag_update(self, d: dict, x: int, y: int, o, ray, snap) -> str | None:

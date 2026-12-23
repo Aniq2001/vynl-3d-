@@ -203,12 +203,26 @@ class SelectMove:
         view = np.asarray(cam.focal_point, float) - np.asarray(cam.position, float)
         dx, dy, dz = nudge_vector(key, view, step, vertical)
         prj = self.project
+        from .. import overlap
+        from .photo_grips import is_only_photo_grounds
+
+        clamped_note = None
+        roof = getattr(self, "_roof_pose_for", None)  # a selected free roof moves alone (ui/roofobject.py)
+        roof_base = roof(bids, mids) if roof is not None else None
+        if not is_only_photo_grounds(prj, bids, mids) and not (roof_base and roof_base.get("roofs")) and hasattr(self, "_overlap_colliders"):
+            static = self._overlap_colliders(ignore_buildings=bids, ignore_models=mids)
+            moving = overlap.colliders_from_pose(prj, prj.item_pose(bids, mids), bids, mids)
+            cdx, cdy, cdz, clamped, blocker = overlap.clamp_move_delta(moving, dx, dy, dz, static)
+            if clamped:
+                if math.sqrt(cdx * cdx + cdy * cdy + cdz * cdz) < 1e-4:
+                    self._overlap_notify_blocked(blocker)
+                    return True
+                dx, dy, dz = cdx, cdy, cdz
+                clamped_note = overlap.stopped_msg(blocker) if blocker else overlap.BLOCKED_MSG
         mark = (tuple(sorted(bids)), tuple(sorted(mids)))
         again = self._nudge_undo is not None and self._nudge_undo == (len(prj._undo), mark)
         try:
-            roof = getattr(self, "_roof_pose_for", None)  # a selected free roof moves alone (ui/roofobject.py)
-            prj.move_items(bids, mids, dx, dy, dz, checkpoint=not again,
-                           base=roof(bids, mids) if roof is not None else None)
+            prj.move_items(bids, mids, dx, dy, dz, checkpoint=not again, base=roof_base)
         except ValueError as e:
             self.statusBar().showMessage(str(e))
             return True
@@ -217,6 +231,9 @@ class SelectMove:
         self._set_selection(set(bids), set(mids))
         if hasattr(self, "_freemove_bar_update"):
             self._freemove_bar_update()
+        if clamped_note:
+            self.statusBar().showMessage(clamped_note)
+            return True
         what = ("raised" if dz > 0 else "lowered") if dz else "moved"
         z_note = ""
         if dz:

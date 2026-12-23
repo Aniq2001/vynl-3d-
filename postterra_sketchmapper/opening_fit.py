@@ -398,6 +398,18 @@ def walls_for(prj, bids, mids, held, skip=()) -> Walls | None:
     return None if n is None or n[2] > 0.95 else Walls(prj, g, held, skip)
 
 
+def on_walls(prj) -> set:
+    """The numbers of the models of all copies that stick to a wall or a sloping roof (a door, a window, a lamp): they
+    are meant to be in it."""
+    out = set()
+    for g in prj.groups:
+        d = prj.definition(g.definition) if g.is_component else None
+        n = None if d is None or d.glue == "none" else _out(g)
+        if n is not None and n[2] <= 0.95:
+            out |= set(prj.group_items(g.id)[1])
+    return out
+
+
 def unglue(prj, bids, mids) -> int:
     """The chosen component copies let go of their face. One undo step; how many."""
     rows = [g for g in _copies(prj, bids, mids) if _out(g) is not None and prj.definition(g.definition).glue != "none"]

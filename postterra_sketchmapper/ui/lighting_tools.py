@@ -37,6 +37,7 @@ from ..pbr_materials import (
     pbr_key_surface,
     rgb255_to_hex,
 )
+from ..sky_lighting import apply_neutral_lightkit
 from . import motion
 
 
@@ -646,8 +647,7 @@ class LightingTools:
                 vs = self.view_style
                 plotter.set_background(vs.bg, top=vs.bg_top)
             if not shadows_on:
-                plotter.remove_all_lights()
-                plotter.enable_lightkit()
+                apply_neutral_lightkit(plotter)
 
         self._lighting_preset_active = preset_name
 

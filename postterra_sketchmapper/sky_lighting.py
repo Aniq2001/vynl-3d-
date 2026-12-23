@@ -78,7 +78,7 @@ _MORNING_FRAME = dict(
 _DAY_FRAME = dict(
     sky_top=(0.26, 0.54, 0.88),
     sky_bottom=(0.78, 0.89, 0.98),
-    sun_color=(1.00, 0.99, 0.96),
+    sun_color=(1.00, 1.00, 1.00),
     sun_intensity=0.95,
     fill_color=(0.80, 0.88, 0.98),
     fill_intensity=0.38,
@@ -224,3 +224,75 @@ def apply_sky_to_renderer(renderer, state: SkyState) -> None:
     renderer.SetGradientBackground(True)
     renderer.SetBackground(*state.sky_bottom)
     renderer.SetBackground2(*state.sky_top)
+
+
+# Scales VTK LightKit intensities (default key=0.75 -> 0.80) so pure white
+# (255, 255, 255) roofs/faces render crisp pure white while shaded side walls
+# retain balanced neutral light-grey 3D depth with zero yellow/cream cast.
+NEUTRAL_LIGHTKIT_SCALE = 0.80 / 0.75
+
+
+def _iter_renderer_lights(renderer) -> list:
+    """Return every light currently attached to a PyVista or raw VTK renderer."""
+    if renderer is None:
+        return []
+    pyvista_lights = getattr(renderer, "lights", None)
+    if pyvista_lights is not None:
+        try:
+            return list(pyvista_lights)
+        except TypeError:
+            pass
+    get_lights = getattr(renderer, "GetLights", None)
+    if callable(get_lights):
+        collection = get_lights()
+        if collection is not None:
+            out = []
+            collection.InitTraversal()
+            while True:
+                light = collection.GetNextItem()
+                if light is None:
+                    break
+                out.append(light)
+            return out
+    return []
+
+
+def apply_neutral_lightkit(plotter, *, intensity_scale: float = NEUTRAL_LIGHTKIT_SCALE) -> list:
+    """Install a pure neutral-white LightKit on *plotter* (zero warm/yellow cast).
+
+    VTK's default LightKit sets ``KeyLightWarmth=0.6`` (diffuse RGB
+    ``(1.0, 0.973, 0.902)``) and a cool-tinted fill light, which makes pure
+    white ``(255, 255, 255)`` models look creamy yellow. This helper resets
+    the plotter to LightKit and forces every light's diffuse, specular, and
+    ambient color to ``(1.0, 1.0, 1.0)`` with balanced neutral intensities.
+    """
+    if plotter is None:
+        return []
+    remove_all = getattr(plotter, "remove_all_lights", None)
+    if callable(remove_all):
+        remove_all()
+    enable_kit = getattr(plotter, "enable_lightkit", None)
+    if callable(enable_kit):
+        enable_kit()
+
+    renderer = getattr(plotter, "renderer", None)
+    lights = _iter_renderer_lights(renderer)
+    scale = float(intensity_scale)
+    for light in lights:
+        set_color = getattr(light, "SetColor", None)
+        if callable(set_color):
+            set_color(1.0, 1.0, 1.0)
+        set_diffuse = getattr(light, "SetDiffuseColor", None)
+        if callable(set_diffuse):
+            set_diffuse(1.0, 1.0, 1.0)
+        set_specular = getattr(light, "SetSpecularColor", None)
+        if callable(set_specular):
+            set_specular(1.0, 1.0, 1.0)
+        set_ambient = getattr(light, "SetAmbientColor", None)
+        if callable(set_ambient):
+            set_ambient(1.0, 1.0, 1.0)
+        get_int = getattr(light, "GetIntensity", None)
+        set_int = getattr(light, "SetIntensity", None)
+        if callable(get_int) and callable(set_int) and scale != 1.0:
+            set_int(float(get_int()) * scale)
+    return lights

@@ -152,19 +152,24 @@ def test_a_window_held_with_alt_sits_on_another_wall(moving):
     assert abs(move[1]) < 1e-9 and move[0] > .3 and moving.wall(gid) == (1, 0)
 
 
-def test_a_window_held_with_alt_over_another_one_is_on_the_wall(moving):
-    gid, _other = moving.window(), moving.window(5.5)
-    move, = moving.drag(gid, ((6, -.1, 1.5), True))
-    assert abs(move[1]) < 1e-6 and move[0] > 2 and moving.wall(gid) == (0, 0)
+def test_a_window_held_with_alt_over_another_one_is_on_the_wall_beside_it(moving):
+    gid, other = moving.window(), moving.window(5.5)
+    move, = moving.drag(gid, ((6, -.1, 1.0), True))
+    assert abs(move[1]) < 1e-6 and moving.wall(gid) == (0, 0)
+    beside = prj_bounds(moving.prj, other)[0][0] - prj_bounds(moving.prj, gid)[1][0]
+    assert move[0] > 1 and -1e-3 < beside < .01  # (models don't overlap: it stops at the other one)
 
 
-def test_a_window_held_with_alt_does_not_go_behind_what_is_in_front(moving):
-    gid = moving.window()
+def test_a_window_held_with_alt_over_a_crate_stops_at_it(moving):
+    prj, gid = moving.prj, moving.window()
     for x, y0, y1 in ((4, -3, -2), (6, -.4, 0)):  # a crate, and one against the wall
-        box_model(moving.prj, box(x, y0, x + 1.5, y1), 0, 2)
+        crate = box_model(prj, box(x, y0, x + 1.5, y1), 0, 2)
         moving.win._after_model_change()
         move, = moving.drag(gid, ((x + .7, y0, 1.2), True))
-        assert move[1] == pytest.approx(y0 + .1, abs=.02)
+        assert np.abs(move).max() > .3 and move[1] < 1e-6  # (not into the wall behind it)
+        lo, hi = prj_bounds(prj, gid)
+        a, b = crate.bounds()
+        assert np.any(hi < np.add(a, 2e-3)) or np.any(lo > np.subtract(b, 2e-3)), "it is in the crate"
         moving.undo()
 
 
@@ -344,3 +349,50 @@ def test_alt_still_lifts_other_things(moving):
     g = moving.prj.make_group([], [crate.id])
     moves = moving.drag(g.id, ((3.5, -4, 2), True), ((5, -4, 1.5), True))
     assert np.abs(moves[:, :2]).max() < 1e-9 and moves[0][2] > .5
+
+
+# ------------------------------------------------- "models cannot overlap" (overlap.py): a window is meant to be in it
+@pytest.mark.parametrize("kind", ["cut", "on the wall", "window_casement", "door_panel"])
+def test_a_window_in_its_wall_is_not_stopped_by_the_wall(moving, kind):
+    win, prj = moving.win, moving.prj
+    gid = moving.design(kind, 1.5) if "_" in kind else moving.window(1.5, cut=kind == "cut")
+    win.set_mode("select")
+    win.select_group(gid)
+    look(win)
+    at = prj_bounds(prj, gid)[0]
+    assert win.nudge_selection(Qt.Key_Right, 5)
+    a = prj_bounds(prj, gid)[0] - at
+    assert np.abs(a).max() == pytest.approx(.5) and "overlap" not in said(win)
+    win._last_drag = None
+    assert win._freemove_typed("1,0,0")
+    assert np.allclose(prj_bounds(prj, gid)[0] - at - a, (1, 0, 0), atol=1e-6)
+
+
+def test_a_window_is_copied_beside_itself_on_its_wall(moving):
+    """The copy is in the wall as well: no place was free for it, and nothing was copied."""
+    from postterra_sketchmapper import overlap
+
+    win, prj = moving.win, moving.prj
+    gid = moving.window(1.5, cut=True)
+    win.select_group(gid)
+    n = len(prj.models)
+    assert win.duplicate_selection() and len(prj.models) == n + 1
+    other = moving.window(5.0, cut=True)
+    mids = prj.group_items(other)[1]
+    assert overlap.check_new_items(prj, [], mids, allow_stack=False) == (True, 0.0, None)
+    prj.move_items([], mids, -3.2, 0, 0)  # onto the first one: that is an overlap
+    assert not overlap.check_new_items(prj, [], mids, allow_stack=False)[0]
+
+
+def test_what_does_not_stick_to_a_wall_is_still_stopped_by_it(moving):
+    from postterra_sketchmapper import overlap
+
+    prj = moving.prj
+    m = box_model(prj, box(3, -.5, 4, .5), 0, 1)
+    assert not overlap.check_new_items(prj, [], [m.id], allow_stack=False)[0]
+    gid = moving.window()
+    mids = prj.group_items(gid)[1]
+    prj.move_items([], mids, 0, .05, 0)
+    assert overlap.check_new_items(prj, [], mids, allow_stack=False)[0]
+    opening_fit.unglue(prj, [], mids)
+    assert not overlap.check_new_items(prj, [], mids, allow_stack=False)[0]

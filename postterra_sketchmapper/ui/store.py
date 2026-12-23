@@ -216,23 +216,59 @@ def set_rail_place(place: str) -> None:
 
 
 PET_KINDS = ("cat", "dog", "penguin", "waifu", "wolf")
+PET_DOCKS = ("status", "window")
+_UNSET = object()
+
+
+def _parse_pet_pos(raw) -> list[int] | None:
+    if isinstance(raw, (list, tuple)) and len(raw) == 2:
+        try:
+            return [int(round(float(raw[0]))), int(round(float(raw[1])))]
+        except (TypeError, ValueError):
+            return None
+    if isinstance(raw, str) and "," in raw:
+        parts = raw.split(",", 1)
+        try:
+            return [int(round(float(parts[0]))), int(round(float(parts[1])))]
+        except (TypeError, ValueError):
+            return None
+    return None
 
 
 def pet() -> dict:
-    """The pet in the status row (Customize theme… › Extras): {"on": off unless switched on, "kind": cat, dog,
-    penguin, waifu or wolf}. One setting for the whole app, not per theme."""
+    """The pet (Customize theme… › Extras): {"on": off unless switched on, "kind": cat, dog, penguin, waifu or wolf},
+    plus optional placement keys ("dock": "window", "pos": [x, y]) when dragged away from the status row.
+    One setting for the whole app, not per theme."""
     s = settings()
     kind = str(s.value("pet/kind", "cat"))
-    return {"on": str(s.value("pet/on", False)).lower() in ("true", "1"), "kind": kind if kind in PET_KINDS else "cat"}
+    out: dict = {
+        "on": str(s.value("pet/on", False)).lower() in ("true", "1"),
+        "kind": kind if kind in PET_KINDS else "cat",
+    }
+    dock = str(s.value("pet/dock", "") or "")
+    pos = _parse_pet_pos(s.value("pet/pos", None))
+    if dock == "window" and pos is not None:
+        out["dock"] = "window"
+        out["pos"] = pos
+    return out
 
 
-def set_pet(on: bool | None = None, kind: str | None = None) -> None:
-    """Keep the pet switch and / or its kind (an unknown kind is ignored)."""
+def set_pet(on: bool | None = None, kind: str | None = None, *, dock=_UNSET, pos=_UNSET) -> None:
+    """Keep the pet switch, kind, and optional placement (dock="status"|"window", pos=(x, y)|None).
+    Unknown kinds or invalid placements are ignored; leaving dock/pos omitted preserves the saved placement."""
     s = settings()
     if on is not None:
         s.setValue("pet/on", bool(on))
     if kind in PET_KINDS:
         s.setValue("pet/kind", kind)
+    if dock is not _UNSET or pos is not _UNSET:
+        parsed = None if pos is _UNSET or pos is None else _parse_pet_pos(pos)
+        if dock == "status" or (pos is None and dock in (_UNSET, None, "status")):
+            s.remove("pet/dock")
+            s.remove("pet/pos")
+        elif parsed is not None and dock in (_UNSET, None, "window"):
+            s.setValue("pet/dock", "window")
+            s.setValue("pet/pos", f"{parsed[0]},{parsed[1]}")
     s.sync()
 
 

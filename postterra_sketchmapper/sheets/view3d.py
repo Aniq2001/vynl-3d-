@@ -358,7 +358,10 @@ def render(prj, spec, cam: Camera, rect, hid, plane, dpi: float):
     objs = prj.model_objects(hidden=hb, hidden_models=hm, hidden_roofs=roofs, scan=False)
     objs += prj.sticker_objects(hidden=hb, hidden_models=hm)
     objs += room_objects(prj, spec)
+    from ..sky_lighting import apply_neutral_lightkit
+
     pl = pv.Plotter(off_screen=True, window_size=(W, H))
+    apply_neutral_lightkit(pl)
     try:
         pl.set_background("white")
         try:

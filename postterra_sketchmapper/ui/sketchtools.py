@@ -16,7 +16,7 @@ from PySide6.QtCore import Qt
 from shapely.geometry import LineString, Point
 
 from .. import _vtk as vtk
-from .. import cad, depth_order, line_erase, section_fill
+from .. import cad, depth_order, line_erase, overlap, section_fill
 from ..cad import CadInputError
 from ..line_align import classify_line_alignment, solid_face_edge_dirs
 from ..modeling import (SHAPE_NAMES, edge_geometry, hard_corners, line_ray_param, nearest_edge, preset_shape,
@@ -493,7 +493,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
     def _style_colour(self, o):
         """The colour a surface is drawn in for the current face style (textured surfaces too, outside Textured)."""
         if self.face_style == "mono":
-            return (0.93, 0.93, 0.92)
+            return (1.0, 1.0, 1.0)
         if self.face_style == "hidden":
             return (1.0, 1.0, 1.0)
         if o.image is not None and o.uv is not None and (o.color is None or tuple(o.color) == (255, 255, 255)):
@@ -508,8 +508,10 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             actor.GetProperty().SetOpacity(0.45)
 
     def _edge_colour_hex(self, default):
-        if self.face_style in ("hidden", "wire"):
-            return "#e6e8eb" if self.theme_name != "light" else "#1f2328"
+        if self.face_style == "hidden":
+            return "#000000"
+        if self.face_style == "wire":
+            return "#e6e8eb" if self.theme_name != "light" else "#000000"
         return default
 
     def _render_style_edges(self):
@@ -1490,8 +1492,15 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                 self.set_mode("select")
                 self._shape_key = None
             return self._flat_face(poly)
+        poly = self._shape_poly(np.asarray(xy, float)[:2])
+        h = float(self.new_h.value())
+        cand = overlap.collider_from_polygon(poly, 0.0, h, name=SHAPE_NAMES[key])
+        ok, z0, ref = overlap.resolve_placement(cand, self._overlap_colliders(), allow_stack=True)
+        if not ok:
+            self._overlap_notify_blocked(ref)
+            return False
         try:
-            b = self.project.add_building(self._shape_poly(np.asarray(xy, float)[:2]), self.new_h.value())
+            b = self.project.add_building(poly, h, base_z=z0)
         except ValueError as e:
             self._hint(str(e))
             return False
@@ -1499,7 +1508,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             self.set_mode("select")
             self._shape_key = None
         self._after_model_change(select=[b.id])
-        self._hint(f"{SHAPE_NAMES[key]} added as building #{b.id} ({b.polygon.area:,.1f} m²) · Scale (S) resizes, "
+        prefix = f"{overlap.stacked_msg(ref)} · " if ref is not None else ""
+        self._hint(f"{prefix}{SHAPE_NAMES[key]} added as building #{b.id} ({b.polygon.area:,.1f} m²) · Scale (S) resizes, "
                    "Move (M) moves, Push/Pull (P) the roof for the height, Curve (A) bends a wall")
         return True
 
@@ -2236,11 +2246,20 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             if d["kind"] == "roof":
                 if value <= 0:
                     raise ValueError("The height must be more than 0")
+                clamped, blocker = self._overlap_clamp_height(d["ids"][0], value)
+                if blocker is not None and clamped < value - 1e-4:
+                    raise ValueError(overlap.stopped_msg(blocker))
                 prj.set_building_height(d["ids"][0], value, checkpoint=False)
                 msg = f"Height set to {value:.2f} m"
             elif d["kind"] == "wall":
                 value *= d.get("sign", 1.0)  # along the drag, as SketchUp (minus turns it round)
+                prev = prj.item_pose(d["ids"], [])
                 prj.push_pull_wall(d["ids"][0], d["ring"], d["edge"], value, checkpoint=False, base=d["base"])
+                ok, _dz, ref = overlap.check_new_items(prj, d["ids"], [], allow_stack=False,
+                                                       hidden=self._overlap_hidden())
+                if not ok:
+                    prj.move_items(d["ids"], [], 0.0, 0.0, 0.0, checkpoint=False, base=prev)
+                    raise ValueError(overlap.stopped_msg(ref))
                 d["t"] = value
                 msg = f"Wall {'pushed out' if value >= 0 else 'pulled in'} exactly {abs(value):.2f} m"
             elif d["kind"] in ("face", "edge"):
@@ -2248,30 +2267,54 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             elif d["kind"] in ("shape", "shapeturn"):  # a shape drawn on a face (ui/freerect.py)
                 msg = self._shape_drag_typed(d, value)
             elif d["kind"] == "curve":
+                prev = prj.item_pose(d["ids"], [])
                 prj.curve_wall(d["ids"][0], d["ring"], d["edge"], value, per_turn=self.circle_sides.value(),
                                checkpoint=False, base=d["base"])
+                ok, _dz, ref = overlap.check_new_items(prj, d["ids"], [], allow_stack=False,
+                                                       hidden=self._overlap_hidden())
+                if not ok:
+                    prj.move_items(d["ids"], [], 0.0, 0.0, 0.0, checkpoint=False, base=prev)
+                    raise ValueError(overlap.stopped_msg(ref))
                 msg = f"Wall bent exactly {abs(value):.2f} m {'out' if value >= 0 else 'in'}"
             elif d["kind"] == "move":
                 v = np.zeros(3)
                 last = tuple(d.get("last", (1.0, 0.0)))[:3]  # (dx, dy), or (dx, dy, dz) after an Up-arrow lock
                 v[:len(last)] = last
                 v = v / np.linalg.norm(v) if np.linalg.norm(v) > 1e-9 else np.array([1.0, 0.0, 0.0])
+                prev = prj.item_pose(d["ids"], d.get("mids", []))
                 prj.move_items(d["ids"], d.get("mids", []), float(v[0] * value), float(v[1] * value),
                                float(v[2] * value), checkpoint=False, base=d["base"])
+                ok, _dz, ref = overlap.check_new_items(prj, d["ids"], d.get("mids", []), allow_stack=False,
+                                                       hidden=self._overlap_hidden())
+                if not ok:
+                    prj.move_items(d["ids"], d.get("mids", []), 0.0, 0.0, 0.0, checkpoint=False, base=prev)
+                    raise ValueError(overlap.stopped_msg(ref))
                 d["last"] = tuple(float(c * value) for c in v)
                 msg = f"Moved exactly {value:.2f} m"
             elif d["kind"] == "rotate" and d.get("axis", "z") != "z":  # a tilt round red / green (ui/turntools.py)
                 msg = self._tilt_typed(d, value)
             elif d["kind"] == "rotate":
+                prev = prj.item_pose(d["ids"], d.get("mids", []))
                 prj.rotate_items(d["ids"], d.get("mids", []), value, origin=tuple(d["origin"]), checkpoint=False,
                                  base=d["base"])
+                ok, _dz, ref = overlap.check_new_items(prj, d["ids"], d.get("mids", []), allow_stack=False,
+                                                       hidden=self._overlap_hidden())
+                if not ok:
+                    prj.move_items(d["ids"], d.get("mids", []), 0.0, 0.0, 0.0, checkpoint=False, base=prev)
+                    raise ValueError(overlap.stopped_msg(ref))
                 d["angle"] = value
                 msg = f"Turned exactly {value:.1f}°"
             else:
                 if abs(value) < 1e-6:
                     raise ValueError("The scale factor must be a non-zero number")
+                prev = prj.item_pose(d["ids"], d.get("mids", []))
                 prj.scale_items(d["ids"], d.get("mids", []), value, origin=tuple(d["origin"]), checkpoint=False,
                                 base=d["base"])
+                ok, _dz, ref = overlap.check_new_items(prj, d["ids"], d.get("mids", []), allow_stack=False,
+                                                       hidden=self._overlap_hidden())
+                if not ok:
+                    prj.move_items(d["ids"], d.get("mids", []), 0.0, 0.0, 0.0, checkpoint=False, base=prev)
+                    raise ValueError(overlap.stopped_msg(ref))
                 msg = f"Scaled by exactly {value:g}" + (" (Mirrored)" if value < 0 else "")
         except ValueError as e:
             self.cmd_bar.log(str(e))

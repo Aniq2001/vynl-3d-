@@ -248,8 +248,23 @@ class PlaneDraw(TwoPointArc):
 
     def _flat_face(self, poly) -> bool:
         """gui._create_building with New height 0: the outline as a flat face on the ground, to pull up later."""
+        from .. import overlap
+
         prj, c = self.project, poly.representative_point()
         z = self._flat_z((c.x, c.y))
+        stacked_on = None
+        cand = overlap.collider_from_polygon(poly, z, z, name="Face", kind="model")
+        if cand is not None:
+            # For plain rings, auto_face splits/cuts coplanar drawn faces cleanly; always block overlap with
+            # buildings & 3D models (and for rings with holes, check all colliders since add_face does not cut).
+            cols = self._overlap_colliders(include_drawn_faces=bool(poly.interiors))
+            ok, resolved_z, ref = overlap.resolve_placement(cand, cols, allow_stack=True)
+            if not ok:
+                self._overlap_notify_blocked(ref)
+                return False
+            if ref is not None:
+                z = resolved_z
+                stacked_on = ref
 
         def at(ring):
             xy = np.asarray(ring.coords, float)[:-1, :2]
@@ -269,7 +284,10 @@ class PlaneDraw(TwoPointArc):
         else:
             ok = self._pd_finish(at(poly.exterior), True)
         if ok:
-            said = f"{poly.area:,.1f} m² drawn flat on the ground · Push/Pull (P) pulls it up into a block"
+            if stacked_on is not None:
+                said = f"{overlap.stacked_msg(stacked_on)} · {poly.area:,.1f} m² flat face · Push/Pull (P) pulls it up"
+            else:
+                said = f"{poly.area:,.1f} m² drawn flat on the ground · Push/Pull (P) pulls it up into a block"
             self._hint(said)
             self.statusBar().showMessage(said + " · Ctrl+Z to undo")
         return ok
@@ -300,6 +318,17 @@ class PlaneDraw(TwoPointArc):
         if got is None or not got["faces"]:
             prj._undo[:], prj._redo[:], prj._rev = before  # nothing changed
             return False
+        from .. import overlap
+
+        ok_ov, _dz_ov, ref_ov = overlap.check_new_items(
+            prj, [], got["faces"], allow_stack=False, hidden=self._overlap_hidden()
+        )
+        if not ok_ov:
+            prj.undo()
+            prj._undo[:], prj._redo[:], prj._rev = before
+            self._cancel_drawing()
+            self._overlap_notify_blocked(ref_ov)
+            return True
         self._cancel_drawing()
         self._md_done(got["faces"], "The line cut the face in two" if got["what"] == "split" else "Face made")
         self._hint("The line cut the face in two · Push/Pull (P) pulls one part up" if got["what"] == "split" else

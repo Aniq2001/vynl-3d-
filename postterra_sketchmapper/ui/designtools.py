@@ -28,6 +28,7 @@ from .. import design_church as dc
 from .. import design_gothic as dg
 from .. import design_materials as dm
 from .. import designs as ds
+from .. import overlap
 from ..escalator_anim import ESCALATOR_KEYS, set_anim_config
 
 
@@ -427,10 +428,21 @@ class DesignTools:
         if bid is not None and int(bid) in prj.locked_items()[0]:
             raise ValueError(f"Building #{bid} is on a locked layer.")
         group = None
+        before_b = {b.id for b in prj.buildings}
+        before_m = {m.id for m in prj.models}
+        hidden = self._overlap_hidden() if hasattr(self, "_overlap_hidden") else None
         if d.place == "site":
             b, _groups, skipped = db.place_building(prj, key, position, values, turn_deg, textured=tx)
+            new_b = [x.id for x in prj.buildings if x.id not in before_b]
+            new_m = [x.id for x in prj.models if x.id not in before_m]
+            ok, dz, ref = overlap.check_new_items(prj, new_b, new_m, allow_stack=True, hidden=hidden)
+            if not ok:
+                if prj.undo():
+                    prj._redo.pop()
+                raise ValueError(overlap.BLOCKED_MSG)
             bid = b.id
-            done = (f"{d.name} built (building #{b.id}): click its faces to change it, ☰ Tools › Designs for more"
+            prefix = f"{overlap.stacked_msg(ref)} · " if abs(dz) > 1e-6 and ref is not None else ""
+            done = (f"{prefix}{d.name} built (building #{b.id}): click its faces to change it, ☰ Tools › Designs for more"
                     + (f" · {len(skipped)} openings didn't fit" if skipped else ""))
         elif d.place == "facade":
             group, _model = ds.place_on_wall(prj, key, bid, point, normal, values, textured=tx, variant=variant,
@@ -439,6 +451,13 @@ class DesignTools:
         elif d.place == "ground":
             group, _model = ds.place_model(prj, key, position, values, turn_deg, textured=tx, variant=variant,
                                            scale=scale)
+            new_b = [x.id for x in prj.buildings if x.id not in before_b]
+            new_m = [x.id for x in prj.models if x.id not in before_m]
+            ok, dz, ref = overlap.check_new_items(prj, new_b, new_m, allow_stack=True, hidden=hidden)
+            if not ok:
+                if prj.undo():
+                    prj._redo.pop()
+                raise ValueError(overlap.BLOCKED_MSG)
             if key in ESCALATOR_KEYS:
                 panel = getattr(self, "designs_panel", None)
                 if panel is not None and hasattr(panel, "escalator_anim_config"):
@@ -446,13 +465,19 @@ class DesignTools:
                     set_anim_config(prj, group, cfg)
                     if cfg.enabled and hasattr(self, "sync_escalator_animations"):
                         self.sync_escalator_animations()
-            done = f"{name} placed" + (f" at {scale * 100:.0f} %" if scale != 1 else "")
+            prefix = f"{overlap.stacked_msg(ref)} · " if abs(dz) > 1e-6 and ref is not None else ""
+            done = f"{prefix}{name} placed" + (f" at {scale * 100:.0f} %" if scale != 1 else "")
         elif d.place == "wall":
             b, group, _model = ds.place_in_wall(prj, key, bid, point, normal, values, textured=tx, variant=variant)
             v = d.values(values)
             done = f"{name} pushed {v['depth']:g} m into the wall of building #{b.id}"
         elif d.place == "roof":
             b = ds.apply_roof(prj, key, bid, values)
+            ok, _dz, ref = overlap.check_new_items(prj, [int(b.id)], [], allow_stack=False, hidden=hidden)
+            if not ok:
+                if prj.undo():
+                    prj._redo.pop()
+                raise ValueError(overlap.stopped_msg(ref))
             kept, lost = getattr(prj, "last_recut", (0, 0))
             done = (f"Building #{b.id} has a {d.name.lower()} now"
                     + (f" · {kept} cut(s) back in" if kept else "")

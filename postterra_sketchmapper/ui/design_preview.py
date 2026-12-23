@@ -288,7 +288,10 @@ class PreviewRenderer:
             try:
                 import pyvista as pv
 
+                from ..sky_lighting import apply_neutral_lightkit
+
                 pl = pv.Plotter(off_screen=True, window_size=(max(16, w), max(16, h)))
+                apply_neutral_lightkit(pl)
                 try:
                     pl.enable_anti_aliasing("msaa")
                 except Exception:  # no multi-sampling: plain edges

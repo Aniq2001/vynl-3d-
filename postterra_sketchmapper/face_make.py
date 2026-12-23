@@ -27,7 +27,7 @@ NAME = "Face"
 FLAT = 1e-3  # m: points this near one plane are flat
 TOUCH = 1e-3  # m: ends this close are one corner
 GRID = 1e-5  # m: lines crossing in a plane are joined to this
-COLOUR = (236, 236, 232)
+COLOUR = (255, 255, 255)
 MAX_SEGMENTS = 3000  # in one Make Face
 MAX_PLANES = 400
 

@@ -4040,7 +4040,7 @@ def check_a_redraw_keeps_the_actors_of_unchanged_surfaces(win, files):
         assert {id(a) for a in win.model_actors} == {id(a) for a in first}, "another face style made new actors"
         assert all(view.IsItemPresent(a) for a in win.model_actors), "a kept actor left the view"
         mono = [(a.GetTexture(), a.GetProperty().GetColor()) for a in win.model_actors]
-        assert all(t is None and np.allclose(c, (0.93, 0.93, 0.92), atol=0.01) for t, c in mono),             "a kept actor did not take the Monochrome look"
+        assert all(t is None and np.allclose(c, (1.0, 1.0, 1.0), atol=0.01) for t, c in mono),             "a kept actor did not take the Monochrome look"
     finally:
         win.set_face_style(style)
     _settle()

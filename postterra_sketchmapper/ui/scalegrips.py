@@ -17,6 +17,7 @@ import pyvista as pv
 from PySide6 import QtWidgets
 from PySide6.QtCore import Qt
 
+from .. import overlap
 from .. import rooms as rm
 from .. import stretch as sg
 from .redraw import one_redraw
@@ -300,8 +301,33 @@ class ScaleGrips:
             if target[0] == "room":
                 sg.stretch_room(prj, target[1], f, st["frame"].world([a])[0][:2], checkpoint=False, base=st["base"])
             else:
-                sg.stretch_items(prj, list(target[1]), list(target[2]), f, a, checkpoint=False, base=st["base"],
+                bids, mids = list(target[1]), list(target[2])
+                sg.stretch_items(prj, bids, mids, f, a, checkpoint=False, base=st["base"],
                                  turn=st["frame"].turn)
+                static = st.get("_overlap_static")
+                if static is None:
+                    static = self._overlap_colliders(ignore_buildings=bids, ignore_models=mids)
+                    st["_overlap_static"] = static
+                if static:
+                    cands = overlap.mark_on_walls(prj, (
+                        [overlap.collider_from_building(prj.building(i)) for i in bids if prj.building(i) is not None]
+                        + [overlap.collider_from_model(prj.model(i)) for i in mids
+                           if prj.model(i) is not None and not overlap.is_ground_or_terrain_model(prj.model(i))]
+                    ))
+                    blocker = overlap.first_overlap(cands, static)
+                    if blocker is not None:
+                        prev_f = st.get("f")
+                        prev_a = st.get("a")
+                        if prev_f is not None and prev_a is not None:
+                            sg.stretch_items(prj, bids, mids, prev_f, prev_a, checkpoint=False, base=st["base"],
+                                             turn=st["frame"].turn)
+                        else:
+                            sg.stretch_items(prj, bids, mids, np.ones(3), a, checkpoint=False, base=st["base"],
+                                             turn=st["frame"].turn)
+                        msg = overlap.stopped_msg(blocker)
+                        self.statusBar().showMessage(msg)
+                        self._hint(msg)
+                        return False
         except (rm.RoomError, ValueError) as e:
             self.statusBar().showMessage(str(e))
             return False

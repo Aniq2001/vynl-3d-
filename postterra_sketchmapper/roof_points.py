@@ -736,7 +736,8 @@ def _net_of(piece):
         if all(np.linalg.norm(s.vertices - p, axis=1).min() < SAME for p in net.P) and _is_net_of(
                 net, piece, s if plain else None):
             return net  # (a wall pushed out under it can make it another roof)
-    if piece.parametric:
+    made = piece.parametric and bool(s.zones or piece.spec.extra.get("addons"))
+    if made:  # what it was before the cuts and the dormers in it
         plain = {k: v for k, v in piece.spec.extra.items() if k != "addons"}
         try:
             s = roofs.build(replace(piece.spec, extra=plain), piece.outline, piece.eave).solid
@@ -749,6 +750,8 @@ def _net_of(piece):
     net = _tiers_of(s, piece.outline, piece.spec.thickness)
     if net is None:
         return None
+    if made and any(np.linalg.norm(piece.solid.vertices - p, axis=1).min() >= SAME for p in net.P):
+        return None  # (made bigger or smaller: not all of its settings go with that, a mansard's bend stays 1.2 m in)
     if piece.spec.kind == "flat" and piece.spec.parapet:
         net = _parapet(net)
     return net if _is_net_of(net, piece, s) else None
@@ -901,6 +904,8 @@ def _from_net(piece, was, net):
         extra["addons"] = spec.extra["addons"]
     spec = replace(spec, kind="custom", from_kind=spec.from_kind if spec.kind == "custom" else spec.kind, extra=extra)
     s = net.solid(piece.outline, piece.eave)
+    if edge_moves.through_itself(s) and not edge_moves.through_itself(piece.solid):
+        raise FaceError(TOO_FAR)  # (closed, but it goes through itself)
     if piece.solid.zones:
         s = wallcut.recut(s, _carried(piece.solid.zones, was, net), floor=-math.inf)[0]
     return roofs.apply_addons(replace(piece, spec=spec, solid=s))

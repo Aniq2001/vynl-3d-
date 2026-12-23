@@ -146,6 +146,11 @@ class EdgeDrags:
             self._pp_left_out = frozenset()
         if hit is None or hit.kind not in ("endpoint", "midpoint", "center", "intersection", "guide"):
             return None
+        if d.get("roof"):  # not onto what the roof hides: the corner of a lower wing, the ground under it
+            b = self.project.building(d["ids"][0])
+            ren = self._renderer_at(*self.plotter.iren.interactor.GetEventPosition())
+            if b is not None and not self._roof_dot_seen(b, np.asarray(hit.point, float), ren):
+                return None
         v = np.asarray(hit.point, float) - np.asarray(d["pos"], float)
         if float(np.linalg.norm(v)) < 1e-6:
             return None

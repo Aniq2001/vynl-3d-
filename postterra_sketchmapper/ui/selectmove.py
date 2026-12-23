@@ -117,7 +117,9 @@ class SelectMove:
         bids, mids = self._selection()
         if not bids and not mids:
             return False
-        dot = self._roof_dot_at(x, y, press=True)  # a corner or a line of the selected roof (ui/roofdots.py)
+        dot = None
+        if getattr(self, "selected_roof", None) is not None:
+            dot = self._roof_dot_at(x, y, press=True)  # a corner or a line of the selected roof (ui/roofdots.py)
         if dot is None and getattr(self, "_size_boxes", None) and self._size_box_at(x, y) is not None:
             return False  # a press on a size box is for typing the size (ui/sizeboxes.py), not for moving
         if dot is not None:  # (also under a size box: a click there still types the size)

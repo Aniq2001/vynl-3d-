@@ -33,7 +33,9 @@ MAX_PX = 2048  # the copied picture's longest side, in pixels
 OF_ITS_PLACE = " of its place"  # the name of the photo a roof took of its own place ends so (roof_photo.py)
 FROM_ABOVE = OF_ITS_PLACE + ", from above"  # a steep slope's: not squeezed over it as over a wall (roof_photo.py)
 BY_HAND = ", placed by hand"  # and of one moved with Position Texture: it is that slope's own from then on
-WALL_LIMIT = 0.5  # faces steeper than this (|normal z| below it) take the picture as a wall does
+# Faces steeper than this (|normal z| below it) take the picture as a wall does. A hair under 0.5: a slope of 60 degrees
+# is on 0.5, and rounding made one triangle of it a wall and the next one a roof.
+WALL_LIMIT = 0.499
 
 _EYE = np.eye(4)
 

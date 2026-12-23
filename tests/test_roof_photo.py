@@ -288,6 +288,27 @@ def test_a_pitch_typed_after_a_steep_drag_puts_the_photo_right(house):
     assert _drawn(prj)[0].max() < 0.8
 
 
+def _bare(prj, bid):
+    slot = prj.building_face_textures.get(bid, {})
+    return [r[0] for r in prj._face_records(prj.building(bid)) if r[6] and r[2][2] > 0.05 and r[0] not in slot]
+
+
+@pytest.mark.parametrize("pitches", [(60,), (60, 40), (75, 50), (66, 50), (62, 75, 50), (30, 75, 30)], ids=str)
+@pytest.mark.parametrize("kind", ["hip", "pyramid", "gable"])
+def test_any_pitch_typed_one_after_the_other_keeps_the_photo(house, kind, pitches):
+    """60 degrees is just where a roof begins for the photo: half of the slope was a wall, and it lost the photo. And
+    from 75 degrees the upright edge beside a slope took its photo from it."""
+    prj, bid, gm = house
+    prj.set_roof(bid, RoofSpec(kind))
+    piece = mp.copy_whole(prj, gm)
+    for key in _bare(prj, bid):
+        mp.paste_on_face(prj, bid, key, piece)
+    for pitch in pitches:
+        prj.change_roof(bid, pitch=float(pitch))
+        assert not _bare(prj, bid), pitch
+        assert _drawn(prj)[0].max() < 0.8, pitch
+
+
 def test_a_steep_slope_made_less_steep_shows_its_place(tmp_path):
     """The lower slopes of a mansard take the photo as a wall does."""
     prj = Project()

@@ -35,6 +35,19 @@ def crossings(s: Solid, points) -> int:
     return count
 
 
+def through_itself(s: Solid) -> int:
+    """How many places the faces of *s* go through each other."""
+    V, F, owner = s.triangles()
+    if not len(F):
+        return 0
+    T, owner = V[F], np.asarray(owner)
+    lo, hi = T.min(axis=1), T.max(axis=1)
+    i, j = np.nonzero(((lo[:, None] <= hi[None]) & (hi[:, None] >= lo[None])).all(axis=2))
+    k = (i < j) & (owner[i] != owner[j])
+    a, b = _cross(T[i[k]], T[j[k]])
+    return int(np.sum(~_on_edges(s, (a + b) / 2.0))) if len(a) else 0
+
+
 def _on_edges(s: Solid, pts) -> np.ndarray:
     E = np.array(list(s.edges()), int).reshape(-1, 2)
     A, B = s.vertices[E[:, 0]], s.vertices[E[:, 1]]

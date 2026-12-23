@@ -291,9 +291,10 @@ def _made(spec: RoofSpec, outline: Polygon, eave: float) -> RoofPiece:
 
 
 def own_frame(outline: Polygon) -> tuple | None:
-    """(there, back): the 4x4 that sets walls with the top *outline* round 0,0 with their longest side along an axis,
-    and the one that sets them back; None when they stand so. On a turned house, or far from 0,0, rounding puts points
-    a hair beside the line they are on: roofs could not be made at some angles, and came out wrong at others."""
+    """(there, back): the 4x4 that sets walls with the top *outline* with their longest side along an axis and their
+    low corner on 0,0 (a side of 6 m is 6 m there, not 5.9999999: a T's arms are as wide as each other), and the one
+    that sets them back; None when they stand so. On a turned house, or far from 0,0, rounding puts points a hair
+    beside the line they are on: roofs could not be made at some angles, and came out wrong at others."""
     if outline is None or outline.is_empty:
         return None
     P = np.asarray(outline.exterior.coords, float)[:, :2]
@@ -307,7 +308,9 @@ def own_frame(outline: Polygon) -> tuple | None:
     c, s = math.cos(t), math.sin(t)
     there, back = np.eye(4), np.eye(4)
     there[:2, :2], back[:2, :2] = [[c, s], [-s, c]], [[c, -s], [s, c]]
-    there[:2, 3], back[:2, 3] = -there[:2, :2] @ mid, mid
+    Q = (P - mid) @ there[:2, :2].T
+    low = np.array([v[v < v.min() + 1e-6].mean() for v in Q.T])
+    there[:2, 3], back[:2, 3] = -there[:2, :2] @ mid - low, mid + back[:2, :2] @ low
     return there, back
 
 

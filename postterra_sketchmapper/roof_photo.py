@@ -30,6 +30,7 @@ MAX_PX = 4096  # the longest side of the picture of a whole roof
 MORE = 0.25  # past the old roof the picture is made this much bigger, so a drag does not make a new one at each step
 SAME = 14.0  # two pictures of one place differ less than this (of 255, the middle one)
 ASIDE = 0.5  # m: and half as much as they do this far aside, or nobody can tell where it was cut
+UPRIGHT = 0.05  # |normal z| of the roof's upright edges is less than this
 NEAR = 0.02  # m: a building or a map moved less than this stands where it stood
 ROWS = 256
 KEPT = "_roof_photo"  # Project.__dict__: the last pictures made, for the next step of the drag
@@ -139,6 +140,7 @@ def keep_in_place(project, old_b, old: dict, bid: int) -> None:
         return
     b = project.building(int(bid))
     faces, new, grown, edge = _faces(project, b), {}, {}, set()
+    upright = {r[0] for r in project._face_records(b) if r[6] and abs(float(r[2][2])) < UPRIGHT}
     for key, tex in slot.items():
         pic = was.get(id(tex))
         if pic is None:
@@ -147,8 +149,9 @@ def keep_in_place(project, old_b, old: dict, bid: int) -> None:
                 if pics:
                     grown.setdefault(tuple(id(p) for p in pics), (pics, []))[1].append(key)
             continue
-        if key not in faces:  # the upright edge of the roof beside a slope that was steep: not its picture
-            edge.add(key)
+        if key not in faces:
+            if key in upright:  # the edge of the roof beside a slope that was steep: not its picture
+                edge.add(key)
             continue
         P, g = faces[key]
         uv = P @ pic.to_uv[:, :2].T + pic.to_uv[:, 2]

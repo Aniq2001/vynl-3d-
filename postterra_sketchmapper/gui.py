@@ -3908,6 +3908,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         r.SetMaximumNumberOfPeels(6)
         r.SetUseFXAA(True)  # smooth edges, as the 3D view's
         r.AddObserver("StartEvent", self._guide_dashes_follow)  # guides dashed for this view (ui/guide_look.py)
+        r.AddObserver("StartEvent", self._roof_dots_follow)  # the dots of a roof big enough in it (ui/roofdots.py)
         return r
 
     def choose_layout(self, n):

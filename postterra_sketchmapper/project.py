@@ -5570,12 +5570,16 @@ class Project(GroupOps):
         migrated: dict[str, SurfaceTexture] = {}
         matched_old: set[str] = set()
         unmatched_new: list = []
+
+        def edge_of(slope, n, roof) -> bool:  # the upright edge of a roof looks much the way its steep slope did
+            return bool(roof) and abs(float(n[2])) < 0.05 and float(slope[2]) > 0.15
+
         for rec in new_recs:
             nfk, nk, nn, nc, nlo, nhi, nroof = rec
             # Fast exact-key match when geometry family, kind, and normal stayed the same
             same = old_by_key.get(nfk)
             if (same is not None and nfk in old_map and same[6] == nroof and same[1] == nk
-                    and float(np.dot(same[2], nn)) > 0.96
+                    and float(np.dot(same[2], nn)) > 0.96 and not edge_of(same[2], nn, nroof)
                     and abs(float(np.dot(nc - same[3], same[2]))) <= 0.15):
                 migrated[nfk] = old_map[nfk]
                 matched_old.add(nfk)
@@ -5584,7 +5588,7 @@ class Project(GroupOps):
             for ofk, ok, on, oc, olo, ohi, oroof, otex in painted_old:
                 if oroof != nroof or ok != nk:
                     continue
-                if float(np.dot(on, nn)) <= 0.96:
+                if float(np.dot(on, nn)) <= 0.96 or edge_of(on, nn, nroof):
                     continue
                 pdist = abs(float(np.dot(nc - oc, on)))
                 if pdist > 0.15:
@@ -5607,7 +5611,7 @@ class Project(GroupOps):
                 nfk, nk, nn, nc, _nlo, _nhi, nroof = rec
                 best = None
                 for ofk, ok, on, oc, olo, ohi, oroof, otex in remaining_old:
-                    if oroof != nroof or ok != nk or float(np.dot(on, nn)) <= 0.96:
+                    if oroof != nroof or ok != nk or float(np.dot(on, nn)) <= 0.96 or edge_of(on, nn, nroof):
                         continue
                     proj = nc - float(np.dot(nc - oc, on)) * on
                     if not (np.all(proj >= olo - 0.15) and np.all(proj <= ohi + 0.15)):
@@ -5633,7 +5637,8 @@ class Project(GroupOps):
                         continue
                     best = None
                     for ofk, ok, on, oc, _olo, _ohi, _oroof, otex in remaining_roof:
-                        if ok != nk or (float(np.dot(on, nn)) <= 0.98 and not looks_the_same_way(on, nn)):
+                        if ok != nk or edge_of(on, nn, True) or (
+                                float(np.dot(on, nn)) <= 0.98 and not looks_the_same_way(on, nn)):
                             continue
                         score = float(np.linalg.norm(nc - oc))
                         if best is None or score < best[0]:

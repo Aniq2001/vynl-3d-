@@ -318,6 +318,21 @@ def test_a_corner_dragged_slowly_catches_another_buildings_corner_and_stays_on_i
     assert _has(win, (30.0, 14.0, p[2]), 1e-6) or _has(win, corner, 1e-6)
 
 
+def test_a_corner_does_not_catch_what_the_roof_hides(win):
+    """A lower house behind this one: a corner of its foot, out of sight, held the ridge's end back or stopped it."""
+    a, _b = _ends(win)
+    q = a + (-1.5, 1.0, 0.0)
+    o, ray = win._display_ray(*_px(win, q))
+    foot = np.asarray(o, float) + np.asarray(ray, float) * float(-o[2] / ray[2])  # on the ground, right behind it
+    other = win.project.add_building(box(foot[0], foot[1], foot[0] + 3.0, foot[1] + 2.0), 0.4)
+    win._after_model_change()
+    win.select_roof(win.bid)
+    hit = win.pinpoint_pick_3d(*(int(round(v)) for v in _px(win, q)), allow_face=False)
+    assert hit is not None and np.linalg.norm(hit.point[:2] - foot[:2]) < 0.3, hit  # the snap sees it through the roof
+    _drag(win, a, q)
+    assert other is not None and _has(win, q)
+
+
 def test_a_model_selected_with_the_roof_moves_with_it(win):
     from postterra_sketchmapper.loaders import MeshPart
 
@@ -347,6 +362,22 @@ def test_a_roof_small_on_the_screen_moves_whole(win):
     win.plotter.renderer.InvokeEvent("StartEvent")  # a frame starts
     assert win.plotter.actors["roof_dots"].GetVisibility()
     assert win._roof_dot_at(*_px(win, a), press=True) is not None
+
+
+def test_each_view_shows_the_dots_as_big_as_the_roof_is_in_it(win):
+    win.set_view_count(3)
+    other = win.extra_views[1].renderer
+    _look(win, FROM_ABOVE)
+    dots = win.plotter.actors["roof_dots"]
+    for near, far in ((win.plotter.renderer, other), (other, win.plotter.renderer)):
+        for ren, size in ((near, 20.0), (far, 900.0)):
+            cam = ren.GetActiveCamera()
+            cam.SetParallelProjection(True)
+            cam.SetParallelScale(size)
+        near.InvokeEvent("StartEvent")
+        assert dots.GetVisibility()
+        far.InvokeEvent("StartEvent")
+        assert not dots.GetVisibility()
 
 
 @pytest.mark.parametrize("mode", ["select", "movebld"])

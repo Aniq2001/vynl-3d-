@@ -328,14 +328,64 @@ def test_every_roof_can_be_built_on_a_turned_house(kind):
 
 
 # ---------------------------------------------------------------------------- what the reviews found
-def _crossings(s):
-    V, F, own = s.triangles()
-    T = V[F]
-    lo, hi = T.min(axis=1), T.max(axis=1)
-    i, j = np.nonzero(((lo[:, None] <= hi[None]) & (hi[:, None] >= lo[None])).all(axis=2))
-    k = (i < j) & (np.asarray(own)[i] != np.asarray(own)[j])
-    a, b = edge_moves._cross(T[i[k]], T[j[k]])
-    return int((~edge_moves._on_edges(s, (a + b) / 2)).sum()) if len(a) else 0
+_crossings = edge_moves.through_itself
+TEE = Polygon([(0, 0), (18, 0), (18, 6), (12, 6), (12, 14), (6, 14), (6, 6), (0, 6)])
+SLANTED = [Polygon([(0, 0), (13, 1), (15, 8), (7, 11), (1, 7)]), Polygon([(0, 0), (16, 0), (14, 7), (2, 9)])]
+
+
+@pytest.mark.parametrize("plan", [TEE, ELL, *SLANTED], ids=["T", "L", "slanted", "other"])
+@pytest.mark.parametrize("kind", ["hip", "dutch_gable", "multi_tier"])
+def test_the_same_house_turned_any_way_gets_the_same_roof(kind, plan):
+    """At a few angles in a hundred it came out open, with a spike on it or a wall inside it, or not at all."""
+    want = None
+    for deg in np.arange(0.0, 360.0, 7.3):
+        for far in (0.0, 3e5):
+            t = np.radians(deg)
+            m = np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
+            s = _roof(kind, Polygon(np.asarray(plan.exterior.coords) @ m.T + (far, far * 0.6))).solid
+            got = s.volume(), s.vertices[:, 2].max(), len(s.faces)
+            want = want or got
+            assert s.is_closed() and got == pytest.approx(want, abs=0.02), (deg, far)
+
+
+CROOKED = {  # where two slopes met a hair apart, and the roof came out open
+    "pyramid": [(149.3373391, -312.4723615), (163.1964915, -311.9401905), (163.3144985, -305.1994057),
+                (156.4355737, -304.79055), (157.2934486, -299.3892489), (149.4930532, -299.0894884)],
+    "mansard": [(103.13743236, 470.10081489), (117.37458457, 470.29210257), (116.60785813, 477.34478067),
+                (110.3493738, 476.93602235), (109.85013977, 482.40712992), (103.28045453, 482.80925377)],
+    "gambrel": [(100.42844405, 511.19281997), (89.30121556, 515.2415328), (87.1707492, 514.99368034),
+                (85.64465141, 507.99003416), (88.32401896, 502.65347631), (101.65394523, 505.69317753),
+                (105.58835022, 505.09225579)]}
+
+
+@pytest.mark.parametrize("kind", CROOKED)
+def test_a_roof_on_a_crooked_house_is_whole(kind):
+    assert _roof(kind, Polygon(CROOKED[kind])).solid.is_closed()
+
+
+@pytest.mark.parametrize("scale", [0.7, 2.0])
+@pytest.mark.parametrize("kind", ["mansard", "gambrel", "multi_tier", "spire", "hip"])
+def test_a_roof_made_bigger_or_smaller_keeps_its_shape_when_a_corner_moves(kind, scale):
+    """It was made again from its settings: a mansard's bend is 1.2 m in, also on a house half as big."""
+    prj, bid = _project(kind)
+    prj.scale_items([bid], [], scale)
+    was = prj.building(bid).roof
+    points, _lines = rp.handles(was)
+    assert all(_has(was.solid, p, 0.002) for p in points)
+    p = max(points, key=lambda p: p[2])
+    prj.move_roof_line(bid, p, p, (0.0, 0.0, 0.001))
+    now = prj.building(bid).roof
+    assert now.solid.is_closed() and now.solid.volume() == pytest.approx(was.solid.volume(), rel=0.01)
+    assert now.top() == pytest.approx(was.top(), abs=0.003)
+
+
+def test_a_line_does_not_go_so_far_that_the_roof_cuts_through_itself():
+    piece = _roof("multi_tier")
+    points, _lines = rp.handles(piece)
+    a, b = (min(points, key=lambda p: np.linalg.norm(p - q)) for q in ((1.33, 6.67, 11.61), (4.0, 4.0, 12.86)))
+    with pytest.raises(FaceError):  # it came out closed, with two slopes through each other
+        rp.moved(piece, a, b, (-0.24, -0.27, -0.09))
+    assert _crossings(rp.moved(piece, a, b, (0.0, 0.0, 0.05)).solid) == 0
 
 
 def test_the_lower_roof_of_a_multi_tier_does_not_go_through_the_one_above_it():

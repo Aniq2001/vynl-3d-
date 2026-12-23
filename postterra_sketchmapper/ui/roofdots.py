@@ -179,13 +179,13 @@ class RoofDots:
         """What is drawn here, for the section planes to cut (sketchtools._apply_section)."""
         return [self.plotter.actors.get(n) for n in DRAWN]
 
-    def _roof_dots_follow(self, *_) -> None:
-        """Before each frame: the dots show only while the roof is big enough on the screen."""
+    def _roof_dots_follow(self, ren, _event=None) -> None:
+        """A frame of *ren* starts: the dots show in it only while the roof is big enough there."""
         dots = self.plotter.actors.get("roof_dots")
         if dots is None:
             return
         points = getattr(self, "_roof_dots_at", None)
-        show = points is not None and self._roof_dot_reach(self.plotter.renderer, points) > 0
+        show = points is not None and self._roof_dot_reach(ren, points) > 0
         for n in DRAWN[:2]:
             if n in self.plotter.actors and bool(self.plotter.actors[n].GetVisibility()) != show:
                 self.plotter.actors[n].SetVisibility(show)

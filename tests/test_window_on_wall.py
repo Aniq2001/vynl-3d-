@@ -373,10 +373,10 @@ def test_a_window_is_copied_beside_itself_on_its_wall(moving):
     from postterra_sketchmapper import overlap
 
     win, prj = moving.win, moving.prj
-    gid = moving.window(1.5, cut=True)
-    win.select_group(gid)
+    win.select_group(moving.design("window_casement", 6.5))
     n = len(prj.models)
     assert win.duplicate_selection() and len(prj.models) == n + 1
+    moving.window(1.5, cut=True)
     other = moving.window(5.0, cut=True)
     mids = prj.group_items(other)[1]
     assert overlap.check_new_items(prj, [], mids, allow_stack=False) == (True, 0.0, None)

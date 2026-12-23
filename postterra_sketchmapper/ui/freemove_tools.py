@@ -861,22 +861,31 @@ class FreeMoveTools:
                 return None
         return np.asarray(pos, dtype=float)[:3]
 
-    def _freemove_on_wall(self, d: dict, o, ray, n, view_dir) -> np.ndarray | None:
-        """Where the point held of something glued to a wall (normal *n*) goes: it stays under the mouse. When the drag
-        began looking down along the wall it slides level: a pixel would be metres up or down there."""
-        pos, cam = np.asarray(d["pos"], float), self.plotter.camera
-        if "graze" not in d:
-            look = view_dir if cam.GetParallelProjection() else pos - np.asarray(cam.position, float)
+    def _freemove_on_wall(self, d: dict, x, y, o, ray, n) -> np.ndarray:
+        """Where the point held of something glued to a wall or a sloping roof (normal *n*) goes: it stays under the
+        mouse. A drag that began looking down along the wall, or up along the slope, only slides level (a pixel would be
+        metres up or down there), and one that began with the wall seen as a line only goes up and down."""
+        pos = np.asarray(d["pos"], float)
+        side = np.cross(n, (0.0, 0.0, 1.0))
+        side = side / max(float(np.linalg.norm(side)), 1e-12)
+        up = np.cross(side, n)
+        if "one_way" not in d:
+            cam = self._renderer_at(x, y).GetActiveCamera()  # of the view the mouse is in
+            look = np.asarray(cam.GetDirectionOfProjection() if cam.GetParallelProjection()
+                              else pos - np.asarray(cam.GetPosition()), float)
             look = look / max(float(np.linalg.norm(look)), 1e-12)
-            side, sine = np.cross(n, (0.0, 0.0, 1.0)), abs(float(look @ n))
-            side = side / max(float(np.linalg.norm(side)), 1e-12)
-            above = sine < 0.25 and abs(float(look[2])) > max(0.5, abs(float(look @ side)))
-            d["graze"] = side if above else None, min(0.1, max(0.02, sine / 2))
-        side, least = d["graze"]
-        if side is not None:
-            return pos + side * line_ray_param(pos, side, o, ray)
-        at = opening_fit.on_plane(o, ray, pos, n, least)
-        return pos + (d.get("last") or (0.0, 0.0, 0.0)) if at is None else at  # past the horizon: it stays
+            sine, along = abs(float(look @ n)), abs(float(look @ side))
+            d["one_way"] = ("side" if sine < 0.25 and abs(float(look @ up)) > along else
+                            "up" if sine < 0.05 else None)
+        if d["one_way"] is not None:
+            way = side if d["one_way"] == "side" else up
+            at = pos + way * line_ray_param(pos, way, o, ray)
+        else:
+            at = opening_fit.on_plane(o, ray, pos, n, 0.03)
+            if at is None:  # past the horizon: it stays
+                return pos + (d.get("last") or (0.0, 0.0, 0.0))
+        step = self._snap_step()
+        return pos + side * _snap(float((at - pos) @ side), step) + up * _snap(float((at - pos) @ up), step)
 
     def _freemove_drag_update(self, d: dict, x: int, y: int, o, ray, snap) -> str | None:
         """gui._drag_update hook for ``d['kind'] == 'move'``: true 3D move, 3D snap, Alt vertical drag, and axis locks."""
@@ -907,7 +916,7 @@ class FreeMoveTools:
         view_dir = np.asarray(cam.focal_point, float) - np.asarray(cam.position, float)
         snap_pos = None
         if free_3d and axis_lock is None and glue is not None:
-            snap_pos = self._freemove_on_wall(d, o, ray, glue, view_dir)
+            snap_pos = self._freemove_on_wall(d, x, y, o, ray, glue)
         elif free_3d and axis_lock is None:
             ex_bids = set(d.get("ids", ())) | set(base.get("roofs", ()))
             walls = base.get("walls")  # of a door or a window: it goes on the wall there, not in it

@@ -262,8 +262,8 @@ def on_plane(o, ray, p, n, least: float = 0.02) -> np.ndarray | None:
 class Walls:
     """Where component copy *g*, held at the point *held*, sits while the mouse moves it: on the wall (or sloping roof)
     seen under the mouse, when that faces its way. A door's or a window's opening in a wall is a part of it here, the
-    copy's own one too; a copy that sits at the back of a ``niche`` goes on the backs of niches. ``hang``: the models
-    that hang on walls facing that way, which the mouse looks through."""
+    copy's own one too; a copy that sits at the back of a ``niche`` goes on the backs of niches that nothing hangs in.
+    ``hang``: the models that hang on walls facing that way, which the mouse looks through."""
 
     def __init__(self, prj, g, held, skip=()):
         self.prj, self.n, self.at = prj, _out(g), np.array(g.matrix[:3, 3], float)
@@ -271,12 +271,15 @@ class Walls:
         self.arm, self.body = self.held - self.at, prj._items_points(*prj.group_items(g.id))
         self.buildings, self.faces = [b for b in prj.buildings if b.id not in skip], {}
         self.boxes = np.array([self._box(b) for b in self.buildings]).reshape(-1, 2, 3)
-        self.hang = set()
+        side = np.cross(self.n, Z)
+        self.ways = np.array([side / max(float(np.linalg.norm(side)), 1e-12), Z, self.n]).T
+        self.hang, self.others = set(), []
         for c in prj.groups:
             d = prj.definition(c.definition)
             n = None if d is None or d.glue == "none" else _out(c)
             if n is not None and n @ self.n > 0.99:
                 self.hang |= set(prj.group_items(c.id)[1])
+                self.others += [c.id] if c.id != g.id else []
 
     @staticmethod
     def _box(b) -> tuple:
@@ -312,6 +315,18 @@ class Walls:
         return any(f.held is not None and f.has(f.outer, mid) for f in faces) and any(
             ON_WALL < float((f.p - self.at) @ f.n) <= IN_WALL and f.has(f.filled, mid) for f in faces)
 
+    @cached_property
+    def _spots(self) -> list:
+        """(least, most) along the wall, up it and out of it, of each other copy that hangs there."""
+        rows = [self.prj._items_points(*self.prj.group_items(c)) @ self.ways for c in self.others]
+        room = np.array([ON_IT, ON_IT, IN_WALL])
+        return [(r.min(axis=0) - room, r.max(axis=0) + room) for r in rows if len(r)]
+
+    def hung(self, q) -> bool:
+        """Whether another door or window hangs where *q* is."""
+        q = q @ self.ways
+        return any(np.all((q >= lo) & (q <= hi)) for lo, hi in self._spots)
+
     def under(self, o, ray, seen=None) -> np.ndarray | None:
         """Where the point held goes for the mouse's *ray* (from *o*), so that the copy is on the wall under it. *seen*:
         the nearest surface there, None for the sky. None when that is no such wall."""
@@ -328,7 +343,7 @@ class Walls:
                 elif ahead >= -ON_WALL:
                     on = f.has(f.filled, seen)
                 elif ahead >= -IN_WALL:  # the back of an opening
-                    on = f.has(f.mine, at) or (not self.niche and f.has(f.filled, at))
+                    on = f.has(f.mine, at) or (f.has(f.filled, at) and (not self.niche or self.hung(seen)))
                 elif not (on := f.has(f.own, at)) and f.has(f.wall, at):  # a component's hole goes right through
                     holes = self.prj.component_openings() if holes is None else holes
                     on = any(f.cut(h, at) for h in holes)

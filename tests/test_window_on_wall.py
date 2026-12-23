@@ -29,6 +29,7 @@ def moving(win, monkeypatch, request):  # noqa: F811
     pressed on its front and the mouse taken to each *to* (None: kept still) with the Alt key down or up. It gives how
     far the group was moved each time; the view has to show it there."""
     prj = win.project
+    win.snap.setCurrentIndex(max(0, win.snap.findData(0.0)))
     prj.add_building(box(0, 0, 8, 5), 3, base_z=0.0)
     prj.add_building(box(10, 2, 16, 5), 3, base_z=0.0)
     held, view = {"alt": False}, {}  # view: where the drags are seen from (look)
@@ -240,6 +241,72 @@ def test_a_window_at_the_back_of_a_niche_stays_there_with_alt(moving):
                         ((3.7, 0, 1.5), True))
     assert np.abs(moves[:4, 1]).max() < 1e-6 and moves[3][0] > 3  # in its own niche, and in the other one
     assert moves[4][1] == pytest.approx(-.3, abs=1e-6)  # on the wall between them
+
+
+@pytest.mark.parametrize("eye", [(-20, -.1, 1.5), (28, -.1, 1.5)])
+def test_in_an_exact_side_view_a_window_goes_up_and_down(moving, eye):
+    """The wall is a line there: it did not move at all."""
+    gid = moving.window(4)
+    moving.view.update(eye=eye, at=(4.5, -.1, 1.5), parallel=5)
+    moves = moving.drag(gid, *(((4.5, -.1 - .3 * i, 1.5 + .4 * i), False) for i in (1, 2, -1)))
+    assert np.allclose(moves, [(0, 0, .4), (0, 0, .8), (0, 0, -.4)], atol=.03)
+
+
+def test_in_the_front_view_a_window_is_raised_whatever_the_3d_view_looks_at(moving, monkeypatch):
+    gid, win = moving.window(), moving.win
+    moving.view.update(eye=(4, -1, 40), at=(4, -.9, 0))
+    front = SimpleNamespace(GetActiveCamera=lambda: SimpleNamespace(
+        GetParallelProjection=lambda: 1, GetDirectionOfProjection=lambda: (0, 1, 0), GetPosition=lambda: (4, -50, 1)))
+    d = {"pos": np.array((3.5, -.1, 1.5))}
+    monkeypatch.setattr(win, "_renderer_at", lambda x, y: front)
+    at = win._freemove_on_wall(d, 5, 5, np.array((3.8, -50, 2.4)), np.array((0., 1, 0)), np.array(S))
+    assert gid and np.allclose(at, (3.8, -.1, 2.4))
+
+
+def test_a_skylight_seen_along_its_slope_slides_level(moving):
+    """From the street a few pixels were metres up the roof."""
+    n = np.array((0, -np.sin(np.radians(25)), np.cos(np.radians(25))))
+    pos, eye = np.array((4., 2.4, 7.12)), np.array((4., -12, 1.7))
+    moving.view.update(eye=tuple(eye), at=tuple(pos))
+    look(moving.win, **moving.view)
+    d = {"pos": pos}
+    for right, up in ((0, 0), (0, .3), (1, .3), (1, -.2)):
+        ray = pos + (right, 0, up) - eye
+        at = moving.win._freemove_on_wall(d, 5, 5, eye, ray / np.linalg.norm(ray), n)
+        assert np.allclose(at, pos + (right, 0, 0), atol=.03)
+
+
+def test_the_snap_step_rounds_a_move_along_the_wall(moving):
+    gid, snap = moving.window(), moving.win.snap
+    snap.setCurrentIndex(snap.findData(.5))
+    for view in ({}, {"eye": (4, -1, 40), "at": (4, -.9, 0)}):
+        moving.view.update(view)
+        moves = moving.drag(gid, *(((3.5 + dx, -.1, 1.5), False) for dx in (.33, .62, 1.13, 1.41)))
+        assert np.allclose(moves[:, 0], (.5, .5, 1, 1.5)) and np.abs(moves[:, 1:]).max() < 1e-9
+        moving.undo()
+
+
+def test_along_a_long_street_front_it_does_not_stop_half_way(moving):
+    prj = moving.prj
+    prj.add_building(box(-60, 0, -5, 5), 3, base_z=0.0)
+    gid = moving.window(-50)
+    moving.view.update(eye=(-60, -2.6, 1.7), at=(-45, -.1, 1.5))
+    moves = moving.drag(gid, *(((-49.5 + dx, -.1, 1.5), False) for dx in (5, 15, 25, 35)))
+    assert np.allclose(moves[:, 0], (5, 15, 25, 35), atol=1.2)
+
+
+def test_a_window_with_a_surround_stays_out_of_the_next_ones_opening(moving):
+    """A frame drawn round it, 8 cm proud of the wall, made it look like a window in a niche."""
+    prj, bid = moving.prj, moving.prj.buildings[0].id
+    gid, _next = moving.design("window_casement", 2), moving.design("window_casement", 6)
+    lo, hi = prj_bounds(prj, gid)
+    ring = [(lo[0] - .15, 0, lo[2] - .15), (hi[0] + .15, 0, lo[2] - .15), (hi[0] + .15, 0, hi[2] + .15),
+            (lo[0] - .15, 0, hi[2] + .15)]
+    prj.draw_on_face(bid, (lo[0] - .1, 0, lo[2] - .1), S, ring)
+    prj.push_pull_face(bid, (lo[0] - .1, 0, lo[2] - .1), S, .08)
+    moving.win._after_model_change()
+    moves = moving.drag(gid, *(((x, 0, 1.5), True) for x in (4.2, 5.8, 6, 6.3)))
+    assert np.abs(moves[:, 1]).max() < 1e-6
 
 
 def test_a_glued_block_goes_up_its_wall_and_off_it(moving):

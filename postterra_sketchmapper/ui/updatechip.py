@@ -1,8 +1,10 @@
-"""The installed app updates itself: every five minutes it reads the signed list of the newest version
-(liveupdate.base_url() + "manifest.json" and its ".sig"), downloads a newer version into ``<install>\\updates\\``,
-checks and unpacks it into ``<install>\\app.next\\`` in the background, and shows "Update ready · Restart" in the
-status strip beside the memory display. Restart closes the window the normal way (with its save question) and starts
-``PostTerra SketchMapper.exe``, whose launcher swaps the folders once this app has gone.
+"""The installed app updates itself: every minute (and shortly after returning to the foreground) it reads the signed
+list of the newest version (liveupdate.base_url() + "manifest.json" and its ".sig"), downloads a newer version into
+``<install>\\updates\\``, checks and unpacks it into ``<install>\\app.next\\`` in the background, and shows
+"Update ready · Restart" in the status strip beside the memory display. Transient check or download failures retry
+shortly (up to MAX_RETRIES times per cycle) so mid-publish GitHub hiccups recover quickly. Restart closes the window
+the normal way (with its save question) and starts ``PostTerra SketchMapper.exe``, whose launcher swaps the folders
+once this app has gone.
 
 A version that needs a new runtime can't come this way: the chip then offers the new setup instead.
 
@@ -29,8 +31,11 @@ from PySide6 import QtCore, QtGui, QtNetwork, QtWidgets
 from .. import liveupdate as lu
 from . import store
 
-CHECK_EVERY_MS = 5 * 60 * 1000  # a check every five minutes...
-FIRST_CHECK_MS = 30 * 1000  # ...the first one 30 s after the start
+CHECK_EVERY_MS = 60 * 1000  # a check every minute...
+FIRST_CHECK_MS = 5 * 1000  # ...the first one 5 s after the start
+RETRY_MS = 15 * 1000  # quick retry on transient check / manifest / download failure (e.g. mid-publish 404)
+MAX_RETRIES = 3  # retries per check cycle before waiting for the next scheduled tick
+FOREGROUND_COOLDOWN_S = 30.0  # minimum gap before returning to the foreground triggers a fresh check
 CLEAR_PENDING_MS = 10 * 1000  # the window has been open this long: the new version started fine
 MANIFEST_TIMEOUT_MS = 20 * 1000  # a stalled request (no bytes for this long) gives up
 LIST_MAX_BYTES = 64 * 1024  # manifest.json and its .sig are under 1 KB: reading stops past this
@@ -58,6 +63,7 @@ UPDATES_OFF = "Updates are turned off for this copy of the app"
 NO_KEY = "Updates aren't switched on in this copy yet."
 READY_TEXT = "Update ready · Restart"
 SETUP_TEXT = "New setup needed · Download"
+FINISHING_UPDATE = "Finishing the newer update…"
 
 _E = QtNetwork.QNetworkReply.NetworkError
 _POOL: QtCore.QThreadPool | None = None
@@ -132,6 +138,15 @@ def _pool() -> QtCore.QThreadPool:
     return _POOL
 
 
+def _ready_staged_build(install: Path) -> str | None:
+    """The staged build in app.next\\READY when it differs from the running build, else None."""
+    staged = lu.staged_build(install)
+    if not staged:
+        return None
+    current = (lu.current_build(install) or {}).get("build")
+    return staged if staged != current else None
+
+
 def _say(win, text: str) -> None:
     try:
         win.statusBar().showMessage(text, MESSAGE_MS)
@@ -187,15 +202,24 @@ class Updater(QtCore.QObject):
         self._timer.timeout.connect(self._auto_check)
         self._first = QtCore.QTimer(self, singleShot=True, interval=FIRST_CHECK_MS)
         self._first.timeout.connect(self._auto_check)
+        self._retry = QtCore.QTimer(self, singleShot=True, interval=RETRY_MS)
+        self._retry.timeout.connect(self._retry_check)
         self._busy = False
         self._manual = False
+        self._auto_enabled = False
         self._read_only = False
         self._said_read_only = False
         self._said_no_key = False
+        self._retries = 0
+        self._last_check_mono = time.monotonic()
         self._fetched: dict = {}
+        self._manifest_replies: list = []
         self._dl = None  # the download under way: {reply, fh, part, whole, m, got, too_big}
         self._relay: _Relay | None = None
         self._started_timer: QtCore.QTimer | None = None
+        app = QtCore.QCoreApplication.instance()
+        if app is not None and hasattr(app, "applicationStateChanged"):
+            app.applicationStateChanged.connect(self._on_app_state)
 
     # ------------------------------------------------------------------ the timers
     @property
@@ -209,7 +233,8 @@ class Updater(QtCore.QObject):
     def set_auto(self, on: bool, save: bool = True) -> None:
         if save:
             store.settings().setValue(AUTO_KEY, bool(on))
-        if on and not self._read_only:
+        self._auto_enabled = bool(on) and not self._read_only
+        if self._auto_enabled:
             self._first.setInterval(FIRST_CHECK_MS)
             self._timer.setInterval(CHECK_EVERY_MS)
             self._first.start()
@@ -217,10 +242,31 @@ class Updater(QtCore.QObject):
         else:
             self._first.stop()
             self._timer.stop()
+            self._retry.stop()
 
     def _auto_check(self) -> None:
         if auto_on():
             self.check_now(manual=False)
+
+    def _retry_check(self) -> None:
+        if self._auto_enabled and auto_on() and not self._read_only:
+            self.check_now(manual=False, _is_retry=True)
+
+    def _on_app_state(self, state) -> None:
+        if state != QtCore.Qt.ApplicationActive:
+            return
+        if not self._auto_enabled or self._read_only or self._busy or not auto_on():
+            return
+        if not any(lu.PUBLIC_KEY):
+            return
+        try:
+            if self._win.isMinimized():
+                return
+        except RuntimeError:
+            return
+        if time.monotonic() - self._last_check_mono < FOREGROUND_COOLDOWN_S:
+            return
+        self.check_now(manual=False)
 
     def watch_start(self) -> None:
         """Delete app\\PENDING once the window has been open for CLEAR_PENDING_MS (the clock starts when it shows)."""
@@ -243,7 +289,7 @@ class Updater(QtCore.QObject):
         self._started_timer.start()
 
     # ------------------------------------------------------------------ a check
-    def check_now(self, manual: bool = False) -> None:
+    def check_now(self, manual: bool = False, *, _is_retry: bool = False) -> None:
         if self._busy:
             if manual:
                 self._manual = True
@@ -264,6 +310,10 @@ class Updater(QtCore.QObject):
                 self._said_read_only = True
                 self.message.emit(NEED_PER_USER)
             return
+        if not _is_retry:
+            self._retries = 0
+        self._retry.stop()
+        self._last_check_mono = time.monotonic()
         self._busy, self._manual = True, manual
         if manual:
             self.message.emit(CHECKING)
@@ -272,6 +322,7 @@ class Updater(QtCore.QObject):
         except Exception:
             pass
         self._fetched = {}
+        self._manifest_replies = []
         base = lu.base_url()
         for name in ("manifest.json", "manifest.json.sig"):
             self._get(base + name, name)
@@ -282,13 +333,16 @@ class Updater(QtCore.QObject):
         req.setAttribute(QtNetwork.QNetworkRequest.RedirectPolicyAttribute,
                          QtNetwork.QNetworkRequest.NoLessSafeRedirectPolicy)
         req.setAttribute(QtNetwork.QNetworkRequest.CacheLoadControlAttribute, QtNetwork.QNetworkRequest.AlwaysNetwork)
+        req.setAttribute(QtNetwork.QNetworkRequest.CacheSaveControlAttribute, False)
         req.setRawHeader(b"User-Agent", b"PostTerra-SketchMapper-Updater")
-        req.setRawHeader(b"Cache-Control", b"no-cache")
+        req.setRawHeader(b"Cache-Control", b"no-cache, no-store, max-age=0")
+        req.setRawHeader(b"Pragma", b"no-cache")
         req.setTransferTimeout(timeout_ms)  # given up when no bytes come for this long
         return req
 
     def _get(self, url: str, name: str) -> None:
         reply = self._nam.get(self._request(url, MANIFEST_TIMEOUT_MS))
+        self._manifest_replies.append(reply)
         reply.downloadProgress.connect(lambda got, total: self._limit(reply, got, total))
         reply.finished.connect(lambda: self._got(reply, name))
 
@@ -304,6 +358,14 @@ class Updater(QtCore.QObject):
                 pass
 
     def _got(self, reply, name: str) -> None:
+        if reply in self._manifest_replies:
+            self._manifest_replies.remove(reply)
+        if not self._busy:
+            try:
+                reply.deleteLater()
+            except RuntimeError:
+                pass
+            return
         try:
             too_big = bool(reply.property("tooBig"))
             ok = not too_big and reply.error() == _E.NoError
@@ -323,13 +385,13 @@ class Updater(QtCore.QObject):
         data, sig = self._fetched.get("manifest.json"), self._fetched.get("manifest.json.sig")
         self._fetched = {}
         if data is None or sig is None:
-            self._finish(CANT_CHECK)
+            self._finish(CANT_CHECK, retry=True)
             return
         try:
             m = lu.parse_manifest(data, sig)
-        except lu.UpdateError as e:  # also a list caught half way through publishing: the next check gets it
+        except lu.UpdateError as e:  # also a list caught half way through publishing: retry shortly
             log(self.install, f"manifest refused: {e}")
-            self._finish(CANT_CHECK)
+            self._finish(CANT_CHECK, retry=True)
             return
         self._consider(m)
 
@@ -366,7 +428,7 @@ class Updater(QtCore.QObject):
             fh = open(part, "wb")
         except OSError as e:
             log(self.install, f"download not started: {e}")
-            self._finish(CANT_DOWNLOAD)
+            self._finish(CANT_DOWNLOAD, retry=True)
             return
         if self._manual:
             self.message.emit(DOWNLOADING)
@@ -421,14 +483,14 @@ class Updater(QtCore.QObject):
             log(self.install, f"download of {m.zip} failed: "
                               f"{'too big' if dl['too_big'] else why or 'cut short'} ({dl['got']} of {m.size} bytes)")
             self._drop(dl["part"])
-            self._finish(CANT_DOWNLOAD)
+            self._finish(CANT_DOWNLOAD, retry=True)
             return
         try:
             os.replace(dl["part"], dl["whole"])
         except OSError as e:
             log(self.install, f"download not kept: {e}")
             self._drop(dl["part"])
-            self._finish(CANT_DOWNLOAD)
+            self._finish(CANT_DOWNLOAD, retry=True)
             return
         self._relay = _Relay()
         self._relay.done.connect(self._staged)
@@ -445,7 +507,7 @@ class Updater(QtCore.QObject):
         self._relay = None
         if problem:
             log(self.install, f"update not unpacked: {problem}")
-            self._finish(CANT_DOWNLOAD)
+            self._finish(CANT_DOWNLOAD, retry=True)
             return
         build = lu.staged_build(self.install)
         log(self.install, f"update {build} ready")
@@ -453,15 +515,42 @@ class Updater(QtCore.QObject):
             self.ready.emit(build)
         self._finish(READY_SAID)
 
-    def _finish(self, said: str) -> None:
-        """The check is over; a manual check tells the user how it went."""
+    def _finish(self, said: str, *, retry: bool = False) -> None:
+        """The check is over; a manual check tells the user how it went. Re-asserts any already-staged update and
+        schedules a short retry on transient failures."""
         manual, self._busy, self._manual = self._manual, False, False
+        if said not in (READY_SAID, SETUP_SAID):
+            staged = _ready_staged_build(self.install)
+            if staged:
+                self.ready.emit(staged)
+        if retry and self._auto_enabled and not self._read_only and auto_on() and self._retries < MAX_RETRIES:
+            self._retries += 1
+            self._retry.setInterval(RETRY_MS)
+            self._retry.start()
+            log(self.install, f"will retry update check in {max(1, RETRY_MS // 1000)}s ({self._retries}/{MAX_RETRIES})")
+        elif not retry:
+            self._retries = 0
+            self._retry.stop()
         if manual and said:
             self.message.emit(said)
 
     def stop(self) -> None:
         """The app is closing: stop the timers and any download (its part file goes)."""
         self.set_auto(False, save=False)
+        self._busy, self._manual = False, False
+        self._fetched = {}
+        app = QtCore.QCoreApplication.instance()
+        if app is not None and hasattr(app, "applicationStateChanged"):
+            try:
+                app.applicationStateChanged.disconnect(self._on_app_state)
+            except (RuntimeError, TypeError):
+                pass
+        for reply in list(self._manifest_replies):
+            try:
+                reply.abort()
+            except RuntimeError:
+                pass
+        self._manifest_replies.clear()
         dl, self._dl = self._dl, None
         if dl is not None:
             try:
@@ -483,34 +572,104 @@ class UpdateChip(QtWidgets.QToolButton):
         super().__init__(parent)
         self.setObjectName("updateChip")
         self.setAutoRaise(True)
+        self.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Preferred)
         self.setCursor(QtCore.Qt.PointingHandCursor)
         self.setFocusPolicy(QtCore.Qt.NoFocus)
-        self.setStyleSheet("QToolButton#updateChip { font-weight: 600; color: palette(highlight); padding: 0 6px; }")
         self._win, self._updater = win, updater
-        self.mode, self.url = "", ""
+        self.mode, self.url, self.build = "", "", ""
+        self._styling = False
+        self.apply_theme()
         self.hide()
         updater.ready.connect(self.show_ready)
         updater.setup_needed.connect(self.show_setup)
         self.clicked.connect(self._clicked)
 
+    def _theme_name(self, theme_name: str | None = None) -> str:
+        if theme_name in ("light", "dark", "contrast"):
+            return theme_name
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            prop = app.property("ptTheme")
+            if prop in ("light", "dark", "contrast"):
+                return prop
+        win_theme = getattr(self._win, "theme_name", None)
+        if win_theme in ("light", "dark", "contrast"):
+            return win_theme
+        return "dark" if self.palette().color(QtGui.QPalette.Window).lightness() < 128 else "light"
+
+    def apply_theme(self, theme_name: str | None = None) -> None:
+        """Apply high-contrast theme-aware pill styling for Light, Dark and High Contrast status bars."""
+        if self._styling:
+            return
+        name = self._theme_name(theme_name)
+        if name == "contrast":
+            qss = (
+                "QToolButton#updateChip { font-weight: 700; color: #ffd400; background: #221c00; "
+                "border: 2px solid #ffd400; border-radius: 9px; padding: 1px 9px; }"
+                "QToolButton#updateChip:hover { background: #ffd400; color: #000000; border-color: #ffd400; }"
+                "QToolButton#updateChip:pressed { background: #ffe14d; color: #000000; border-color: #ffe14d; }"
+            )
+        elif name == "dark":
+            qss = (
+                "QToolButton#updateChip { font-weight: 600; color: #8EC5FF; background: rgba(55, 138, 221, 56); "
+                "border: 1px solid rgba(120, 184, 248, 128); border-radius: 9px; padding: 1px 9px; }"
+                "QToolButton#updateChip:hover { background: rgba(55, 138, 221, 92); color: #B8DBFF; "
+                "border-color: #74B9FF; }"
+                "QToolButton#updateChip:pressed { background: #378ADD; color: #ffffff; border-color: #378ADD; }"
+            )
+        else:
+            qss = (
+                "QToolButton#updateChip { font-weight: 600; color: #0C447C; background: rgba(24, 95, 165, 30); "
+                "border: 1px solid rgba(24, 95, 165, 96); border-radius: 9px; padding: 1px 9px; }"
+                "QToolButton#updateChip:hover { background: rgba(24, 95, 165, 54); color: #08325E; "
+                "border-color: #185FA5; }"
+                "QToolButton#updateChip:pressed { background: #185FA5; color: #ffffff; border-color: #185FA5; }"
+            )
+        self._styling = True
+        try:
+            if self.styleSheet() != qss:
+                self.setStyleSheet(qss)
+        finally:
+            self._styling = False
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event is not None and event.type() in (QtCore.QEvent.PaletteChange, QtCore.QEvent.StyleChange):
+            self.apply_theme()
+
+    def _present(self) -> None:
+        self.apply_theme()
+        self.ensurePolished()
+        self.updateGeometry()
+        self.adjustSize()
+        self.show()
+        self.raise_()
+        parent = self.parentWidget()
+        if parent is not None and parent.layout() is not None:
+            parent.layout().activate()
+
     def show_ready(self, build: str) -> None:
-        self.mode, self.url = "restart", ""
+        self.mode, self.url, self.build = "restart", "", build
         self.setText(READY_TEXT)
         self.setToolTip(f"A new version is ready ({build}).\nRestart the app to use it: your work is kept, "
                         "you're asked to save first.")
-        self.show()
+        self._present()
 
     def show_setup(self, url: str) -> None:
-        self.mode, self.url = "setup", url
+        self.mode, self.url, self.build = "setup", url, ""
         self.setText(SETUP_TEXT)
         self.setToolTip("The newest version needs a new setup.\nClick to download it, then run it to update the app.")
-        self.show()
+        self._present()
 
     def _clicked(self) -> None:
         if self.mode == "setup" and self.url:
             open_url(self.url)
         elif self.mode == "restart":
-            if lu.staged_build(self._updater.install) is None:  # gone meanwhile (a newer one is on its way)
+            if lu.staged_build(self._updater.install) is None:
+                if self._updater.busy:  # a newer update is mid-unpacking and temporarily cleared READY
+                    _say(self._win, FINISHING_UPDATE)
+                    return
                 self.hide()
                 return
             restart(self._win, self._updater.install)
@@ -558,8 +717,8 @@ def install(win) -> Updater | None:
     if app is not None:
         app.aboutToQuit.connect(updater.stop)
     win.updater, win.update_chip = updater, chip
-    staged = lu.staged_build(folder)
-    if staged and staged != (lu.current_build(folder) or {}).get("build"):
+    staged = _ready_staged_build(folder)
+    if staged:
         chip.show_ready(staged)  # got ready in an earlier run, not swapped in yet
     updater.watch_start()
     updater.start()

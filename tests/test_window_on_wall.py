@@ -368,14 +368,22 @@ def test_a_window_in_its_wall_is_not_stopped_by_the_wall(moving, kind):
     assert np.allclose(prj_bounds(prj, gid)[0] - at - a, (1, 0, 0), atol=1e-6)
 
 
-def test_a_window_is_copied_beside_itself_on_its_wall(moving):
-    """The copy is in the wall as well: no place was free for it, and nothing was copied."""
+def test_the_copy_of_a_window_is_right_beside_it(moving):
+    """The wall was in its way: it went on until it was out of the building."""
+    win, prj = moving.win, moving.prj
+    gid = moving.design("window_casement", 3)
+    win.select_group(gid)
+    assert win.duplicate_selection()
+    copy, = win.selected_models
+    a, b = prj_bounds(prj, gid)
+    assert copy not in prj.group_items(gid)[1]
+    assert np.abs(np.subtract(prj.model(copy).bounds()[0], a)).max() < 2 * (b - a).max()
+
+
+def test_a_window_is_not_put_on_another_one(moving):
     from postterra_sketchmapper import overlap
 
-    win, prj = moving.win, moving.prj
-    win.select_group(moving.design("window_casement", 6.5))
-    n = len(prj.models)
-    assert win.duplicate_selection() and len(prj.models) == n + 1
+    prj = moving.prj
     moving.window(1.5, cut=True)
     other = moving.window(5.0, cut=True)
     mids = prj.group_items(other)[1]

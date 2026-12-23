@@ -126,6 +126,7 @@ from .ui.safe_save import SafeSave  # Ctrl+S, Save as, the backup and the automa
 from .ui.stickertools import StickerTools  # placed stickers: select again, move, grips, Stickers in scene
 from .ui.sizeboxes import SizeBox, SizeBoxes
 from .ui.cuttools import CutTools
+from .ui.roofdots import RoofDots  # the selected roof's corners and lines, dragged
 from .ui.roofsel import RoofSelect
 from .ui.roofobject import RoofObject  # a roof of its own: free unless locked to its walls
 from .ui.rooftools import RoofTools
@@ -540,7 +541,7 @@ class TextStickerDialog(QtWidgets.QDialog):
 # =========================================================================== main window
 class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, FaceSelect, FaceEditing, SketchControls, MoreTools, ToolbarCustomizeTools, PresentExploreTools, LightingTools, EscalatorAnimTools, AnimationTools, ModelTextureTools, ProtractorGizmoTools, TexturePositionTools, ImagePlaceTools, ManualFramingTools, SmartAutomationTools, ShowcaseTools, ClipboardTools, PhotoGrips, FreeMoveTools, ScaleGrips, RoomTools, SurveyTools, InferenceTools, PinpointTools, LevelSnapTools, SuKeys,RectAxes,ComponentTools, CompactTools, NavigationTools, SketchUpExtras, ExtensionTools, ExtensionManagerTools, TurnTools, SketchUpTools, LargeToolSet, DefaultTray, TrayPanels, SketchTools, CadTools, MapTools, MapLayer,
                  MapPaintTools, FaceTools, CutTools, FacadeTools, OrnamentTools, KhubaibTools, DesignTools, CommunityTools,
-                 WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
+                 WarehouseTools, LabelPick, SelectMove, RoofSelect, RoofDots, RoofObject, RoofTools, SizeBoxes, FreeRectangles,
                  SafeSave, SkylineTools, ThreePointArc, SketchUpDrawTools, SketchUpProPanels, StickerTools,
                  QtWidgets.QMainWindow):
     def paintEvent(self, e):
@@ -3740,6 +3741,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                 self._size_boxes = []
         else:
             self._render_dimensions(hb[0] if len(hb) == 1 and not presenting else None)
+        self._roof_dots_draw()  # the corners of the selected roof (ui/roofdots.py)
         self._roof_bar_update()  # the value bar of the roof selected or being edited (ui/rooftools.py)
         self.render_group_marks()
         self._apply_section()
@@ -5411,6 +5413,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self._sticker_mode_changed(mode)  # the Stickers page's Done button (ui/stickertools.py)
         self._grips_mode_changed(mode)  # Scale's grips (ui/scalegrips.py)
         self._photo_grips_mode_changed(mode)  # Ground photo direct resize/rotate grips (ui/photo_grips.py)
+        self._roof_dots_draw()  # the selected roof's corners, in Select and Move (ui/roofdots.py)
         self._freemove_mode_changed(mode)  # Free 3D Move & Tilt bar (ui/freemove_tools.py)
         self._imgplace_mode_changed(mode)  # Interactive 2-click On-Face Image Import (ui/image_place_tools.py)
         self._pg_mode_changed(mode)  # Live 3D On-Face Protractor gizmo (ui/protractor_gizmo.py)
@@ -5722,6 +5725,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             self._mf_mouse_move(x, y)  # Manual 3D Framing stick preview (ui/manual_framing_dialog.py)
             if self.click_mode in ("select", "eraser") and hasattr(self, "_hover_label_update"):
                 self._hover_label_update(x, y)
+            self._roof_dot_hover(x, y)
         # Live 3D inference pinpoint dot overlay (zero extra VTK redraws; _tape_point already updated it mid-measure)
         if not (self.click_mode == "tape" and self._tape_start is not None and getattr(self, "_guide", None) is None):
             self._pp_hover(x, y)
@@ -5781,6 +5785,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         ):
             if self.click_mode == "paint" and hasattr(self, "_paint_hover"):
                 self._paint_hover(x, y)  # the face a click would paint (ui/inge_paint.py)
+            self._roof_dot_hover(x, y)
             return
         if self.synchronous:
             self._hover_update_paced(x, y)
@@ -6594,6 +6599,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             return self._begin_sticker_drag(x, y)
         if self.click_mode == "rotatebld" and self._ext_turn_begin(x, y):  # a dimension, guide, the selected
             return True  # sticker or the section plane's edge turns on its own (ui/turntools.py)
+        if self._begin_roof_dot_drag(x, y):  # Move: a corner or a line of the selected roof (ui/roofdots.py)
+            return True
         hit = self._model_hit(x, y)
         if hit is None:
             return False
@@ -6911,6 +6918,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             self._shape_drag_commit(d)  # the drag only drew the building: the shape moved or turned now (freerect)
         repeated = self._pushpull_end(d) if d["kind"] in ("roof", "wall", "face") else None  # double click: again
         self._after_model_change()
+        self._roof_dot_done(d)
         self._photo_grip_last = None
         if self.click_mode == "scalebld" and d["kind"] == "move" and hasattr(self, "_grip_refresh"):
             self._grip_refresh(force=True)

@@ -30,6 +30,7 @@ SEARCH_PX = 400  # pixels a side for that search
 COLOUR_TOL = 34.0  # how far (RGB) a pixel's colour may be from the clicked colour and still be the same patch
 MIN_SIDE = 1.0  # metres: a piece is at least this big
 MAX_PX = 2048  # the copied picture's longest side, in pixels
+OF_ITS_PLACE = " of its place"  # the name of the photo a roof took of its own place ends so (roof_photo.py)
 WALL_LIMIT = 0.5  # faces steeper than this (|normal z| below it) take the picture as a wall does
 
 _EYE = np.eye(4)
@@ -319,7 +320,7 @@ def piece_for_face(project, bid: int, keys, sample, *, max_px: int = MAX_PX) -> 
     if img is None:
         raise ValueError("There is no map there to copy.")
     return MapPiece(img, (float(wx.min()), float(wy.min()), float(wx.max()), float(wy.max())),
-                    f"{sample.label} of its place", sample.label)
+                    sample.label + OF_ITS_PLACE, sample.label)
 
 
 def _faces_up(T: np.ndarray) -> bool:

@@ -20,14 +20,15 @@ def roof_label_items(piece) -> list:
     V = np.asarray(piece.solid.vertices, float)
     lo, hi = V.min(axis=0), V.max(axis=0)
     mid = (lo + hi) / 2
-    out = [(np.array([mid[0], mid[1], hi[2] + 0.6]), f"{roofs.LABELS.get(spec.kind, spec.kind)} roof", None, 0.0)]
+    lift = max(1.0, float(np.hypot(*(hi - lo)[:2])) / 15.0)  # clear of a big roof's ridge too: it can be dragged
+    out = [(np.array([mid[0], mid[1], hi[2] + 0.6 * lift]), f"{roofs.LABELS.get(spec.kind, spec.kind)} roof", None, 0.0)]
     corner = np.asarray(piece.outline.exterior.coords[0], float)
     eaves = np.array([corner[0], corner[1], piece.eave])
     if not piece.parametric:
         h = roof_alone.height_of(piece)
-        out.append((np.array([mid[0], mid[1], hi[2] + 0.2]), f"height {h:.2f} m", "roof_height", h))
+        out.append((np.array([mid[0], mid[1], hi[2] + 0.2 * lift]), f"height {h:.2f} m", "roof_height", h))
     elif spec.kind == "flat":
-        out.append((np.array([mid[0], mid[1], hi[2] + 0.2]), f"thick {spec.thickness:.2f} m", "roof_height",
+        out.append((np.array([mid[0], mid[1], hi[2] + 0.2 * lift]), f"thick {spec.thickness:.2f} m", "roof_height",
                     float(spec.thickness)))
         if spec.parapet:
             out.append((np.array([corner[0], corner[1], hi[2]]), f"parapet {spec.parapet:.2f} m", "roof_parapet",
@@ -40,9 +41,10 @@ def roof_label_items(piece) -> list:
         if pitch is not None:
             out.append(((eaves + top) / 2, f"pitch {pitch:.0f}°", "roof_pitch", float(pitch)))
         rise = spec.rise if spec.rise is not None else piece.top() - piece.eave
-        out.append((top + (0.0, 0.0, 0.3), f"ridge {rise:.2f} m", "roof_height", float(rise)))
+        out.append((top + (0.0, 0.0, 0.3 * lift), f"ridge {rise:.2f} m", "roof_height", float(rise)))
     if piece.parametric:
-        out.append((eaves, f"eaves {spec.overhang:.2f} m", "roof_eaves", float(spec.overhang or 0.0)))
+        out.append((eaves - (0.0, 0.0, 0.3 * (lift - 1.0)), f"eaves {spec.overhang:.2f} m", "roof_eaves",
+                    float(spec.overhang or 0.0)))
     size = roof_alone.size_of(piece)
     c, a, b = roof_alone._frame(piece)
     t_a, t_b = (V[:, :2] - c) @ a, (V[:, :2] - c) @ b

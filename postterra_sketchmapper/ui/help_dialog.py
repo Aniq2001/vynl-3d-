@@ -281,6 +281,9 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                     "vertical clerestory band, and overhanging upper hip cap in one click.",
                     "<b>All Parametric Presets</b>: Gable, Hip, Dutch Gable, Multi-Tier, Shed, Mansard, Gambrel, "
                     "Butterfly, Saw-tooth, and Flat—all cleanly editable with live orange handles.",
+                    "<b>Match the photo on the roof</b>: click a roof in <b>Select</b> and it shows a dot on every "
+                    "corner. Drag a dot, or a line such as the ridge, onto the ridge you see in the photo: the photo "
+                    "stays where it is. Hold [[Alt]] for straight up or down, or type the distance.",
                 ],
                 "tip": (
                     "After placing any automatic roof, drag the orange ridge handle up/down or sideways, drag any eave "

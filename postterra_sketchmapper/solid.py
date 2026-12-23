@@ -1627,11 +1627,30 @@ class Solid:
             if not set(ids) & {i for loop in face for i in loop} or moved._planar(f):
                 faces.append(face)
                 continue
-            _v, tris, owner = Solid(V, [face]).triangles()
-            faces += [[list(t)] for t in tris]
+            faces += [[list(t)] for t in self._bent(f, V)]
         out = Solid._cleaned(V, faces, drop_degenerate=True)
         out._check("move it that far")
         return out
+
+    def _bent(self, f: int, V) -> list:
+        """Face *f*, bent by its corners' new places *V*, cut into triangles between its corners. FaceError when it would
+        cross itself."""
+        _v, tris, _owner = Solid(V, [self.faces[f]]).triangles()
+        if len(tris) and int(tris.max()) < len(V):
+            return tris.tolist()
+        poly, o, u, v = self.polygon2d(f)  # it crosses itself as seen square to its new way: as seen the old way
+        ids = [i for loop in self.faces[f] for i in loop]
+        xy = np.column_stack([(V[ids] - o) @ u, (V[ids] - o) @ v])
+        ends = np.cumsum([len(loop) for loop in self.faces[f]])
+        rings = np.split(xy, ends[:-1])
+        bent = Polygon(rings[0], rings[1:])
+        if bent.is_valid and bent.area > 1e-9 and bent.exterior.is_ccw == poly.exterior.is_ccw:
+            from .outlines import triangulate_polygon
+
+            out = [[ids[int(np.argmin(np.hypot(*(xy - p).T)))] for p in t] for t in triangulate_polygon(bent)]
+            if all(len(set(t)) == 3 for t in out):
+                return out
+        raise FaceError("Can't move it that far: faces would pass through each other.")
 
     def scaled_z(self, base: float, factor: float) -> "Solid":
         k = float(factor)

@@ -118,6 +118,10 @@ class SelectMove:
         bids, mids = self._selection()
         if not bids and not mids:
             return False
+        dot = self._roof_dot_at(x, y, press=True)  # a corner or a line of the selected roof (ui/roofdots.py)
+        if dot is not None:
+            self._drag = {"kind": "selmove", "press": (x, y), "pos": dot[2], "alt": _alt_held(self), "roof_dot": dot}
+            return True
         hit = self._model_hit(x, y)
         if hit is None:
             return False
@@ -138,6 +142,9 @@ class SelectMove:
         px, py = d["press"]
         if abs(x - px) + abs(y - py) <= SELECT_MOVE_PX:
             return
+        dot = d.get("roof_dot")
+        if dot is not None and self._roof_dot_drag(dot, up=bool(d.get("alt")) or _alt_held(self)):
+            return self._drag_update(x, y)
         bids, mids = self._selection()
         locked = self.project.locked_items() if hasattr(self.project, "locked_items") else (set(), set())
         if set(bids) & set(locked[0]) or set(mids) & set(locked[1]):

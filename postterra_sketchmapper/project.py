@@ -2708,11 +2708,26 @@ class Project(GroupOps):
         return replace(nb, roof=roofs.RoofPiece(roofs.RoofSpec("custom"), lid, F, eave))
 
     def _put_roof(self, b0: Building, nb: Building, checkpoint: bool, note: str = "",
-                  source_textures: dict | None = None) -> Building:
+                  source_textures: dict | None = None, faces: dict | None = None) -> Building:
+        """*faces*: {face of the new roof: the face of the old one it was}, where that is known: its paint goes along."""
         if checkpoint:
             self.checkpoint()
         self.buildings = [nb if b.id == b0.id else b for b in self.buildings]
+        old = self.building_face_textures.get(b0.id, {}) if source_textures is None else source_textures
         self._migrate_face_textures(b0, nb, source_textures=source_textures)
+        if faces and old:
+            slot = dict(self.building_face_textures.get(b0.id, {}))
+            for f, was in faces.items():
+                slot.pop(f"roof_solid:{f}", None)
+                if f"roof_solid:{was}" in old:
+                    slot[f"roof_solid:{f}"] = old[f"roof_solid:{was}"]
+            self.building_face_textures[b0.id] = slot
+            if not slot:
+                self.building_face_textures.pop(b0.id)
+        if old:
+            from .roof_photo import keep_in_place  # the map's photo on it stays in its place
+
+            keep_in_place(self, b0, old, b0.id)
         self._sync_merged_face_textures(b0.id)
         self._rebuild()
         if note:
@@ -2828,6 +2843,20 @@ class Project(GroupOps):
             raise ValueError(f"Building #{b0.id} has no roof piece.")
         piece = b1.roof.with_solid(fn(b1.roof.solid))
         return self._put_roof(b0, replace(b1, roof=piece), checkpoint)
+
+    def move_roof_line(self, bid: int, a, b, delta, checkpoint: bool = True, base=None, add: bool = False) -> Building:
+        """Move a corner (*a* and *b* the same point) or the line from *a* to *b* of building *bid*'s roof by *delta*
+        (x, y, z), whatever type of roof it is: the slopes next to it follow, one that bends is folded, and the roof
+        keeps its thickness, paint, dormers and cuts (roof_points.py). With *add*, a point of a slope that is no corner
+        becomes one. The roof is hand-made then. One undo step; FaceError when it can't go there."""
+        from . import roof_points
+
+        b0, b1 = self._roof_piece(bid, base)
+        piece = roof_points.moved(b1.roof, a, b, delta, add)
+        paint = None if base is None else dict((base.get("face_textures") or {}).get(b0.id, {}))
+        now = self.building_face_textures.get(b0.id, {}) if paint is None else paint
+        return self._put_roof(b0, self._with_roof(b1, piece), checkpoint, source_textures=paint,
+                              faces=roof_points.came_from(b1.roof, piece) if now and b1 is b0 else None)
 
     # ------------------------------------------------------------------ a roof of its own: free or locked (roof_alone.py)
     def _roof_piece(self, bid: int, base=None) -> tuple:
@@ -3638,7 +3667,7 @@ class Project(GroupOps):
         b0 = self._roof_target(bid, base)
         if (b0.roof is not None and ids_of(b0.roof.solid, False) is not None
                 and ids_of(_solid_of(b0), False) is None):
-            return self.roof_face_edit(bid, lambda s: edge_moves.moved(s, ids_of(s), delta), checkpoint, base)
+            return self.move_roof_line(bid, a, b, delta, checkpoint, base)
         return self._face_edit(bid, lambda s: edge_moves.moved(s, ids_of(s), delta), checkpoint, base)
 
     def make_block(self, bid: int):

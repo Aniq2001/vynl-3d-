@@ -144,7 +144,8 @@ class RoofPiece:
         if solid.zones is None and self.solid.zones:
             solid = solid.with_zones(self.solid.zones)
         was = self.spec.from_kind if self.spec.kind == "custom" else self.spec.kind
-        return RoofPiece(replace(self.spec, kind="custom", from_kind=was), solid, self.outline, self.eave)
+        extra = {k: v for k, v in self.spec.extra.items() if k != "net"}  # (roof_points.py: the roof it was)
+        return RoofPiece(replace(self.spec, kind="custom", from_kind=was, extra=extra), solid, self.outline, self.eave)
 
     def to_dict(self) -> dict:
         return {"spec": self.spec.to_dict(), "solid": self.solid.to_dict(),
@@ -493,6 +494,10 @@ def _spec_transformed(spec: RoofSpec, F0: Polygon, F1: Polygon, a) -> RoofSpec:
         spec = replace(spec, extra={**spec.extra, "addons": transform_addons(spec.extra["addons"], a)})
     if spec.extra.get("ends"):
         spec = replace(spec, extra={**spec.extra, "ends": _ends_moved(spec.extra["ends"], m)})
+    if spec.extra.get("net"):  # a roof whose corners were moved by hand (roof_points.py)
+        from .roof_points import kept_net
+
+        spec = replace(spec, extra={**spec.extra, "net": kept_net(spec.extra["net"], a)})
     if abs(sxy - 1.0) > 1e-12 or abs(sz - 1.0) > 1e-12:
         sc = lambda v, k: None if v is None else float(v) * k  # noqa: E731
         spec = replace(spec, rise=sc(spec.rise, sz), overhang=sc(spec.overhang, sxy), shift=spec.shift * sxy,

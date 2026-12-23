@@ -1262,6 +1262,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self.library_panel.retint(name)
         self.view_bar_widget.retint(name)
         self._style_chip()
+        if getattr(self, "update_chip", None) is not None:
+            self.update_chip.apply_theme(name)
         self.glass.restyle()  # the cards' glass: its style, blur and roundness may have changed
         festive.retheme(self)  # snow, lights, snow caps and the star, when the theme has them
         outfit, drawn = self._outfit(), getattr(self, "_drawn_outfit", "")

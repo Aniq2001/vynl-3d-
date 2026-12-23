@@ -22,6 +22,7 @@ SAME = 1e-3  # m: corners this near each other are one
 STEP = 0.021  # m: corners at one place this near in height are one (Solid.from_layers joins them too)
 FLAT = 1e-4  # m: a face whose corners are this near its plane is flat
 UP = 0.05  # a face whose normal points up more than this is on top
+SLANTS = [np.array([[1.0, a], [b, 1.0]]) for a, b in ((0, 0), (0, .3), (0, -.3), (.3, 0), (-.3, 0))]  # Net._folded
 TOO_FAR = "The roof can't go that far there: its faces would pass through each other"
 TOO_LOW = "The roof can't go lower than the top of its walls there"
 TAKEN = "There is a corner of the roof there already"
@@ -196,6 +197,9 @@ class Net:
             p, n = before[m], after[m]
             if abs(width(self.P, p, n, m)) < SAME and width(P, p, n, m) > SAME:
                 faces.append([[p, n, m]])
+        had, has = ({i for face in rows for loop in face for i in loop} for rows in (self.faces, faces))
+        if had - has:
+            raise _Crossed(TOO_FAR)  # (all the faces at a corner would be gone, and the corner too)
         return faces
 
     def _check(self) -> None:
@@ -213,16 +217,25 @@ class Net:
             raise _Crossed(TOO_FAR)
         if _is_flat(self.P[[i for loop in face for i in loop]]):
             return [face]
-        return self._joined(self._outwards(self._triangles(face), set()))
+        ways = [self._outwards(self._triangles(face, m), set()) for m in SLANTS[:1 if sum(map(len, face)) < 5 else 5]]
+        ways = [(self._joined(tris), self._under_it(tris)) for tris in ways]  # the simplest, that changes it least
+        return min(ways, key=lambda w: (len(w[0]), round(w[1], 6)))[0]
 
-    def _triangles(self, face) -> list:
-        """*face* cut into triangles (corner numbers, counter-clockwise)."""
+    def _under_it(self, tris: list) -> float:
+        """The room under the triangles *tris*."""
+        z = self.P[:, 2] - self.P[tris[0][0], 2] if tris else self.P[:, 2]
+        return sum(_area2(*self.P[list(t)]) * float(z[list(t)].sum()) for t in tris) / 6.0
+
+    def _triangles(self, face, slant=((1.0, 0.0), (0.0, 1.0))) -> list:
+        """*face* cut into triangles (corner numbers, counter-clockwise), as they come with it slanted by the 2x2
+        *slant*."""
         if len(face) == 1 and len(face[0]) == 3:
             return [tuple(face[0])]
         ids = [i for loop in face for i in loop]
-        out = []
-        for t in shapely.get_parts(shapely.constrained_delaunay_triangles(self.polygon(face))):
-            row = [ids[int(np.argmin(np.hypot(*(self.P[ids, :2] - xy).T)))] for xy in np.asarray(t.exterior.coords)[:3]]
+        out, Q = [], self.P[ids, :2] @ slant
+        for t in shapely.get_parts(shapely.constrained_delaunay_triangles(shapely.transform(
+                self.polygon(face), lambda xy: xy @ slant))):
+            row = [ids[int(np.argmin(np.hypot(*(Q - xy).T)))] for xy in np.asarray(t.exterior.coords)[:3]]
             row = row if _area2(*self.P[row]) > 0 else row[::-1]
             if len(set(row)) == 3:
                 out.append(tuple(row))
@@ -319,8 +332,12 @@ class Net:
             return net
         raise FaceError(TOO_FAR)
 
-    def with_point(self, p) -> "Net":
-        """The net with one more corner at *p*, on the face there (the last one in P)."""
+    def with_point(self, p) -> tuple:
+        """(the net with one more corner at *p*, on the face there; find's answer for that corner)."""
+        net = self._with_point(p)
+        return net, [k for k, ids in enumerate(net.corners) if len(net.P) - 1 in ids]
+
+    def _with_point(self, p) -> "Net":
         xy = np.asarray(p, float)[:2]
         face = next((f for f in self.faces if self.polygon(f).buffer(-SAME).contains(Point(xy))), None)
         if face is None:
@@ -429,9 +446,41 @@ class Tiers:
         k, corners = corners
         nets = self.nets
         nets[k] = nets[k].moved(corners, delta)
+        return self._with(nets)
+
+    def _with(self, nets) -> "Tiers":
         return Tiers(nets[0], [(net, foot, z) for net, (_n, foot, z) in zip(nets[1:], self.over)])
 
+    def with_point(self, p) -> tuple:
+        """(the roof with one more corner at *p*, on the slope there; find's answer for that corner)."""
+        p, nets = np.asarray(p, float), self.nets
+        for k, net in enumerate(nets):
+            for face in net.faces[:len(net.faces) - (len(self.over) if k == 0 else 0)]:  # (not where another stands)
+                ids = [i for loop in face for i in loop]
+                if net.polygon(face).contains(Point(p[:2])) and abs(_plane(net.P[ids] - [*p[:2], 0.0])[2] - p[2]) < 0.05:
+                    nets[k], corners = net.with_point(p)
+                    return self._with(nets), (k, corners)
+        raise FaceError("Pick a point on the roof.")
+
+    def _check(self) -> None:
+        """The slopes of the lowest stay under the roofs over it."""
+        for net, foot, _z in self.over:
+            unders = [(net.polygon(face), _plane(net.P[ids] - np.column_stack([np.zeros((len(ids), 2)), net.T[ids]])))
+                      for face in net.faces for ids in [[i for loop in face for i in loop]]]
+            if not shapely.union_all([p for p, _ in unders]).buffer(SAME).contains(Polygon(self.low.P[foot, :2])):
+                raise FaceError(TOO_FAR)
+            for face in self.low.faces:
+                p, top = self.low.polygon(face), _plane(self.low.P[[i for loop in face for i in loop]])
+                if set(face[0]) == set(foot):
+                    continue
+                for q, under in unders:
+                    for r in _parts(p.intersection(q)):
+                        xy = np.asarray(r.exterior.coords)
+                        if (xy @ (top - under)[:2] + (top - under)[2]).max() > SAME:
+                            raise FaceError(TOO_FAR)
+
     def solid(self, walls: Polygon, eave: float) -> Solid:
+        self._check()
         out, more = self.low.solid(walls, eave), []
         for net, foot, z in self.over:
             under = Polygon(self.low.P[foot, :2])
@@ -629,20 +678,64 @@ def _parapet(net: Net) -> Net:
     return Net(net.P, net.faces, net.T, ties.values())
 
 
+def _home(piece) -> tuple:
+    """(*piece* set round 0,0 and square to the axes, the 4x4 there, the 4x4 back), or (piece, None, None) when it
+    stands so (roofs.own_frame): the roof is worked on there."""
+    way = roofs.own_frame(piece.outline)
+    if way is None:
+        return piece, None, None
+    there, back = way
+
+    def make():
+        return piece.set_at(roofs.in_own_frame(piece.outline, there), there), there, back
+    return piece.solid.kept(f"roof_home:{_key(piece)}", make)
+
+
+def _key(piece) -> str:
+    return f"{hash(piece.outline.wkb)}:{piece.eave}:{piece.parametric or bool(piece.spec.extra.get('net'))}"
+
+
+def _read(d: dict):
+    return (Tiers if "low" in d else Net).from_dict(d)
+
+
 def net_of(piece):
     """The Net (or Tiers) of *piece* without its dormers and cuts; None for a roof that has none (one shaped by
     Push/Pull so that it isn't a slab): its corners move as those of any solid."""
-    return piece.solid.kept(f"roof_net:{hash(piece.outline.wkb)}:{piece.eave}", lambda: _net_of(piece))
+    def make():
+        home, _there, back = _home(piece)
+        if back is None:
+            try:
+                return _net_of(piece)
+            except (FaceError, shapely.errors.ShapelyError):
+                return None
+        net = net_of(home)
+        return None if net is None else net.transformed(back)
+    return piece.solid.kept(f"roof_net:{_key(piece)}", make)
+
+
+def _is_net_of(net, piece, s=None) -> bool:
+    """Whether *net* makes the roof *s* again on *piece*'s walls (None: whether it makes one there)."""
+    try:
+        again = net.solid(piece.outline, piece.eave)
+    except FaceError:
+        return False
+    if s is None:
+        return True
+    lo, hi = (np.abs(f(again.vertices, axis=0) - f(s.vertices, axis=0)).max() for f in (np.min, np.max))
+    return bool(max(lo, hi) < 0.1 and abs(again.volume() - s.volume()) < 0.04 * s.volume())
 
 
 def _net_of(piece):
-    kept = piece.spec.extra.get("net")
-    if kept:
-        net = (Tiers if "low" in kept else Net).from_dict(kept)
-        V = piece.solid.vertices
-        if all(np.linalg.norm(V - p, axis=1).min() < SAME for p in net.P):
-            return net
     s = piece.solid
+    if piece.spec.extra.get("net"):
+        net = _read(piece.spec.extra["net"])
+        for n in net.nets if isinstance(net, Tiers) else [net]:
+            n.P[:, :2] = roofs.evened(n.P[:, :2])
+        plain = not s.zones and not piece.spec.extra.get("addons")
+        if all(np.linalg.norm(s.vertices - p, axis=1).min() < SAME for p in net.P) and _is_net_of(
+                net, piece, s if plain else None):
+            return net  # (a wall pushed out under it can make it another roof)
     if piece.parametric:
         plain = {k: v for k, v in piece.spec.extra.items() if k != "addons"}
         try:
@@ -658,12 +751,7 @@ def _net_of(piece):
         return None
     if piece.spec.kind == "flat" and piece.spec.parapet:
         net = _parapet(net)
-    try:  # is it the same roof when it is made again?
-        again = net.solid(piece.outline, piece.eave)
-    except FaceError:
-        return None
-    lo, hi = (np.abs(f(again.vertices, axis=0) - f(s.vertices, axis=0)).max() for f in (np.min, np.max))
-    return net if max(lo, hi) < 0.1 and abs(again.volume() - s.volume()) < 0.04 * s.volume() else None
+    return net if _is_net_of(net, piece, s) else None
 
 
 def kept_net(d: dict, a) -> dict | None:
@@ -671,7 +759,7 @@ def kept_net(d: dict, a) -> dict | None:
     a = np.asarray(a, float)
     if np.abs(a[2, :2]).max() > 1e-9 or np.abs(a[:2, 2]).max() > 1e-9 or a[2, 2] <= 0:
         return None
-    return (Tiers if "low" in d else Net).from_dict(d).transformed(a).to_dict()
+    return _read(d).transformed(a).to_dict()
 
 
 def came_from(old, new) -> dict:
@@ -751,21 +839,60 @@ def moved(piece, a, b, delta, add: bool = False):
     """*piece* with its corner at *a* (*b* the same point) or its line from *a* to *b* moved by *delta*; with *add*, a
     point *a* that is no corner yet becomes one. FaceError when it can't go there."""
     a, b, delta = (np.asarray(v, float) for v in (a, b, delta))
+    home, there, back = _home(piece)
+    if there is not None:
+        a, b, delta = (*(there[:3, :3] @ v + there[:3, 3] for v in (a, b)), there[:3, :3] @ delta)
+    try:
+        out = _moved(home, a, b, delta, add)
+    except shapely.errors.ShapelyError:
+        raise FaceError(TOO_FAR) from None
+    if back is not None:
+        out = replace(out.transformed(back), outline=piece.outline, eave=piece.eave)
+    if out.spec.extra.get("net"):  # (known already: it need not be read from the solid again)
+        out.solid.kept(f"roof_net:{_key(out)}", lambda: _read(out.spec.extra["net"]))
+    return out
+
+
+def _moved(piece, a, b, delta, add: bool):
     net = net_of(piece)
     if net is not None:
-        corners = net.find(a, b)
-        if corners is None and add and isinstance(net, Net):
-            net = net.with_point(a)
-            corners = [k for k, ids in enumerate(net.corners) if len(net.P) - 1 in ids]
+        now, corners = net, net.find(a, b)
+        if corners is None and add:
+            now, corners = net.with_point(a)
         if corners is not None:
-            return _from_net(piece, net.moved(corners, delta) if np.any(delta) else net)
+            return _from_net(piece, net, now.moved(corners, delta) if np.any(delta) else now)
     ids = sorted({i for p in (a, b) for i in _column(piece.solid, p, piece.spec.thickness)})
     if not ids:
         raise FaceError("Pick a corner or a line of the roof.")
     return piece.with_solid(edge_moves.moved(piece.solid, ids, delta))
 
 
-def _from_net(piece, net):
+def _carried(zones, old, new) -> list:
+    """The shapes cut into the slopes of the net *old* (Solid.zones) on those of *new*: at the same place seen from
+    above, up or down with the slope there."""
+    def there(net, xy):
+        """[plane] at *xy*, of each net of a roof."""
+        nets = net.nets if isinstance(net, Tiers) else [net]
+        return [next((_plane(n.P[[i for loop in face for i in loop]]) for face in n.faces
+                      if n.polygon(face).contains(Point(xy))), None) for n in nets]
+
+    out = []
+    for zone in zones:
+        q = np.asarray(zone.outline, float)
+        if zone.normal[2] > UP:
+            mid = np.asarray(Polygon(q[:, :2]).representative_point().coords[0])
+            on = q[0, 2] - float(zone.normal[:2] @ (mid - q[0, :2])) / float(zone.normal[2])
+            for was, now in zip(there(old, mid), there(new, mid)):
+                if was is not None and now is not None and abs(float(was @ (*mid, 1.0)) - on) < 0.05:
+                    n = np.array([-now[0], -now[1], 1.0])
+                    q = np.column_stack([q[:, :2], q[:, :2] @ now[:2] + now[2]])
+                    zone = replace(zone, outline=q, normal=n / np.linalg.norm(n))
+                    break
+        out.append(zone)
+    return out
+
+
+def _from_net(piece, was, net):
     from . import wallcut
 
     spec = piece.spec
@@ -775,5 +902,5 @@ def _from_net(piece, net):
     spec = replace(spec, kind="custom", from_kind=spec.from_kind if spec.kind == "custom" else spec.kind, extra=extra)
     s = net.solid(piece.outline, piece.eave)
     if piece.solid.zones:
-        s = wallcut.recut(s, piece.solid.zones, floor=-math.inf)[0]
+        s = wallcut.recut(s, _carried(piece.solid.zones, was, net), floor=-math.inf)[0]
     return roofs.apply_addons(replace(piece, spec=spec, solid=s))

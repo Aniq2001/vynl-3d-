@@ -617,7 +617,11 @@ class Solid:
                          for loop in self.faces[f]]
                 polys.append(Polygon(rings[0], rings[1:]))
             new = []
-            for part in _polygons(shapely.union_all(polys), 1e-12):
+            try:
+                joined = shapely.union_all(polys)
+            except shapely.errors.GEOSException:  # (one a hair wide folds over itself)
+                joined = shapely.union_all(shapely.make_valid(polys))
+            for part in _polygons(joined, 1e-12):
                 part = orient(part, 1.0)
                 loops = []
                 for ring in [part.exterior, *part.interiors]:

@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from shapely.geometry import Polygon, box
 
+from postterra_sketchmapper import edge_moves
 from postterra_sketchmapper import roof_points as rp
 from postterra_sketchmapper import roofs
 from postterra_sketchmapper.project import Project, SurfaceTexture
@@ -45,8 +46,9 @@ def test_every_corner_and_line_of_every_type_of_roof_goes_up(kind, plan):
     points, lines = rp.handles(piece)
     assert len(points) >= 4 and len(lines) >= 4
     for a, b in [(p, p) for p in points] + lines:
-        out = rp.moved(piece, a, b, UP)
-        assert _has(out.solid, a + UP) and _has(out.solid, b + UP), (kind, a, b)
+        up = np.array(UP) * (0.5 if kind == "multi_tier" else 1.0)  # (more, and it goes through the roof above it)
+        out = rp.moved(piece, a, b, up)
+        assert _has(out.solid, a + up) and _has(out.solid, b + up), (kind, a, b)
         assert out.solid.is_closed() and out.solid.volume() > piece.solid.volume()
 
 
@@ -286,3 +288,144 @@ def test_a_roof_changed_by_push_pull_still_has_its_corners_moved():
         except FaceError:
             pass
     assert moved == len(points)
+
+
+# ---------------------------------------------------------------------------- turned houses, at the map's coordinates
+def _turned(deg, far):
+    t, m = np.radians(deg), np.eye(4)
+    m[:2, :2], m[:2, 3] = [[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]], (far, far * 0.6)
+    return m
+
+
+@pytest.mark.parametrize("far", [0.0, 3e5], ids=["near", "far"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_turned_house_has_the_same_dots_and_moves(kind, far):
+    piece = _roof(kind)
+    points, lines = rp.handles(piece)
+    p = _top(piece)[0]
+    for deg in (7.0, 50.0, 110.2, 163.0, 343.0):
+        m = _turned(deg, far)
+        there = piece.transformed(m)
+        got, edges = rp.handles(there)
+        assert (len(got), len(edges)) == (len(points), len(lines)), (kind, deg)
+        at = m[:3, :3] @ p + m[:3, 3]
+        for way in ((0.0, 0.0, 0.35), (0.4, 0.3, 0.0)):
+            want = rp.moved(piece, p, p, way).solid
+            out = rp.moved(there, at, at, m[:3, :3] @ np.array(way)).solid
+            assert out.is_closed() and out.volume() == pytest.approx(want.volume(), abs=0.01), (kind, deg, way)
+            assert len(out.faces) == len(want.faces), (kind, deg, way)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_every_roof_can_be_built_on_a_turned_house(kind):
+    want = _roof(kind).solid.volume()
+    for deg in (7.0, 34.0, 97.0, 343.0):
+        for far in (0.0, 3e5):
+            m = _turned(deg, far)
+            plan = Polygon([m[:2, :2] @ q + m[:2, 3] for q in np.array(HOUSE.exterior.coords)[:-1]])
+            s = _roof(kind, plan).solid
+            assert s.is_closed() and s.volume() == pytest.approx(want, abs=0.01), (kind, deg, far)
+
+
+# ---------------------------------------------------------------------------- what the reviews found
+def _crossings(s):
+    V, F, own = s.triangles()
+    T = V[F]
+    lo, hi = T.min(axis=1), T.max(axis=1)
+    i, j = np.nonzero(((lo[:, None] <= hi[None]) & (hi[:, None] >= lo[None])).all(axis=2))
+    k = (i < j) & (np.asarray(own)[i] != np.asarray(own)[j])
+    a, b = edge_moves._cross(T[i[k]], T[j[k]])
+    return int((~edge_moves._on_edges(s, (a + b) / 2)).sum()) if len(a) else 0
+
+
+def test_the_lower_roof_of_a_multi_tier_does_not_go_through_the_one_above_it():
+    piece = _roof("multi_tier")
+    points, lines = rp.handles(piece)
+    done = refused = 0
+    for a, b in [(p, p) for p in points] + lines:
+        for way in ((0, 0, 0.4), (0, 0, 0.6), (0, 0, 1.0), (-0.8, 0.5, 0)):
+            try:
+                out = rp.moved(piece, a, b, way)
+            except FaceError:
+                refused += 1
+                continue
+            done += 1
+            assert _crossings(out.solid) == 0, (a, b, way)
+    assert done > 60 and refused > 10
+
+
+def test_a_moved_corner_never_vanishes():
+    piece = _roof("mansard", ELL)
+    points, lines = rp.handles(piece)
+    done = 0
+    for a, b in [(p, p) for p in points] + lines:
+        for way in ((-1.61, -1.61, 0), (-2.09, -2.09, 0), (1.6, 1.6, 0), (1.6, -1.6, 0)):
+            try:
+                out = rp.moved(piece, a, b, way)
+            except FaceError:
+                continue
+            done += 1
+            assert _has(out.solid, a + way) and _has(out.solid, b + way), (a, b, way)
+    assert done > 20
+
+
+@pytest.mark.parametrize("kind", ["hip", "gable"])
+def test_a_roof_light_stays_in_its_slope_when_the_ridge_goes_up(kind):
+    prj, bid = _project(kind)
+    s = prj.building(bid).roof.solid
+    f = min(range(len(s.faces)), key=lambda g: s.normal(g)[1] + 9 * (s.normal(g)[2] < 0.1))
+    n, o = s.normal(f), s.vertices[s.faces[f][0][0]]
+    at = [(x, y, o[2] - (n[0] * (x - o[0]) + n[1] * (y - o[1])) / n[2]) for x, y in (
+        (5.4, 1.4), (6.6, 1.4), (6.6, 2.6), (5.4, 2.6))]
+    prj.cut_shape(bid, np.mean(at, axis=0), n, at, -0.1)
+    assert len(prj.building(bid).roof.solid.zones) == 1
+    for up in (0.15, 0.5, 1.0):
+        r = prj.move_roof_line(bid, *_top(prj.building(bid).roof, 2), (0, 0, up)).roof
+        assert len(r.solid.zones) == 1 and r.solid.is_closed() and prj.last_roof_note == ""
+        z = r.solid.zones[0]
+        assert np.allclose(np.sort(z.outline[:, 0]), [5.4, 5.4, 6.6, 6.6])
+        assert r.solid.face_at(z.outline.mean(axis=0) - 0.1 * z.normal, z.normal) is not None  # its bottom
+
+
+def test_a_roof_light_that_can_not_stay_is_told(monkeypatch):
+    from postterra_sketchmapper import wallcut
+
+    prj, bid = _project("gable")
+    s = prj.building(bid).roof.solid
+    f = min(range(len(s.faces)), key=lambda g: s.normal(g)[1] + 9 * (s.normal(g)[2] < 0.1))
+    c = s.vertices[[i for loop in s.faces[f] for i in loop]].mean(axis=0)
+    n = s.normal(f)
+    along, up = np.array([1.0, 0.0, 0.0]), np.cross(n, [1.0, 0.0, 0.0])
+    prj.cut_shape(bid, c, n, [c - along - up, c + along - up, c + along + up, c - along + up], -0.1)
+    monkeypatch.setattr(wallcut, "recut", lambda s, zones, floor=None: (s.with_zones(()), 0, len(zones)))
+    prj.move_roof_line(bid, *_top(prj.building(bid).roof, 2), (0, 0, 0.3))
+    assert prj.last_roof_note == roofs.CUT_LOST
+
+
+def test_a_gable_wall_pushed_out_stays_when_a_corner_is_moved_after():
+    prj, bid = _project("gable", locked=True)
+    prj.move_roof_line(bid, *_top(prj.building(bid).roof, 2), (0, 0, 0.3))
+    prj.push_pull_face(bid, (12.0, 4.0, 3.0), (1.0, 0.0, 0.0), 1.5)
+    before = prj.building(bid).roof.solid
+    assert before.vertices[:, 0].max() > 13.0
+    p = _top(prj.building(bid).roof)[0]
+    after = prj.move_roof_line(bid, p, p, (0.0, 0.0, 0.001)).roof.solid
+    assert after.volume() == pytest.approx(before.volume(), abs=0.1)
+
+
+@pytest.mark.parametrize("kind", ["mansard", "multi_tier"])
+def test_a_locked_roof_can_still_be_moved_after_a_wall_push(kind):
+    prj, bid = _project(kind, locked=True)
+    p = _top(prj.building(bid).roof)[0]
+    prj.move_roof_line(bid, p, p, (0, 0, 0.3))
+    prj.push_pull_face(bid, (12.0, 4.0, 3.0), (1.0, 0.0, 0.0), 0.8)
+    piece = prj.building(bid).roof
+    points, lines = rp.handles(piece)
+    done = 0
+    for a, b in [(p, p) for p in points] + lines:
+        try:
+            rp.moved(piece, a, b, (0, 0, 0.4))
+            done += 1
+        except FaceError:
+            pass
+    assert done > 0.8 * (len(points) + len(lines))

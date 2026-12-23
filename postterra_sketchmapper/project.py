@@ -2501,7 +2501,7 @@ class Project(GroupOps):
                         from . import roofs
 
                         F, eave = roofs.walls_top(nb.solid, nb.polygon, nb.roof_z, near=(_b0.roof.outline, _b0.roof.eave))
-                        return replace(_b0.roof, solid=_rs, outline=F, eave=eave)
+                        return replace(_b0.roof.with_solid(_rs), outline=F, eave=eave)
         if checkpoint:
             self.checkpoint()
         seg = shapely.LineString([p, q])
@@ -2849,13 +2849,14 @@ class Project(GroupOps):
         (x, y, z), whatever type of roof it is: the slopes next to it follow, one that bends is folded, and the roof
         keeps its thickness, paint, dormers and cuts (roof_points.py). With *add*, a point of a slope that is no corner
         becomes one. The roof is hand-made then. One undo step; FaceError when it can't go there."""
-        from . import roof_points
+        from . import roof_points, roofs
 
         b0, b1 = self._roof_piece(bid, base)
         piece = roof_points.moved(b1.roof, a, b, delta, add)
         paint = None if base is None else dict((base.get("face_textures") or {}).get(b0.id, {}))
         now = self.building_face_textures.get(b0.id, {}) if paint is None else paint
-        return self._put_roof(b0, self._with_roof(b1, piece), checkpoint, source_textures=paint,
+        lost = len(b1.roof.solid.zones or ()) - len(piece.solid.zones or ())
+        return self._put_roof(b0, self._with_roof(b1, piece), checkpoint, roofs.CUT_LOST if lost > 0 else "", paint,
                               faces=roof_points.came_from(b1.roof, piece) if now and b1 is b0 else None)
 
     # ------------------------------------------------------------------ a roof of its own: free or locked (roof_alone.py)
@@ -3356,7 +3357,7 @@ class Project(GroupOps):
         F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z, near=(b0.roof.outline, b0.roof.eave))
         rs = self.pushed_face(b0.roof.solid, roof_point, normal, distance)
         src_ft = base.get("face_textures", {}).get(b0.id) if base else None
-        return self._put_roof(b0, replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave)), checkpoint,
+        return self._put_roof(b0, replace(nb, roof=replace(b0.roof.with_solid(rs), outline=F, eave=eave)), checkpoint,
                               source_textures=src_ft)
 
     @staticmethod
@@ -3426,7 +3427,7 @@ class Project(GroupOps):
                     nb = _with_solid(b0, walls)
                     F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z, near=(b0.roof.outline, b0.roof.eave))
                     rs = self.pushed_face(b0.roof.solid, rpt, rn, distance)
-                    nb = replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave))
+                    nb = replace(nb, roof=replace(b0.roof.with_solid(rs), outline=F, eave=eave))
                     bm = extrude_buildings([nb])
                     return bm.vertices, bm.faces, bm.kinds, roofs.whole(nb)
             walls = self.pushed_face(_solid_of(b0), point, normal, distance, soft, copy)
@@ -3447,7 +3448,7 @@ class Project(GroupOps):
             nb = _with_solid(b0, walls)
             F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z, near=(b0.roof.outline, b0.roof.eave))
             rs = self.pushed_face(b0.roof.solid, point, n, distance)
-            nb = replace(nb, roof=replace(b0.roof, solid=rs, outline=F, eave=eave))
+            nb = replace(nb, roof=replace(b0.roof.with_solid(rs), outline=F, eave=eave))
         bm = extrude_buildings([nb])
         return bm.vertices, bm.faces, bm.kinds, roofs.whole(nb)
 

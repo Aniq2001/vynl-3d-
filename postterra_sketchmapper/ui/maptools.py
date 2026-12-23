@@ -1147,6 +1147,8 @@ class MapTools:
             extra = f" ({what[ext](result)})" if ext in what and result else ""
             self.statusBar().showMessage(f"Saved {path}{extra}")
             self.cmd_bar.log(f"Exported {Path(path).name}{extra}")
+            if hasattr(self, "_pet_react"):
+                self._pet_react("export")
 
         self.run_task("Exporting for maps…", lambda: prj.export_map(path, overwrite=overwrite), done)
 

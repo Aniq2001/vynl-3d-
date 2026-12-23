@@ -473,6 +473,8 @@ class RoofManualTools:
             except Exception:
                 pass
         self._roof_bar_update()
+        if hasattr(self, "_pet_react"):
+            self._pet_react("roof")
 
     # ------------------------------------------------------------------ 1. Draw Wing ("wing")
     def _manual_wing_spec(self, pts, eave_z: float, **overrides) -> roof_manual.ManualRoofWingSpec:

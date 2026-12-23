@@ -888,7 +888,10 @@ class AnimationTools:
         finally:
             self._set_camera(orig_camera)
 
-        return export_frames_to_media(frames, out_path, fps=rate, loop=tl.settings.loop)
+        out = export_frames_to_media(frames, out_path, fps=rate, loop=tl.settings.loop)
+        if out is not None and hasattr(self, "_pet_react"):
+            self._pet_react("export")
+        return out
 
     def open_export_walkthrough_dialog(self) -> int | None:
         """Open the Export Walkthrough Animation dialog."""

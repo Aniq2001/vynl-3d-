@@ -1041,6 +1041,9 @@ class SheetsWindow(SheetMenus, SheetPicking, SheetCanvas, QtWidgets.QDialog):
             return None
         self._remember_folder(path)
         self._warn([f"Wrote {path}"] + warnings)  # every sheet's warnings, each after its sheet's name
+        parent = self.parent()
+        if parent is not None and hasattr(parent, "_pet_react"):
+            parent._pet_react("export")
         return path
 
     def export_pdf(self):

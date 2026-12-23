@@ -83,6 +83,8 @@ def save_as(win, path, ext: str | None = None) -> None:
     def saved(_result=None):
         win.statusBar().showMessage(f"Saved {path}")
         win.cmd_bar.log(f"Saved {name}")
+        if ext != ".ptsm" and hasattr(win, "_pet_react"):
+            win._pet_react("export")
 
     if ext == ".ptsm":  # straight away, as before: the project mustn't change while it is written
         from .safe_save import backup_path

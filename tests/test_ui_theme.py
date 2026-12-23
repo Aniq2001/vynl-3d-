@@ -130,16 +130,17 @@ def test_the_contrast_stylesheet_adds_bold_text_thick_borders_and_a_yellow_focus
     assert ":focus" in qss and "2px solid #ffd400" in qss
 
 
-def test_hidden_line_edges_are_light_on_the_dark_and_high_contrast_views():
+def test_hidden_line_edges_are_black_and_wire_edges_stay_readable_on_dark_views():
     from types import SimpleNamespace
 
     from postterra_sketchmapper.ui.sketchtools import SketchTools
 
-    def edge(theme):
-        return SketchTools._edge_colour_hex(SimpleNamespace(face_style="hidden", theme_name=theme), "#123456")
+    def edge(style, theme_name):
+        return SketchTools._edge_colour_hex(SimpleNamespace(face_style=style, theme_name=theme_name), "#123456")
 
-    assert edge("dark") == edge("contrast") == "#e6e8eb"
-    assert edge("light") == "#1f2328"
+    assert edge("hidden", "light") == edge("hidden", "dark") == edge("hidden", "contrast") == "#000000"
+    assert edge("wire", "dark") == edge("wire", "contrast") == "#e6e8eb"
+    assert edge("wire", "light") == "#000000"
 
 
 def test_high_contrast_is_the_theme_the_app_starts_with_after_it_was_chosen():

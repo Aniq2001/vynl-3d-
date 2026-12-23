@@ -508,8 +508,10 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             actor.GetProperty().SetOpacity(0.45)
 
     def _edge_colour_hex(self, default):
-        if self.face_style in ("hidden", "wire"):
-            return "#e6e8eb" if self.theme_name != "light" else "#1f2328"
+        if self.face_style == "hidden":
+            return "#000000"
+        if self.face_style == "wire":
+            return "#e6e8eb" if self.theme_name != "light" else "#000000"
         return default
 
     def _render_style_edges(self):

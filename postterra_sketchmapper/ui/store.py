@@ -217,6 +217,8 @@ def set_rail_place(place: str) -> None:
 
 PET_KINDS = ("cat", "dog", "penguin", "waifu", "wolf")
 PET_DOCKS = ("status", "window")
+PET_SIZES = ("small", "medium", "large")
+PET_HATS = ("none", "hardhat", "crown", "bow", "shades")
 _UNSET = object()
 
 
@@ -237,7 +239,8 @@ def _parse_pet_pos(raw) -> list[int] | None:
 
 def pet() -> dict:
     """The pet (Customize theme… › Extras): {"on": off unless switched on, "kind": cat, dog, penguin, waifu or wolf},
-    plus optional placement keys ("dock": "window", "pos": [x, y]) when dragged away from the status row.
+    plus optional placement keys ("dock": "window", "pos": [x, y]) when dragged away from the status row,
+    and optional customization keys ("size": "small"|"large", "hat": "hardhat"|"crown"|"bow"|"shades") when non-default.
     One setting for the whole app, not per theme."""
     s = settings()
     kind = str(s.value("pet/kind", "cat"))
@@ -250,12 +253,27 @@ def pet() -> dict:
     if dock == "window" and pos is not None:
         out["dock"] = "window"
         out["pos"] = pos
+    size = str(s.value("pet/size", "") or "")
+    if size in PET_SIZES and size != "medium":
+        out["size"] = size
+    hat = str(s.value("pet/hat", "") or "")
+    if hat in PET_HATS and hat != "none":
+        out["hat"] = hat
     return out
 
 
-def set_pet(on: bool | None = None, kind: str | None = None, *, dock=_UNSET, pos=_UNSET) -> None:
-    """Keep the pet switch, kind, and optional placement (dock="status"|"window", pos=(x, y)|None).
-    Unknown kinds or invalid placements are ignored; leaving dock/pos omitted preserves the saved placement."""
+def set_pet(
+    on: bool | None = None,
+    kind: str | None = None,
+    *,
+    dock=_UNSET,
+    pos=_UNSET,
+    size=_UNSET,
+    hat=_UNSET,
+) -> None:
+    """Keep the pet switch, kind, optional placement (dock="status"|"window", pos=(x, y)|None),
+    and optional customization (size="small"|"medium"|"large", hat="none"|"hardhat"|"crown"|"bow"|"shades").
+    Unknown values are ignored; omitted optional kwargs preserve existing saved values."""
     s = settings()
     if on is not None:
         s.setValue("pet/on", bool(on))
@@ -269,6 +287,16 @@ def set_pet(on: bool | None = None, kind: str | None = None, *, dock=_UNSET, pos
         elif parsed is not None and dock in (_UNSET, None, "window"):
             s.setValue("pet/dock", "window")
             s.setValue("pet/pos", f"{parsed[0]},{parsed[1]}")
+    if size is not _UNSET:
+        if size is None or size == "medium":
+            s.remove("pet/size")
+        elif size in PET_SIZES:
+            s.setValue("pet/size", size)
+    if hat is not _UNSET:
+        if hat is None or hat == "none":
+            s.remove("pet/hat")
+        elif hat in PET_HATS:
+            s.setValue("pet/hat", hat)
     s.sync()
 
 

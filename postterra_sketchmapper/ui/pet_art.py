@@ -1260,14 +1260,260 @@ def _wolf(p, pose, t, blink, look, happy, dark):
     _wolf_head(p, c, hx, hy, blink, look, happy or hop)
 
 
+# ---------------------------------------------------------------------------------------------- hats & accessories
+HATS = ("none", "hardhat", "crown", "bow", "shades")
+EMOTES = ("heart", "note", "star", "huh", "focus", "sparkle")
+
+
+def _rot_pt(x: float, y: float, ox: float, oy: float, deg: float) -> tuple[float, float]:
+    rad = math.radians(deg)
+    ca, sa = math.cos(rad), math.sin(rad)
+    dx, dy = x - ox, y - oy
+    return ox + dx * ca - dy * sa, oy + dx * sa + dy * ca
+
+
+def _head_anchor(kind: str, pose: str, t: float) -> tuple[float, float, float, float, tuple[float, float], tuple[float, float] | None]:
+    """Return (crown_x, crown_y, tilt_deg, scale, eye_l, eye_r) in 32x24 pet unit coords."""
+    if kind == "cat":
+        if pose == "sleep":
+            return (22.6, 13.7, 4.0, 0.88, (21.4, 17.4), (24.2, 17.4))
+        if pose in ("walk", "run"):
+            phase = t * (17.0 if pose == "run" else 9.0)
+            bob = 0.35 * math.sin(phase * 2.0)
+            return (24.0, 5.7 + bob, 2.0, 0.92, (23.1, 10.0 + bob), (26.1, 10.0 + bob))
+        if pose == "play":
+            return (23.4, 10.3, 10.0, 0.92, (22.5, 14.6), (25.5, 14.6))
+        return (20.6, 4.3, 0.0, 1.0, (19.2, 9.0), (22.6, 9.0))
+
+    if kind == "dog":
+        if pose == "sleep":
+            return (23.2, 14.9, 4.0, 0.88, (22.4, 18.0), (25.0, 18.0))
+        if pose in ("walk", "run"):
+            phase = t * (17.0 if pose == "run" else 9.0)
+            bob = 0.35 * math.sin(phase * 2.0)
+            return (23.0, 4.7 + bob, 2.0, 0.96, (22.4, 8.7 + bob), (25.2, 8.7 + bob))
+        if pose == "play":
+            return (23.2, 10.5, 10.0, 0.95, (22.6, 14.5), (25.4, 14.5))
+        return (20.0, 4.5, 0.0, 1.0, (19.4, 8.5), (22.2, 8.5))
+
+    if kind == "penguin":
+        if pose == "run":
+            return (25.6, 13.9, 6.0, 0.84, (27.4, 17.0), None)
+        if pose == "walk":
+            tilt = 9.0 * math.sin(t * 8.0)
+        else:
+            tilt = {"sleep": 6.0, "play": 7.0 * math.sin(t * 9.0)}.get(pose, 3.0 * math.sin(t * 1.4))
+        squash = 0.9 if pose == "sleep" else 1.0
+        cy_top = 23.0 - (23.0 - 4.3) * squash
+        cy_eye = 23.0 - (23.0 - 7.7) * squash
+        cx_t, cy_t = _rot_pt(16.0, cy_top, 16.0, 23.0, tilt)
+        ex, ey = _rot_pt(19.4, cy_eye, 16.0, 23.0, tilt)
+        return (cx_t, cy_t, tilt, 0.94, (ex, ey), None)
+
+    if kind == "waifu":
+        if pose == "sleep":
+            nod = 0.2 * math.sin(t * 1.6)
+            hx, hy = 15.8, 12.8 + nod
+            tilt = 8.0 + 1.2 * math.sin(t * 1.6)
+            cx_t, cy_t = _rot_pt(hx - 0.3, hy - 6.8, hx, hy + 3.8, tilt)
+            e1 = _rot_pt(hx - 1.72, hy + 1.1, hx, hy + 3.8, tilt)
+            e2 = _rot_pt(hx + 2.20, hy + 1.1, hx, hy + 3.8, tilt)
+            return (cx_t, cy_t, tilt - 12.0, 0.90, e1, e2)
+        if pose == "play":
+            hx, hy = 14.0, 10.55
+            return (hx - 0.3, hy - 6.6, -6.0, 0.92, (hx - 1.72, hy + 1.1), (hx + 2.20, hy + 1.1))
+        if pose in ("walk", "run"):
+            run = pose == "run"
+            phase = t * (17.0 if run else 9.0)
+            bob = (0.45 if run else 0.26) * abs(math.sin(phase))
+            hx, hy = 16.0, 10.55 - bob
+            cx, cy = hx - 0.3, hy - 6.6
+            e1, e2 = (hx - 1.72, hy + 1.1), (hx + 2.20, hy + 1.1)
+            tilt = -7.0
+            if run:
+                cx, cy = _rot_pt(cx, cy, 16.0, 24.0, 8.5)
+                e1 = _rot_pt(e1[0], e1[1], 16.0, 24.0, 8.5)
+                e2 = _rot_pt(e2[0], e2[1], 16.0, 24.0, 8.5)
+                tilt += 8.5
+            return (cx, cy, tilt, 0.92, e1, e2)
+        if pose == "hop":
+            hx, hy = 16.0, 10.55 - 0.72
+            return (hx - 0.3, hy - 6.6, -5.0, 0.92, (hx - 1.72, hy + 1.1), (hx + 2.20, hy + 1.1))
+        hx, hy = 16.0, 10.55
+        return (hx - 0.3, hy - 6.6, -8.0, 0.92, (hx - 1.72, hy + 1.1), (hx + 2.20, hy + 1.1))
+
+    # wolf
+    if pose == "sleep":
+        nod = 0.28 * math.sin(t * 1.6)
+        hx, hy = 16.8, 12.2 + nod
+        cx_t, cy_t = _rot_pt(hx, hy - 4.5, hx, hy + 4.0, 9.0)
+        e1 = _rot_pt(hx - 1.45, hy + 1.05, hx, hy + 4.0, 9.0)
+        e2 = _rot_pt(hx + 2.35, hy + 1.05, hx, hy + 4.0, 9.0)
+        return (cx_t, cy_t, 9.0, 0.92, e1, e2)
+    if pose in ("play", "bow"):
+        hx, hy = 16.4, 11.6 + 0.22 * math.sin(t * 9.0)
+        cx_t, cy_t = _rot_pt(hx, hy - 4.6, hx, hy + 3.8, 6.0)
+        e1 = _rot_pt(hx - 1.45, hy + 1.05, hx, hy + 3.8, 6.0)
+        e2 = _rot_pt(hx + 2.35, hy + 1.05, hx, hy + 3.8, 6.0)
+        return (cx_t, cy_t, 6.0, 0.94, e1, e2)
+    if pose in ("walk", "run"):
+        run = pose == "run"
+        phase = t * (17.0 if run else 9.0)
+        bob = (0.55 if run else 0.32) * abs(math.sin(phase))
+        hx, hy = 17.0, 9.9 - bob
+        cx, cy = hx, hy - 4.6
+        e1, e2 = (hx - 1.45, hy + 1.05), (hx + 2.35, hy + 1.05)
+        tilt = 0.0
+        if run:
+            cx, cy = _rot_pt(cx, cy, 17.2, 24.0, 9.0)
+            e1 = _rot_pt(e1[0], e1[1], 17.2, 24.0, 9.0)
+            e2 = _rot_pt(e2[0], e2[1], 17.2, 24.0, 9.0)
+            tilt = 9.0
+        return (cx, cy, tilt, 0.95, e1, e2)
+    if pose == "happy":
+        bounce = 0.45 * abs(math.sin(t * 7.0))
+        tilt = 4.0 * math.sin(t * 7.0)
+        hx, hy = 17.0, 9.9 - bounce
+        cx_t, cy_t = _rot_pt(hx, hy - 4.6, 17.0, 23.6, tilt)
+        e1 = _rot_pt(hx - 1.45, hy + 1.05, 17.0, 23.6, tilt)
+        e2 = _rot_pt(hx + 2.35, hy + 1.05, 17.0, 23.6, tilt)
+        return (cx_t, cy_t, tilt, 0.95, e1, e2)
+    hx, hy = 17.0, 9.9
+    return (hx, hy - 4.6, 0.0, 0.95, (hx - 1.45, hy + 1.05), (hx + 2.35, hy + 1.05))
+
+
+def _paint_hat(p: QtGui.QPainter, kind: str, draw_pose: str, t: float, dark: bool, hat: str) -> None:
+    if not hat or hat == "none" or hat not in HATS:
+        return
+    cx, cy, tilt, scale, eye_l, eye_r = _head_anchor(kind, draw_pose, t)
+    outline = "#3a280a" if not dark else "#221808"
+
+    if hat == "shades":
+        p.save()
+        if eye_r is None:
+            # Side-profile sleek wrap shades (penguin)
+            ex, ey = eye_l
+            p.translate(ex, ey)
+            p.rotate(tilt)
+            lens = QtGui.QPainterPath()
+            lens.addRoundedRect(QtCore.QRectF(-2.2, -1.25, 4.1, 2.35), 0.9, 0.9)
+            p.setBrush(QtGui.QColor("#1c2330"))
+            p.setPen(_pen("#0e131b", 0.55))
+            p.drawPath(lens)
+            # side temple arm
+            p.setPen(_pen("#101520", 0.65))
+            p.drawLine(QPointF(-2.2, -0.35), QPointF(-4.2, -0.65))
+            # lens highlight
+            p.setPen(_pen("#7cc8ff", 0.45))
+            p.drawLine(QPointF(-1.1, -0.6), QPointF(0.2, 0.45))
+        else:
+            mx = (eye_l[0] + eye_r[0]) * 0.5
+            my = (eye_l[1] + eye_r[1]) * 0.5
+            sep = max(2.2, math.hypot(eye_r[0] - eye_l[0], eye_r[1] - eye_l[1]))
+            ang = math.degrees(math.atan2(eye_r[1] - eye_l[1], eye_r[0] - eye_l[0]))
+            p.translate(mx, my)
+            p.rotate(ang)
+            lw = max(1.9, sep * 0.62)
+            lh = max(1.8, lw * 0.78)
+            gap = max(0.35, sep - lw)
+            # bridge + temples
+            p.setPen(_pen("#111620", 0.62))
+            p.setBrush(Qt.NoBrush)
+            p.drawLine(QPointF(-gap * 0.5, -lh * 0.2), QPointF(gap * 0.5, -lh * 0.2))
+            p.drawLine(QPointF(-sep * 0.5 - lw * 0.5, -lh * 0.25), QPointF(-sep * 0.5 - lw * 0.72, -lh * 0.45))
+            for sx in (-sep * 0.5, sep * 0.5):
+                lens = QtGui.QPainterPath()
+                lens.addRoundedRect(QtCore.QRectF(sx - lw * 0.5, -lh * 0.5, lw, lh), 0.75, 0.75)
+                p.setBrush(QtGui.QColor("#1b2230"))
+                p.setPen(_pen("#0d1118", 0.52))
+                p.drawPath(lens)
+                p.setPen(_pen("#78c5ff", 0.40))
+                p.drawLine(QPointF(sx - lw * 0.22, -lh * 0.24), QPointF(sx + lw * 0.12, lh * 0.18))
+        p.restore()
+        return
+
+    p.save()
+    p.translate(cx, cy)
+    p.rotate(tilt)
+    p.scale(scale, scale)
+
+    if hat == "hardhat":
+        # Classic yellow architect / construction safety helmet with top crest & forward brim
+        dome = QtGui.QPainterPath(QPointF(-4.2, 0.4))
+        dome.cubicTo(QPointF(-4.4, -3.5), QPointF(-1.6, -4.7), QPointF(0.2, -4.7))
+        dome.cubicTo(QPointF(2.4, -4.7), QPointF(4.3, -3.3), QPointF(4.3, 0.4))
+        dome.closeSubpath()
+        grad = QtGui.QLinearGradient(QPointF(-4.0, -4.7), QPointF(4.0, 0.8))
+        grad.setColorAt(0.0, QtGui.QColor("#ffe36e"))
+        grad.setColorAt(0.45, QtGui.QColor("#f5c224"))
+        grad.setColorAt(1.0, QtGui.QColor("#d49412"))
+        _wfill(p, dome, grad, outline, 0.62)
+        # Center crest rib
+        rib = QtGui.QPainterPath()
+        rib.addRoundedRect(QtCore.QRectF(-0.95, -5.0, 1.9, 4.4), 0.65, 0.65)
+        _wfill(p, rib, "#ffd84d", outline, 0.48)
+        # Forward brim
+        brim = QtGui.QPainterPath()
+        brim.addRoundedRect(QtCore.QRectF(-4.8, -0.25, 10.6, 1.35), 0.65, 0.65)
+        _wfill(p, brim, "#e6ac17", outline, 0.56)
+        # Specular shine
+        p.setPen(_pen("#fff7c2", 0.55))
+        p.setBrush(Qt.NoBrush)
+        shine = QtGui.QPainterPath(QPointF(-2.9, -2.5))
+        shine.quadTo(QPointF(-2.0, -3.6), QPointF(-1.2, -3.8))
+        p.drawPath(shine)
+    elif hat == "crown":
+        # Golden royal crown with three peaks and tiny jewel dots
+        crown = _poly(
+            (-3.4, 0.4), (-4.0, -3.4), (-1.8, -1.6), (0.0, -4.4),
+            (1.8, -1.6), (4.0, -3.4), (3.4, 0.4),
+        )
+        grad = QtGui.QLinearGradient(QPointF(-3.5, -4.4), QPointF(3.5, 0.5))
+        grad.setColorAt(0.0, QtGui.QColor("#fff099"))
+        grad.setColorAt(0.5, QtGui.QColor("#f6c436"))
+        grad.setColorAt(1.0, QtGui.QColor("#cc8e14"))
+        _wfill(p, crown, grad, "#6b4706", 0.58)
+        # Gem dots
+        p.setPen(Qt.NoPen)
+        for gx, gy, col in ((0.0, -1.1, "#e84868"), (-2.0, -0.7, "#4596f5"), (2.0, -0.7, "#4596f5")):
+            p.setBrush(QtGui.QColor(col))
+            p.drawEllipse(QPointF(gx, gy), 0.55, 0.55)
+        # Crown tips pearls
+        p.setBrush(QtGui.QColor("#fff8cf"))
+        for px, py in ((-4.0, -3.5), (0.0, -4.5), (4.0, -3.5)):
+            p.drawEllipse(QPointF(px, py), 0.46, 0.46)
+    elif hat == "bow":
+        # Cute rosy ribbon bow with two plump loops and center knot
+        left_loop = QtGui.QPainterPath(QPointF(-0.4, -0.8))
+        left_loop.cubicTo(QPointF(-3.8, -3.4), QPointF(-4.6, 0.4), QPointF(-0.4, -0.1))
+        left_loop.closeSubpath()
+        right_loop = QtGui.QPainterPath(QPointF(0.4, -0.8))
+        right_loop.cubicTo(QPointF(3.8, -3.4), QPointF(4.6, 0.4), QPointF(0.4, -0.1))
+        right_loop.closeSubpath()
+        _wfill(p, left_loop, "#f26696", "#7a1f41", 0.55)
+        _wfill(p, right_loop, "#f26696", "#7a1f41", 0.55)
+        # Inner highlights
+        p.setPen(_pen("#ffbad2", 0.42))
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(QPointF(-2.5, -1.4), QPointF(-1.5, -0.8))
+        p.drawLine(QPointF(2.5, -1.4), QPointF(1.5, -0.8))
+        # Center knot
+        _wfill(p, _ellipse(0.0, -0.55, 0.95, 0.85), "#ff89b0", "#7a1f41", 0.52)
+
+    p.restore()
+
+
 # ---------------------------------------------------------------------------------------------- the one entry
 def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, pose: str, t: float = 0.0, facing: int = 1,
-          blink: bool = False, look: float = 0.0, dark: bool = False, happy: bool = False) -> None:
+          blink: bool = False, look: float = 0.0, dark: bool = False, happy: bool = False,
+          hat: str = "none", trick_p: float = 0.0, petted: bool = False) -> None:
     """Draw the *kind* pet ("cat", "dog", "penguin", "waifu", "wolf") in *pose* ("sit", "walk", "run", "play", "bow",
-    "sleep", "hop", "happy"; a penguin runs on its belly) standing on the bottom
+    "sleep", "hop", "happy", "eat", "trick", "watch", "surprised"; a penguin runs on its belly) standing on the bottom
     of *rect*, centred across it and as large as it fits. *t*: the animation time (tail, legs, breathing); *facing*:
     1 right, -1 left; *blink*: eyes shut a moment; *look*: -1..1, the eyes turned back .. forward; *dark*: a dark
-    backdrop (the penguin's, the waifu's and Wolf Chibi's outlines lighten); *happy*: just played with (smiling eyes, a dog's tongue and fast wag)."""
+    backdrop (the penguin's, the waifu's and Wolf Chibi's outlines lighten); *happy*: just played with (smiling eyes,
+    a dog's tongue and fast wag); *hat*: optional accessory ("none", "hardhat", "crown", "bow", "shades");
+    *trick_p*: 0..1 progress during signature trick; *petted*: vigorous happy head-rub wiggle."""
     s = min(rect.width() / UNIT_W, rect.height() / UNIT_H)
     p.save()
     try:
@@ -1277,16 +1523,345 @@ def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, pose: str, t: float
         if facing < 0:
             p.translate(UNIT_W, 0)
             p.scale(-1, 1)
+
+        draw_pose = pose
+        draw_happy = happy or petted
+        draw_blink = blink
+        draw_look = look
+        extra_sparkles: list[tuple[float, float, float, str]] = []
+
+        if petted:
+            wiggle = 3.8 * math.sin(t * 22.0)
+            squash = 1.0 + 0.045 * math.sin(t * 18.0)
+            p.translate(16.0, 23.6)
+            p.rotate(wiggle)
+            p.scale(1.0 / squash, squash)
+            p.translate(-16.0, -23.6)
+
+        if pose == "eat":
+            # Rhythmic munching bob leaning forward toward treat
+            chew = abs(math.sin(t * 11.0))
+            draw_pose = "sit"
+            draw_happy = True
+            draw_look = 0.85
+            p.translate(18.0, 23.6)
+            p.rotate(5.5 + 4.5 * chew)
+            p.translate(-18.0, -23.6 + 0.6 * chew)
+        elif pose == "watch":
+            # Focused curious posture while watching a long task
+            draw_pose = "sit"
+            draw_happy = False
+            draw_blink = False
+            draw_look = 0.7 if abs(look) < 0.15 else look
+            breathe = 0.25 * math.sin(t * 3.0)
+            p.translate(16.5, 23.6)
+            p.rotate(3.5 + 1.0 * math.sin(t * 2.2))
+            p.translate(-16.5, -23.6 - breathe)
+        elif pose == "surprised":
+            # Cute startled head-tilt / glance on undo
+            draw_pose = "sit"
+            draw_happy = False
+            draw_blink = False
+            p.translate(16.0, 23.6)
+            p.rotate(-9.5)
+            p.translate(-16.0, -24.8)
+        elif pose == "trick":
+            u = trick_p if trick_p > 0.0 else ((t % 1.4) / 1.4)
+            u = max(0.0, min(1.0, u))
+            draw_happy = True
+            draw_blink = False
+            if kind == "cat":
+                # Playful stretch -> airborne 360 mini-flip -> proud landing
+                if u < 0.24:
+                    draw_pose = "play"
+                elif u < 0.80:
+                    f = (u - 0.24) / 0.56
+                    draw_pose = "hop"
+                    lift = math.sin(math.pi * f) * 5.2
+                    p.translate(16.0, 14.5 - lift)
+                    p.rotate(-360.0 * f)
+                    p.translate(-16.0, -14.5)
+                else:
+                    f = (u - 0.80) / 0.20
+                    draw_pose = "sit"
+                    sq = 1.0 - 0.08 * math.sin(math.pi * f)
+                    p.translate(16.0, 23.6)
+                    p.scale(1.0 / sq, sq)
+                    p.translate(-16.0, -23.6)
+                extra_sparkles.append((26.5, 5.5, 1.4, "#ffd95e"))
+            elif kind == "dog":
+                # Joyful energetic barrel-spin / roll
+                draw_pose = "play" if u < 0.18 else "sit"
+                lift = math.sin(math.pi * u) * 3.2
+                p.translate(16.0, 15.5 - lift)
+                p.rotate(360.0 * u)
+                p.translate(-16.0, -15.5)
+                extra_sparkles.append((27.0, 6.0, 1.35, "#ffd95e"))
+            elif kind == "penguin":
+                # Joyful belly-slide into celebratory flipper-flap hop
+                if u < 0.62:
+                    draw_pose = "run"
+                    slide_x = 2.2 * math.sin(u / 0.62 * math.pi * 2.0)
+                    tilt = -6.0 * math.sin(u / 0.62 * math.pi * 2.0)
+                    p.translate(16.0 + slide_x, 21.0)
+                    p.rotate(tilt)
+                    p.translate(-16.0, -21.0)
+                else:
+                    f = (u - 0.62) / 0.38
+                    draw_pose = "play"
+                    lift = math.sin(math.pi * f) * 3.2
+                    p.translate(0.0, -lift)
+                extra_sparkles.append((26.5, 7.0, 1.3, "#7cd6ff"))
+            elif kind == "waifu":
+                # Graceful chibi twirl + cheerful wave
+                if u < 0.62:
+                    f = u / 0.62
+                    draw_pose = "sit"
+                    cx_spin = 16.0
+                    sx = math.cos(2.0 * math.pi * f)
+                    if abs(sx) < 0.16:
+                        sx = math.copysign(0.16, sx if sx != 0.0 else 1.0)
+                    lift = math.sin(math.pi * f) * 2.0
+                    p.translate(cx_spin, 23.6 - lift)
+                    p.scale(sx, 1.0)
+                    p.translate(-cx_spin, -23.6)
+                else:
+                    draw_pose = "hop"
+                    sway = 5.5 * math.sin((u - 0.62) * 26.0)
+                    p.translate(16.0, 23.6)
+                    p.rotate(sway)
+                    p.translate(-16.0, -23.6)
+                extra_sparkles.append((7.0, 5.0, 1.35, "#ff9ec2"))
+                extra_sparkles.append((25.5, 4.5, 1.25, "#7cd6ff"))
+            else:
+                # Wolf Chibi: adorable ear-perk & mini-howl!
+                draw_pose = "happy"
+                perk = math.sin(math.pi * u)
+                p.translate(16.8, 23.6 - 1.6 * perk)
+                p.rotate(-14.0 * perk)
+                p.translate(-16.8, -23.6)
+                extra_sparkles.append((26.2, 5.2, 1.3, "#ffd95e"))
+
         if kind == "dog":
-            _dog(p, pose, t, blink, look, happy)
+            _dog(p, draw_pose, t, draw_blink, draw_look, draw_happy)
         elif kind == "penguin":
-            _penguin(p, pose, t, blink, look, happy, dark)
+            _penguin(p, draw_pose, t, draw_blink, draw_look, draw_happy, dark)
         elif kind == "waifu":
-            _waifu(p, pose, t, blink, look, happy, dark)
+            _waifu(p, draw_pose, t, draw_blink, draw_look, draw_happy, dark)
         elif kind == "wolf":
-            _wolf(p, pose, t, blink, look, happy, dark)
+            _wolf(p, draw_pose, t, draw_blink, draw_look, draw_happy, dark)
         else:
-            _cat(p, pose, t, blink, look, happy)
+            _cat(p, draw_pose, t, draw_blink, draw_look, draw_happy)
+
+        _paint_hat(p, kind, draw_pose, t, dark, hat)
+
+        for sx, sy, sr, glow in extra_sparkles:
+            _waifu_sparkle(p, sx, sy, sr, "#ffffff", glow)
+    finally:
+        p.restore()
+
+
+def paint_treat(p: QtGui.QPainter, kind: str, centre: QPointF, size: float, bite: float = 0.0, alpha: float = 1.0) -> None:
+    """Species-matched treat (*cat*: fish, *dog*: bone, *penguin*: frosty fish/ice-pop, *waifu*: cake snack,
+    *wolf*: meat drumstick), *size* pixels across, shrinking gently as *bite* progresses 0..1 with animated crumbs."""
+    p.save()
+    try:
+        p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        p.setOpacity(p.opacity() * max(0.0, min(1.0, alpha)))
+        b = max(0.0, min(1.0, bite))
+        rem = max(0.28, 1.0 - 0.65 * b)
+        r = size * 0.5 * rem
+        lw = max(0.75, size * 0.085)
+
+        p.save()
+        p.translate(centre)
+        if kind == "cat":
+            # Cute plump silver-blue fish
+            body = QtGui.QPainterPath(QPointF(-r * 0.85, 0.0))
+            body.cubicTo(QPointF(-r * 0.3, -r * 0.72), QPointF(r * 0.65, -r * 0.65), QPointF(r * 0.95, 0.0))
+            body.cubicTo(QPointF(r * 0.65, r * 0.65), QPointF(-r * 0.3, r * 0.72), QPointF(-r * 0.85, 0.0))
+            tail = _poly((-r * 0.75, 0.0), (-r * 1.25, -r * 0.55), (-r * 1.25, r * 0.55))
+            p.setBrush(QtGui.QColor("#78b4d8"))
+            p.setPen(_pen("#2b5675", lw))
+            p.drawPath(tail)
+            p.drawPath(body)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QtGui.QColor("#dff2fc"))
+            p.drawEllipse(QPointF(r * 0.1, r * 0.16), r * 0.55, r * 0.24)
+            p.setBrush(QtGui.QColor("#1e2e3d"))
+            p.drawEllipse(QPointF(r * 0.52, -r * 0.14), max(0.6, r * 0.14), max(0.6, r * 0.14))
+        elif kind == "dog":
+            # Classic creamy dog bone
+            bone = QtGui.QPainterPath()
+            bone.addRoundedRect(QtCore.QRectF(-r * 0.85, -r * 0.26, r * 1.7, r * 0.52), r * 0.2, r * 0.2)
+            for sx in (-r * 0.82, r * 0.82):
+                for sy in (-r * 0.26, r * 0.26):
+                    bone = bone.united(_ellipse(sx, sy, r * 0.32, r * 0.32))
+            p.setBrush(QtGui.QColor("#faf2e1"))
+            p.setPen(_pen("#7c5c39", lw))
+            p.drawPath(bone)
+        elif kind == "penguin":
+            # Frosty cyan fish/ice-pop treat on tiny stick
+            p.setPen(_pen("#9c6d3e", max(0.8, r * 0.26)))
+            p.drawLine(QPointF(-r * 1.15, 0.0), QPointF(-r * 0.45, 0.0))
+            pop = QtGui.QPainterPath()
+            pop.addRoundedRect(QtCore.QRectF(-r * 0.55, -r * 0.58, r * 1.55, r * 1.16), r * 0.48, r * 0.48)
+            p.setBrush(QtGui.QColor("#5ed0f5"))
+            p.setPen(_pen("#1f6e96", lw))
+            p.drawPath(pop)
+            p.setPen(_pen("#e8fbff", max(0.6, lw * 0.85)))
+            p.drawLine(QPointF(-r * 0.2, -r * 0.22), QPointF(r * 0.65, -r * 0.22))
+        elif kind == "waifu":
+            # Cute strawberry shortcake slice
+            cake = _poly((-r * 0.85, r * 0.55), (r * 0.85, r * 0.55), (r * 0.85, -r * 0.25), (-r * 0.55, -r * 0.45))
+            p.setBrush(QtGui.QColor("#fff4e3"))
+            p.setPen(_pen("#8c4a5c", lw))
+            p.drawPath(cake)
+            # Pink frosting stripe & top cream
+            p.setPen(Qt.NoPen)
+            p.setBrush(QtGui.QColor("#ff99b4"))
+            p.drawRect(QtCore.QRectF(-r * 0.72, r * 0.04, r * 1.46, r * 0.22))
+            # Strawberry on top
+            p.setBrush(QtGui.QColor("#e83858"))
+            p.setPen(_pen("#7a1b2e", max(0.55, lw * 0.7)))
+            p.drawEllipse(QPointF(r * 0.1, -r * 0.58), r * 0.36, r * 0.38)
+        else:
+            # Wolf: savory roasted meat drumstick
+            bone = QtGui.QPainterPath()
+            bone.addRoundedRect(QtCore.QRectF(-r * 1.05, -r * 0.18, r * 0.85, r * 0.36), r * 0.16, r * 0.16)
+            bone = bone.united(_ellipse(-r * 1.05, -r * 0.17, r * 0.24, r * 0.24)).united(
+                _ellipse(-r * 1.05, r * 0.17, r * 0.24, r * 0.24))
+            p.setBrush(QtGui.QColor("#fbf6ec"))
+            p.setPen(_pen("#6e3b14", lw))
+            p.drawPath(bone)
+            meat = QtGui.QPainterPath(QPointF(-r * 0.30, 0.0))
+            meat.cubicTo(QPointF(-r * 0.10, -r * 0.68), QPointF(r * 0.90, -r * 0.85), QPointF(r * 1.05, 0.0))
+            meat.cubicTo(QPointF(r * 0.90, r * 0.85), QPointF(-r * 0.10, r * 0.68), QPointF(-r * 0.30, 0.0))
+            meat.closeSubpath()
+            p.setBrush(QtGui.QColor("#d97c2b"))
+            p.drawPath(meat)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QtGui.QColor("#ffe3a0"))
+            p.drawEllipse(QPointF(r * 0.38, -r * 0.24), r * 0.26, r * 0.14)
+        p.restore()
+
+        # Animated munch crumbs when being eaten
+        if b > 0.05:
+            crumb_col = {
+                "cat": "#9ad0ee",
+                "dog": "#f3e3c3",
+                "penguin": "#9ce8ff",
+                "waifu": "#ff9eb8",
+                "wolf": "#e59a45",
+            }.get(kind, "#f2c46d")
+            p.setPen(Qt.NoPen)
+            p.setBrush(QtGui.QColor(crumb_col))
+            for k in range(3):
+                phase = (b * 4.5 + k * 0.33) % 1.0
+                cx_c = centre.x() + (k - 1) * size * 0.28 + math.sin(phase * math.pi * 2.0) * 1.2
+                cy_c = centre.y() - size * (0.25 + 0.55 * phase)
+                cr = max(0.8, size * 0.09 * (1.0 - 0.5 * phase))
+                p.drawEllipse(QPointF(cx_c, cy_c), cr, cr)
+    finally:
+        p.restore()
+
+
+def paint_emote(p: QtGui.QPainter, kind: str, centre: QPointF, size: float, alpha: float = 1.0, dark: bool = False) -> None:
+    """Crisp painter-drawn mini emote bubble ("heart", "note", "star", "huh", "focus", "sparkle") floating above the pet."""
+    a = max(0.0, min(1.0, alpha))
+    if a <= 0.01:
+        return
+    p.save()
+    try:
+        p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        p.setOpacity(p.opacity() * a)
+        bw = size * 1.45
+        bh = size * 1.15
+        x0, y0 = centre.x() - bw * 0.5, centre.y() - bh * 0.5
+
+        # Clean pill bubble with small bottom pointer
+        bg = QtGui.QColor("#232a36" if dark else "#ffffff")
+        bg.setAlpha(232)
+        border = QtGui.QColor("#596880" if dark else "#cfd8e3")
+        bubble = QtGui.QPainterPath()
+        bubble.addRoundedRect(QtCore.QRectF(x0, y0, bw, bh), bh * 0.42, bh * 0.42)
+        tail = _poly(
+            (centre.x() - size * 0.16, y0 + bh - 0.5),
+            (centre.x() + size * 0.16, y0 + bh - 0.5),
+            (centre.x(), y0 + bh + size * 0.24),
+        )
+        p.setBrush(bg)
+        p.setPen(QtGui.QPen(border, max(0.8, size * 0.09)))
+        p.drawPath(bubble.united(tail))
+
+        cx, cy = centre.x(), centre.y()
+        s = size * 0.36
+        if kind == "heart":
+            paint_heart(p, QPointF(cx, cy), size * 0.72, 1.0)
+        elif kind == "star":
+            star = QtGui.QPainterPath()
+            for i in range(10):
+                rad = s * 1.15 if i % 2 == 0 else s * 0.48
+                ang = -math.pi / 2.0 + i * math.pi / 5.0
+                pt = QPointF(cx + rad * math.cos(ang), cy + rad * math.sin(ang))
+                if i == 0:
+                    star.moveTo(pt)
+                else:
+                    star.lineTo(pt)
+            star.closeSubpath()
+            p.setBrush(QtGui.QColor("#f5b82e"))
+            p.setPen(_pen("#b37909", max(0.6, size * 0.07)))
+            p.drawPath(star)
+        elif kind == "sparkle":
+            spark = QtGui.QPainterPath()
+            for i in range(8):
+                rad = s * 1.2 if i % 2 == 0 else s * 0.34
+                ang = -math.pi / 2.0 + i * math.pi / 4.0
+                pt = QPointF(cx + rad * math.cos(ang), cy + rad * math.sin(ang))
+                if i == 0:
+                    spark.moveTo(pt)
+                else:
+                    spark.lineTo(pt)
+            spark.closeSubpath()
+            p.setBrush(QtGui.QColor("#55c2ff" if dark else "#3aa6f5"))
+            p.setPen(_pen("#2275c2", max(0.55, size * 0.06)))
+            p.drawPath(spark)
+        elif kind == "note":
+            col = "#7db5ff" if dark else "#3d7ef0"
+            p.setBrush(QtGui.QColor(col))
+            p.setPen(Qt.NoPen)
+            p.drawEllipse(QPointF(cx - s * 0.38, cy + s * 0.48), s * 0.42, s * 0.32)
+            p.setPen(_pen(col, max(1.0, size * 0.12)))
+            p.setBrush(Qt.NoBrush)
+            p.drawLine(QPointF(cx - s * 0.04, cy + s * 0.42), QPointF(cx - s * 0.04, cy - s * 0.72))
+            flag = QtGui.QPainterPath(QPointF(cx - s * 0.04, cy - s * 0.72))
+            flag.quadTo(QPointF(cx + s * 0.78, cy - s * 0.45), QPointF(cx + s * 0.56, cy + s * 0.08))
+            p.drawPath(flag)
+        elif kind == "huh":
+            col = "#ff9662" if dark else "#e05a2b"
+            p.setPen(_pen(col, max(1.0, size * 0.12)))
+            p.setBrush(Qt.NoBrush)
+            # '?' on left
+            q = QtGui.QPainterPath(QPointF(cx - s * 0.82, cy - s * 0.42))
+            q.cubicTo(QPointF(cx - s * 0.82, cy - s * 0.92), QPointF(cx - s * 0.05, cy - s * 0.92),
+                      QPointF(cx - s * 0.05, cy - s * 0.42))
+            q.quadTo(QPointF(cx - s * 0.05, cy - s * 0.08), QPointF(cx - s * 0.42, cy + s * 0.05))
+            q.lineTo(QPointF(cx - s * 0.42, cy + s * 0.25))
+            p.drawPath(q)
+            # '!' on right
+            p.drawLine(QPointF(cx + s * 0.48, cy - s * 0.78), QPointF(cx + s * 0.48, cy + s * 0.22))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QtGui.QColor(col))
+            p.drawEllipse(QPointF(cx - s * 0.42, cy + s * 0.62), max(0.7, s * 0.16), max(0.7, s * 0.16))
+            p.drawEllipse(QPointF(cx + s * 0.48, cy + s * 0.62), max(0.7, s * 0.16), max(0.7, s * 0.16))
+        else:
+            # "focus": three crisp ellipsis dots
+            col = "#c2d2e8" if dark else "#4c6280"
+            p.setPen(Qt.NoPen)
+            p.setBrush(QtGui.QColor(col))
+            dr = max(0.85, s * 0.26)
+            for k in (-1, 0, 1):
+                p.drawEllipse(QPointF(cx + k * s * 0.72, cy), dr, dr)
     finally:
         p.restore()
 

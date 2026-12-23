@@ -238,11 +238,13 @@ def test_falling_feathers_is_an_extra(qapp):
 
 
 def test_extras_has_the_pet_switch_and_choice(qapp):
+    from postterra_sketchmapper.ui import pet
+
     s, _applied, layouts = _studio()
     box = s.findChild(QtWidgets.QCheckBox, "layout_pet")
     kind = s.findChild(QtWidgets.QComboBox, "layout_pet_kind")
     assert box is not None and kind is not None and not box.isChecked()  # off by default
-    assert [kind.itemText(i) for i in range(kind.count())] == ["Cat", "Dog", "Penguin", "Waifu", "Wolf Chibi"]
+    assert [kind.itemText(i) for i in range(kind.count())] == [label for _, label in pet.KINDS]
     box.setChecked(True)
     assert layouts[-1] == {"pet": True}
     kind.setCurrentIndex(kind.findData("penguin"))

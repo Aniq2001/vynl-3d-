@@ -28,7 +28,14 @@ from PySide6.QtCore import Qt
 from . import motion, pet_art, store
 from . import theme as th
 
-KINDS = [("cat", "Cat"), ("dog", "Dog"), ("penguin", "Penguin"), ("waifu", "Waifu"), ("wolf", "Wolf Chibi")]
+KINDS = [
+    ("cat", "Cat"),
+    ("dog", "Dog"),
+    ("penguin", "Penguin"),
+    ("waifu", "Waifu"),
+    ("wolf", "Wolf Chibi"),
+    *pet_art.EXTRA_KINDS,
+]
 SIZES = [("small", "Small (0.8x)", 0.8), ("medium", "Medium (1.0x)", 1.0), ("large", "Large (1.3x)", 1.3)]
 SIZE_SCALES = {k: scale for k, _, scale in SIZES}
 HATS = [
@@ -54,7 +61,14 @@ FLOAT_PATROL_STEP = 4
 FLOAT_PATROL_MARGIN = 2
 WALK_SPEED = 22.0  # px a second
 FLOAT_WALK_SPEED = 17.0  # gentle floating patrol speed (px a second)
-RUN_SPEED = {"cat": 50.0, "dog": 54.0, "penguin": 60.0, "waifu": 48.0, "wolf": 52.0}  # chasing the toy (the penguin slides)
+RUN_SPEED = {
+    "cat": 50.0,
+    "dog": 54.0,
+    "penguin": 60.0,
+    "waifu": 48.0,
+    "wolf": 52.0,
+    **pet_art.EXTRA_RUN_SPEED,
+}  # chasing the toy (the penguin slides)
 WALK_PX = (60.0, 350.0)  # how far one stroll goes
 SIT_S = (2.5, 6.0)
 NAP_AFTER_S = (35.0, 55.0)  # awake this long, it naps ...

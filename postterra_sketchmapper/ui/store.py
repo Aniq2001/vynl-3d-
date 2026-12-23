@@ -215,7 +215,28 @@ def set_rail_place(place: str) -> None:
     set_bar_place("rail", place)
 
 
-PET_KINDS = ("cat", "dog", "penguin", "waifu", "wolf")
+PET_KINDS = (
+    "cat",
+    "dog",
+    "penguin",
+    "waifu",
+    "wolf",
+    "capybara",
+    "red_panda",
+    "bunny",
+    "fox",
+    "hamster",
+    "axolotl",
+    "neko",
+    "kitsune",
+    "khubaib",
+    "hornbill",
+    "orangutan",
+    "sun_bear",
+    "baby_dragon",
+    "drone",
+    "slime",
+)
 PET_DOCKS = ("status", "window")
 PET_SIZES = ("small", "medium", "large")
 PET_HATS = ("none", "hardhat", "crown", "bow", "shades")

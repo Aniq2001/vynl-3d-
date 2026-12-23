@@ -18,6 +18,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from .. import cad
+from .. import depth_order
 from .. import group_tags
 from .. import line_erase
 from ..cad import CadInputError
@@ -1407,8 +1408,9 @@ class CadTools:
                 lo, hi = kb.view_bounds(m, outfit)  # round the costume Khubaib wears in the view
                 boxes += _box_edges(np.asarray(lo) - 0.05, np.asarray(hi) + 0.05)
         if boxes:
-            self.plotter.add_mesh(_lines(boxes), color=self.view_style.highlight, line_width=2.5, pickable=False,
-                                  name="model_highlight", reset_camera=False, lighting=False)
+            actor = self.plotter.add_mesh(_lines(boxes), color=self.view_style.highlight, line_width=2.5,
+                                          pickable=False, name="model_highlight", reset_camera=False, lighting=False)
+            depth_order.line_on_face(actor, chosen=True)
         if hasattr(self, "render_group_marks"):
             self.render_group_marks()
         self.plotter.render()

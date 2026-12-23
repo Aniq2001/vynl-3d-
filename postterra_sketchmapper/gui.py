@@ -409,7 +409,7 @@ def lines_mesh(polylines) -> pv.PolyData:
     return pv.PolyData(np.vstack(pts), lines=np.concatenate(cells))
 
 
-def saved_lines_mesh(lines, theme: str = "dark", default=(255, 210, 31)) -> pv.PolyData:
+def saved_lines_mesh(lines, theme: str = "dark", default=(0, 0, 0)) -> pv.PolyData:
     """Polylines from a CloudCompare file, closed ones closed, each in its saved colour
     (very light colours are darkened on the light theme so they stay visible)."""
     polys, colors = [], []
@@ -1287,6 +1287,10 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             self.compare.set_background(QtGui.QColor(vs.sky_bottom).getRgbF()[:3],
                                         QtGui.QColor(vs.sky_top).getRgbF()[:3])
             self.compare.rebuild()
+        self._render_style_edges()
+        self._render_back_edges()
+        if getattr(self, "selected_models", None):
+            self._render_model_highlight()
         self.render_outlines()
 
     # ------------------------------------------------------------------ festive themes follow the calendar

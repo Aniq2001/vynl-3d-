@@ -113,13 +113,13 @@ class SelectMove:
         """gui._on_left_press (Select): a press on something already selected may become a move of the selection."""
         if self.click_mode != "select" or getattr(self, "is_presenting", False):
             return False
-        if getattr(self, "_size_boxes", None) and self._size_box_at(x, y) is not None:
-            return False  # a press on a size box is for typing the size (ui/sizeboxes.py), not for moving
         bids, mids = self._selection()
         if not bids and not mids:
             return False
         dot = self._roof_dot_at(x, y, press=True)  # a corner or a line of the selected roof (ui/roofdots.py)
-        if dot is not None:
+        if dot is None and getattr(self, "_size_boxes", None) and self._size_box_at(x, y) is not None:
+            return False  # a press on a size box is for typing the size (ui/sizeboxes.py), not for moving
+        if dot is not None:  # (also under a size box: a click there still types the size)
             self._drag = {"kind": "selmove", "press": (x, y), "pos": dot[2], "alt": _alt_held(self), "roof_dot": dot}
             return True
         hit = self._model_hit(x, y)

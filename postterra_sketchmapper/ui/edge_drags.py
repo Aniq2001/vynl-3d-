@@ -82,8 +82,10 @@ class EdgeDrags:
         ground = self._edge_on_ground(d)
         if not ground and lz > 1e-3 and size > 1e-6:
             away = abs(float(m @ up)) / (size * lz)
-            steep = ROOF_STEEP if d.get("roof") else STEEP
-            if away > np.cos(np.radians(UP_DEGREES)) and abs(float(np.asarray(ray)[2])) < steep:
+            down, steep = np.asarray(ray), STEEP
+            if d.get("roof"):  # how the view looks, not this ray: both ends of a ridge go the same way
+                down, steep = ren.GetActiveCamera().GetDirectionOfProjection(), ROOF_STEEP
+            if away > np.cos(np.radians(UP_DEGREES)) and abs(float(down[2])) < steep:
                 return "z"
         p = self._plane_point_n(o, ray, at, (0.0, 0.0, 1.0))
         if p is None or float(np.linalg.norm(p - at)) > FAR:

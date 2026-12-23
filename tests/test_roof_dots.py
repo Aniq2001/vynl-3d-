@@ -117,6 +117,77 @@ def test_a_ridges_end_is_put_where_the_photo_has_it(win, mode):
     assert _roof(win).spec.kind == "hip"
 
 
+def test_both_ends_of_a_ridge_slide_level_from_above(win):
+    """The end further off is looked at less steeply: it went up instead."""
+    away = np.array([1.5, 1.0, 0.0])  # straight up the screen
+    for k in (0, 1):
+        p = _ends(win)[k]
+        _drag(win, p, p + away)
+        assert _has(win, p + away)
+        win.project.undo()
+        win._after_model_change()
+
+
+@pytest.fixture
+def square(win):
+    """A nearly square house, 35 x 36 m: its ridge is 1 m long, and the size labels are about there."""
+    b = win.project.add_building(box(100, 0, 135, 36), 6.0)
+    win.project.set_roof(b.id, RoofSpec("hip"))
+    win._after_model_change()
+    win.bid = b.id
+    _look(win, (100, -16, 65), to=(117, 17, 7))
+    win.select_roof(b.id)
+    return win
+
+
+@pytest.mark.parametrize("mode", ["select", "movebld"])
+def test_both_ends_of_a_short_ridge_are_dragged_one_after_the_other(square, mode):
+    """The second drag did nothing: the "height" label lay on the dot and took the press."""
+    win = square
+    win.set_mode(mode)
+    south, north = sorted(sorted(rp.handles(_roof(win))[0], key=lambda p: -p[2])[:2], key=lambda p: p[1])
+    for p, q in ((south, (108.5, 15.0, south[2])), (north, (122.5, 22.0, north[2]))):
+        _drag(win, p, q)
+        if mode == "movebld":  # (in Move it follows the mouse until the next click)
+            _event(win, "LeftButtonPressEvent", _px(win, q))
+            _event(win, "LeftButtonReleaseEvent", _px(win, q))
+    assert _has(win, (108.5, 15.0, south[2])) and _has(win, (122.5, 22.0, north[2]))
+
+
+def test_a_size_label_over_the_ridge_gives_way_to_a_drag_only(win):
+    """Wherever the label is: a click on it is for typing the size."""
+    a, b = _ends(win)
+    label = next(s for s in win._size_boxes if s.kind == "roof_height")
+    win._size_boxes = [label := label._replace(point=b.copy())]
+    x, y = (int(round(v)) for v in _px(win, b))
+    assert win._size_box_at(x, y) is label
+    win.click_at(x, y)
+    assert win._size_edit is not None and win._size_edit[1] is label
+    win._close_size_box()
+    _drag(win, b, b + (1.5, 1.0, 0.0))
+    assert _has(win, b + (1.5, 1.0, 0.0))
+
+
+@pytest.mark.parametrize("kind", ["hip", "gable", "pyramid", "mansard", "gambrel", "shed", "dutch_gable"])
+def test_the_ridges_label_is_not_written_on_the_ridge(win, kind):
+    """It hid the ridge in the photo, and the dots at its ends."""
+    win.project.set_roof(win.bid, RoofSpec(kind))
+    win._after_model_change()
+    win.select_roof(win.bid)
+    for _hand_made in range(2):
+        for at in (FROM_ABOVE, FROM_THE_SIDE, (12.0, 7.0, 70.0)):
+            _look(win, at)
+            points, lines = rp.handles(_roof(win))
+            boxes = [r for s, r in win._size_box_rects() if s.kind == "roof_height"]
+            top = max(p[2] for p in points)
+            on = [p for p in points if p[2] > top - .1]
+            on += [a + t * (b - a) for a, b in lines for t in (.25, .5, .75) if min(a[2], b[2]) > top - .1]
+            (x0, y0, x1, y1), = boxes
+            assert not any(x0 <= x <= x1 and y0 <= y <= y1 for x, y in (_px(win, p) for p in on)), at
+        win.project.move_roof_line(win.bid, on[0], on[0], (0.0, 0.0, -0.3))
+        win._after_model_change()
+
+
 def test_the_ridge_goes_up_from_the_side(win):
     _look(win, FROM_THE_SIDE)
     a, b = _ends(win)

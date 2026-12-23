@@ -36,8 +36,8 @@ def _opaque_pixels(img: QtGui.QImage) -> int:
 def test_wolf_registered_in_kinds_run_speed_and_store():
     keys = [k for k, _ in pet.KINDS]
     labels = [label for _, label in pet.KINDS]
-    assert keys == ["cat", "dog", "penguin", "waifu", "wolf"]
-    assert labels == ["Cat", "Dog", "Penguin", "Waifu", "Wolf Chibi"]
+    assert keys[:5] == ["cat", "dog", "penguin", "waifu", "wolf"]
+    assert labels[:5] == ["Cat", "Dog", "Penguin", "Waifu", "Wolf Chibi"]
     assert pet.RUN_SPEED["wolf"] == pytest.approx(52.0)
     assert "wolf" in store.PET_KINDS
     store.set_pet(on=True, kind="wolf")
@@ -141,13 +141,14 @@ def test_theme_studio_pet_dropdown_includes_wolf_chibi_after_waifu(qapp):
         combo = studio.findChild(QtWidgets.QComboBox, "layout_pet_kind")
         assert combo is not None
         items = [(combo.itemData(i), combo.itemText(i)) for i in range(combo.count())]
-        assert items == [
+        assert items[:5] == [
             ("cat", "Cat"),
             ("dog", "Dog"),
             ("penguin", "Penguin"),
             ("waifu", "Waifu"),
             ("wolf", "Wolf Chibi"),
         ]
+        assert len(items) == len(pet.KINDS)
         assert combo.currentData() == "wolf"
         assert combo.currentText() == "Wolf Chibi"
     finally:

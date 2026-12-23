@@ -4,12 +4,22 @@ bottom edge and facing right (:func:`paint` mirrors it to face left)."""
 from __future__ import annotations
 
 import math
+import types
 
 from PySide6 import QtCore, QtGui
 from PySide6.QtCore import QPointF, Qt
 
+from . import pet_art_animals, pet_art_borneo, pet_art_chibi, pet_art_fantasy
+
 UNIT_W, UNIT_H = 32.0, 24.0
 LINE_W = 0.9
+
+_PACKS = (pet_art_animals, pet_art_chibi, pet_art_borneo, pet_art_fantasy)
+EXTRA_KINDS: list[tuple[str, str]] = [item for pack in _PACKS for item in pack.PACK_KINDS]
+EXTRA_RUN_SPEED: dict[str, float] = {k: v for pack in _PACKS for k, v in pack.PACK_RUN_SPEED.items()}
+_PACK_BY_KIND: dict[str, types.ModuleType] = {
+    key: pack for pack in _PACKS for key, _ in pack.PACK_KINDS
+}
 
 CAT = {"body": "#eaa25a", "dark": "#bf6e2c", "light": "#fbe6c8", "line": "#6b3f1c", "nose": "#e07a8b",
        "eye": "#2b2118"}
@@ -1274,6 +1284,9 @@ def _rot_pt(x: float, y: float, ox: float, oy: float, deg: float) -> tuple[float
 
 def _head_anchor(kind: str, pose: str, t: float) -> tuple[float, float, float, float, tuple[float, float], tuple[float, float] | None]:
     """Return (crown_x, crown_y, tilt_deg, scale, eye_l, eye_r) in 32x24 pet unit coords."""
+    pack = _PACK_BY_KIND.get(kind)
+    if pack is not None:
+        return pack.head_anchor(kind, pose, t)
     if kind == "cat":
         if pose == "sleep":
             return (22.6, 13.7, 4.0, 0.88, (21.4, 17.4), (24.2, 17.4))
@@ -1507,14 +1520,16 @@ def _paint_hat(p: QtGui.QPainter, kind: str, draw_pose: str, t: float, dark: boo
 def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, pose: str, t: float = 0.0, facing: int = 1,
           blink: bool = False, look: float = 0.0, dark: bool = False, happy: bool = False,
           hat: str = "none", trick_p: float = 0.0, petted: bool = False) -> None:
-    """Draw the *kind* pet ("cat", "dog", "penguin", "waifu", "wolf") in *pose* ("sit", "walk", "run", "play", "bow",
-    "sleep", "hop", "happy", "eat", "trick", "watch", "surprised"; a penguin runs on its belly) standing on the bottom
-    of *rect*, centred across it and as large as it fits. *t*: the animation time (tail, legs, breathing); *facing*:
-    1 right, -1 left; *blink*: eyes shut a moment; *look*: -1..1, the eyes turned back .. forward; *dark*: a dark
-    backdrop (the penguin's, the waifu's and Wolf Chibi's outlines lighten); *happy*: just played with (smiling eyes,
-    a dog's tongue and fast wag); *hat*: optional accessory ("none", "hardhat", "crown", "bow", "shades");
-    *trick_p*: 0..1 progress during signature trick; *petted*: vigorous happy head-rub wiggle."""
+    """Draw the *kind* pet (the 5 built-ins plus all 15 pack pets in :data:`EXTRA_KINDS`) in *pose* ("sit", "walk",
+    "run", "play", "bow", "sleep", "hop", "happy", "eat", "trick", "watch", "surprised"; a penguin runs on its belly)
+    standing on the bottom of *rect*, centred across it and as large as it fits. *t*: the animation time (tail, legs,
+    breathing); *facing*: 1 right, -1 left; *blink*: eyes shut a moment; *look*: -1..1, the eyes turned back ..
+    forward; *dark*: a dark backdrop (outlines lighten where needed); *happy*: just played with; *hat*: optional
+    accessory ("none", "hardhat", "crown", "bow", "shades"); *trick_p*: 0..1 progress during signature trick;
+    *petted*: vigorous happy head-rub wiggle."""
     s = min(rect.width() / UNIT_W, rect.height() / UNIT_H)
+    pack = _PACK_BY_KIND.get(kind)
+    trick_saved = False
     p.save()
     try:
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
@@ -1528,6 +1543,7 @@ def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, pose: str, t: float
         draw_happy = happy or petted
         draw_blink = blink
         draw_look = look
+        trick_u: float | None = None
         extra_sparkles: list[tuple[float, float, float, str]] = []
 
         if petted:
@@ -1568,9 +1584,15 @@ def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, pose: str, t: float
         elif pose == "trick":
             u = trick_p if trick_p > 0.0 else ((t % 1.4) / 1.4)
             u = max(0.0, min(1.0, u))
+            trick_u = u
             draw_happy = True
             draw_blink = False
-            if kind == "cat":
+            if pack is not None:
+                p.save()
+                trick_saved = True
+                draw_pose, pack_sparkles = pack.trick_transform(p, kind, u)
+                extra_sparkles.extend(pack_sparkles)
+            elif kind == "cat":
                 # Playful stretch -> airborne 360 mini-flip -> proud landing
                 if u < 0.24:
                     draw_pose = "play"
@@ -1642,7 +1664,9 @@ def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, pose: str, t: float
                 p.translate(-16.8, -23.6)
                 extra_sparkles.append((26.2, 5.2, 1.3, "#ffd95e"))
 
-        if kind == "dog":
+        if pack is not None:
+            pack.paint_body(p, kind, draw_pose, t, draw_blink, draw_look, dark, draw_happy)
+        elif kind == "dog":
             _dog(p, draw_pose, t, draw_blink, draw_look, draw_happy)
         elif kind == "penguin":
             _penguin(p, draw_pose, t, draw_blink, draw_look, draw_happy, dark)
@@ -1655,15 +1679,35 @@ def paint(p: QtGui.QPainter, kind: str, rect: QtCore.QRectF, pose: str, t: float
 
         _paint_hat(p, kind, draw_pose, t, dark, hat)
 
+        if trick_saved:
+            p.restore()
+            trick_saved = False
+
         for sx, sy, sr, glow in extra_sparkles:
             _waifu_sparkle(p, sx, sy, sr, "#ffffff", glow)
+
+        if pose == "trick" and pack is not None and trick_u is not None and hasattr(pack, "paint_trick_overlay"):
+            pack.paint_trick_overlay(p, kind, trick_u, dark)
     finally:
+        if trick_saved:
+            p.restore()
         p.restore()
 
 
 def paint_treat(p: QtGui.QPainter, kind: str, centre: QPointF, size: float, bite: float = 0.0, alpha: float = 1.0) -> None:
-    """Species-matched treat (*cat*: fish, *dog*: bone, *penguin*: frosty fish/ice-pop, *waifu*: cake snack,
-    *wolf*: meat drumstick), *size* pixels across, shrinking gently as *bite* progresses 0..1 with animated crumbs."""
+    """Species-matched treat for all 20 pets, *size* pixels across, shrinking gently as *bite* progresses 0..1 with
+    animated crumbs."""
+    pack = _PACK_BY_KIND.get(kind)
+    if pack is not None:
+        p.save()
+        try:
+            p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+            p.setOpacity(p.opacity() * max(0.0, min(1.0, alpha)))
+            p.translate(centre)
+            pack.paint_treat(p, kind, size, bite)
+        finally:
+            p.restore()
+        return
     p.save()
     try:
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
@@ -1938,9 +1982,18 @@ def _paint_ice_toy(p: QtGui.QPainter, r: float) -> None:
 
 
 def paint_toy(p: QtGui.QPainter, kind: str, centre: QPointF, r: float, spin: float = 0.0, alpha: float = 1.0) -> None:
-    """The *kind* pet's toy, a ball of radius *r* pixels at *centre*, turned by *spin* (radians) as it rolls: a ball of
-    yarn for the cat, a tennis ball for the dog, a snowball for the penguin, an ice ball with a
-    snowflake for the waifu, a golden chicken drumstick for Wolf Chibi."""
+    """The *kind* pet's toy, a ball/item of radius *r* pixels at *centre*, turned by *spin* (radians) as it rolls."""
+    pack = _PACK_BY_KIND.get(kind)
+    if pack is not None:
+        p.save()
+        try:
+            p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+            p.setOpacity(p.opacity() * max(0.0, min(1.0, alpha)))
+            p.translate(centre)
+            pack.paint_toy(p, kind, r, spin)
+        finally:
+            p.restore()
+        return
     fill, line = TOYS.get(kind, TOYS["cat"])
     p.save()
     try:

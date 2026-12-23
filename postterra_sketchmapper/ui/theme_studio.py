@@ -462,9 +462,10 @@ class ThemeStudio(QtWidgets.QDialog):
 
         pet = QtWidgets.QCheckBox("A pet in the status row")
         pet.setObjectName("layout_pet")
-        pet.setToolTip("A small cat, dog or penguin idling at the bottom of the window. Click it to play")
+        pet.setToolTip("A small pet idling at the bottom of the window. Click it to play or right-click to customize")
         kind = QtWidgets.QComboBox()
         kind.setObjectName("layout_pet_kind")
+        kind.setMaxVisibleItems(12)
         for key, text in KINDS:
             kind.addItem(text, key)
         kind.setEnabled(False)

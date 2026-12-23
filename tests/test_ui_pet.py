@@ -62,9 +62,17 @@ def test_the_pet_is_off_until_switched_on_and_kept():
 
 
 def test_four_pets_to_choose_from():
-    assert [k for k, _ in KINDS] == ["cat", "dog", "penguin", "waifu", "wolf"]
-    assert [t for _, t in KINDS] == ["Cat", "Dog", "Penguin", "Waifu", "Wolf Chibi"]
-    assert set(store.PET_KINDS) == {k for k, _ in KINDS}  # every pet in the list can be kept
+    expected_keys = [
+        "cat", "dog", "penguin", "waifu", "wolf",
+        "capybara", "red_panda", "bunny", "fox", "hamster", "axolotl",
+        "neko", "kitsune", "khubaib",
+        "hornbill", "orangutan", "sun_bear",
+        "baby_dragon", "drone", "slime",
+    ]
+    assert len(KINDS) == 20
+    assert [k for k, _ in KINDS] == expected_keys
+    assert [t for _, t in KINDS[:5]] == ["Cat", "Dog", "Penguin", "Waifu", "Wolf Chibi"]
+    assert list(store.PET_KINDS) == [k for k, _ in KINDS]  # every pet in the list can be kept
 
 
 # --------------------------------------------------------------------------- where it lives

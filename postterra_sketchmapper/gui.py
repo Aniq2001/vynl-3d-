@@ -42,6 +42,7 @@ from .loose_faces import can_explode
 from .modeling import (edge_geometry, edge_runs, hard_corners, line_ray_param, nearest_edge, ray_plane_z, rectangle,
                        shadow_polygon, snap_point, sun_direction)
 from .outlines import ROOF, WALL, OutlineParams, triangulate_polygon
+from .sky_lighting import apply_neutral_lightkit
 from .sun_study import sun_turned
 from .pbr_materials import apply_pbr_to_vtk_property, reset_vtk_property_default
 from .project import Project
@@ -641,6 +642,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         # third more drawing time, and its big buffers are made again at every change of the view's size (Present, a
         # resized window), the graphics driver keeping the old ones: hundreds of MB after a few Present rounds.
         self.plotter = QtInteractor(central, multi_samples=0)
+        apply_neutral_lightkit(self.plotter)
         # PyVista's 3D widget grabs dropped files and can only read plain meshes (a LAS drop silently failed);
         # let drops through to this window, which opens LAS/BIN/OBJ, images and projects.
         self.plotter.interactor.setAcceptDrops(False)
@@ -6996,8 +6998,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                 self._shadow_cache_key = None
                 self._sun_scene_light = None
                 self._sun_fill_light = None
-                p.remove_all_lights()
-                p.enable_lightkit()
+                apply_neutral_lightkit(p)
                 self._shadows_on = False
                 self.sync_scene_lighting(render=False)
                 if want_render:

@@ -1427,7 +1427,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             self.pet.sync()
 
     def _sync_pet(self) -> None:
-        """Show the pet in the status row as the setting says (store.pet): made the first time it is switched on."""
+        """Show the pet as the setting says (store.pet): made the first time it is switched on."""
         want = store.pet()
         if self.pet is None and not want["on"]:
             return
@@ -1437,6 +1437,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             self.pet = Pet(self.statusBar(), want["kind"])
         self.pet.set_kind(want["kind"])
         self.pet.set_on(want["on"])
+        if want["on"]:
+            self.pet.apply_saved_placement(want.get("dock", "status"), want.get("pos"))
 
     def _init_find_box(self) -> None:
         """What the top bar's "Find a tool…" box searches: every ☰ command (the drawing tools are in Tools, the camera
@@ -4456,6 +4458,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self._panel_cover = cover
         if changed:
             self._place_axes()
+        if getattr(self, "pet", None) is not None:
+            self.pet.on_window_layout_changed()
         self.plotter.render()
 
     def free_view_rect(self) -> QtCore.QRect:

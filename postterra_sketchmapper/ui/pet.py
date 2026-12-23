@@ -1,30 +1,43 @@
-"""A small pet living in the status row (Customize theme… › Extras): a cat, a dog, a penguin, a chibi girl (the
-waifu) or a chibi wolf-girl (Wolf Chibi). Off unless the person switches it on (store.pet). It has the free stretch between the status message and the right corner to itself (never
-the memory reading, the message, the festive props or the size grip): it walks left and right along it, sits and looks
-round, plays with its toy (a ball of yarn, a tennis ball, a snowball, an ice ball, a chicken drumstick: a play bow, a pat, then a chase; the penguin
-chases on its belly), naps after a while, looks at the pointer when it comes near and hops with a heart when clicked.
-While it shows, the status row is a little taller (:data:`ROW_H`) so it can be big enough to see.
+"""A small pet (Customize theme… › Extras): a cat, a dog, a penguin, a chibi girl (the waifu) or a chibi wolf-girl
+(Wolf Chibi). Off unless the person switches it on (store.pet).
+
+By default it lives in the free stretch of the status row between the status message and the right corner (never the
+memory reading, the message, the festive props or the size grip): it walks left and right along it, sits and looks
+round, plays with its toy (a ball of yarn, a tennis ball, a snowball, an ice ball, a chicken drumstick: a play bow, a
+pat, then a chase; the penguin chases on its belly), naps after a while, looks at the pointer when it comes near and
+hops with a heart when clicked. While docked there, the status row is a little taller (:data:`ROW_H`) so it can be big
+enough to see.
+
+The user can also left-click and drag the pet to any UI chrome area in the main window (top bar, toolbars, left rail,
+Scene panel, wall bar, status bar, etc.) EXCEPT the exposed 3D scene canvas. Dropping over the exposed 3D scene is
+rejected and returns the pet to its last valid spot; dropping back onto the status bar re-docks it there cleanly.
 
 It moves only while animations are on, graphics are High and the app is in front; otherwise it sits still and no timer
-runs. The timer repaints only where the pet and its toy were and are."""
+runs (though it can still be dragged to another valid spot). The timer repaints only where the pet and its toy were
+and are."""
 from __future__ import annotations
 
 import math
 import random
+from typing import Iterable
 
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
-from . import motion, pet_art
+from . import motion, pet_art, store
 from . import theme as th
 
 KINDS = [("cat", "Cat"), ("dog", "Dog"), ("penguin", "Penguin"), ("waifu", "Waifu"), ("wolf", "Wolf Chibi")]
 FPS = 15
 ART_H = 28  # the pet's drawing height (px)
-ROW_H = 34  # the status row is at least this tall while the pet shows
+ROW_H = 34  # the status row is at least this tall while the pet shows in the status bar
 ROOM = 12  # room beside the drawing for the heart and the "z"
 GAP = 14  # kept clear of the message text and of what stands on the right
 CORNER = 110  # the end of the status row kept for it: messages and the tool's hint line are cut short before it
+DRAG_THRESHOLD = 6  # px of movement before a left-press becomes a drag (under this: click hop + heart)
+FLOAT_PAD_X = 5  # compact horizontal margin around the pet while floating in MainWindow
+FLOAT_PAD_TOP = 8  # compact top margin for hop lift, hearts and "z" while floating
+FLOAT_PAD_BOT = 2  # bottom margin matching status bar resting line
 WALK_SPEED = 22.0  # px a second
 RUN_SPEED = {"cat": 50.0, "dog": 54.0, "penguin": 60.0, "waifu": 48.0, "wolf": 52.0}  # chasing the toy (the penguin slides)
 WALK_PX = (60.0, 350.0)  # how far one stroll goes
@@ -45,6 +58,17 @@ HEART_S = 1.3
 BLINK_S = 0.15
 NEAR_X, NEAR_Y = 140, 50  # the pointer this near (px) wakes it and catches its eye
 
+_IGNORED_OCCLUDER_NAMES = frozenset({
+    "StatusPet",
+    "PresentOverlay",
+    "CompareHandle",
+    "ViewCorner",
+    "ViewChip",
+    "frameMeter",
+})
+_SCENE_VIEWPORT_NAMES = frozenset({"SceneViewport", "PlanViewport", "Viewport3D"})
+_SCENE_VIEWPORT_TYPES = frozenset({"QtInteractor", "QVTKRenderWindowInteractor"})
+
 
 def _graphics_animate() -> bool:
     from . import graphics
@@ -52,9 +76,225 @@ def _graphics_animate() -> bool:
     return bool(graphics.current().animations)
 
 
+# --------------------------------------------------------------------------- pure drop-zone geometry helpers
+
+def exposed_scene_region(
+    scene_rects: Iterable[QtCore.QRect],
+    occluder_rects: Iterable[QtCore.QRect],
+) -> QtGui.QRegion:
+    """Pure geometry helper: compute the exposed 3D scene region by unioning *scene_rects* and subtracting
+    all overlapping UI panel / chrome *occluder_rects*."""
+    region = QtGui.QRegion()
+    for r in scene_rects:
+        if r is not None and not r.isEmpty():
+            region = region.united(QtGui.QRegion(r))
+    if region.isEmpty():
+        return region
+    for r in occluder_rects:
+        if r is not None and not r.isEmpty():
+            region = region.subtracted(QtGui.QRegion(r))
+    return region
+
+
+def is_valid_pet_rect(
+    body_rect: QtCore.QRect,
+    window_rect: QtCore.QRect,
+    forbidden_region: QtGui.QRegion,
+) -> bool:
+    """Pure validation helper: True iff *body_rect* fits completely inside *window_rect* and has ZERO overlap
+    with *forbidden_region*."""
+    if body_rect is None or window_rect is None or body_rect.isEmpty() or window_rect.isEmpty():
+        return False
+    if not window_rect.contains(body_rect):
+        return False
+    return not forbidden_region.intersects(body_rect)
+
+
+def clamp_rect_to_bounds(rect: QtCore.QRect, bounds: QtCore.QRect) -> QtCore.QRect:
+    """Shift *rect* minimally so it stays inside *bounds* (when *bounds* is at least as large as *rect*)."""
+    if rect.isEmpty() or bounds.isEmpty():
+        return QtCore.QRect(rect)
+    x, y = rect.left(), rect.top()
+    if rect.width() <= bounds.width():
+        x = min(max(x, bounds.left()), bounds.right() - rect.width() + 1)
+    if rect.height() <= bounds.height():
+        y = min(max(y, bounds.top()), bounds.bottom() - rect.height() + 1)
+    return QtCore.QRect(x, y, rect.width(), rect.height())
+
+
+def resolve_valid_pet_rect(
+    body_rect: QtCore.QRect,
+    window_rect: QtCore.QRect,
+    forbidden_region: QtGui.QRegion,
+) -> QtCore.QRect | None:
+    """Return a valid zero-overlap rect near *body_rect*, or None if invalid.
+
+    If *body_rect* is already valid, returns it unchanged. If its center is over *forbidden_region* (the exposed
+    3D scene), returns None immediately. Otherwise (the pointer is on valid UI chrome such as a narrow side rail or
+    bar edge, and only a few pixels of the pet body graze the 3D scene border), finds the smallest shift within half
+    the pet's size that achieves strict zero overlap inside *window_rect*."""
+    if body_rect is None or window_rect is None or body_rect.isEmpty() or window_rect.isEmpty():
+        return None
+    if is_valid_pet_rect(body_rect, window_rect, forbidden_region):
+        return QtCore.QRect(body_rect)
+    if forbidden_region.contains(body_rect.center()):
+        return None
+    max_dx = body_rect.width() // 2 + 1
+    max_dy = body_rect.height() // 2 + 1
+    max_d = max(max_dx, max_dy)
+    for d in range(1, max_d + 1):
+        candidates: list[tuple[int, int]] = []
+        if d <= max_dx:
+            candidates.extend(((-d, 0), (d, 0)))
+        if d <= max_dy:
+            candidates.extend(((0, -d), (0, d)))
+        if d <= max_dx and d <= max_dy:
+            candidates.extend(((-d, -d), (d, -d), (-d, d), (d, d)))
+        for dx, dy in candidates:
+            cand = body_rect.translated(dx, dy)
+            if is_valid_pet_rect(cand, window_rect, forbidden_region):
+                return cand
+    return None
+
+
+# --------------------------------------------------------------------------- MainWindow region inspection
+
+def _is_descendant_of_any(widget: QtWidgets.QWidget, ancestor_ids: set[int]) -> bool:
+    p = widget.parentWidget()
+    while p is not None:
+        if id(p) in ancestor_ids:
+            return True
+        p = p.parentWidget()
+    return False
+
+
+def _scene_viewport_widgets(win: QtWidgets.QWidget) -> list[QtWidgets.QWidget]:
+    """Collect all visible 3D / plan viewport widgets inside *win*."""
+    candidates: list[QtWidgets.QWidget] = []
+    seen: set[int] = set()
+
+    def _add(w) -> None:
+        if not isinstance(w, QtWidgets.QWidget):
+            return
+        wid = id(w)
+        if wid in seen:
+            return
+        if not w.isVisible() or w.width() <= 0 or w.height() <= 0:
+            return
+        seen.add(wid)
+        candidates.append(w)
+
+    for attr in ("plotter", "plan_view", "plan_widget", "secondary_plotter", "split_plotter"):
+        obj = getattr(win, attr, None)
+        if obj is None:
+            continue
+        interactor = getattr(obj, "interactor", None)
+        if isinstance(interactor, QtWidgets.QWidget):
+            _add(interactor)
+        elif isinstance(obj, QtWidgets.QWidget):
+            _add(obj)
+
+    qgl_type = getattr(QtWidgets, "QOpenGLWidget", None)
+    for w in win.findChildren(QtWidgets.QWidget):
+        if id(w) in seen or not w.isVisible() or w.width() <= 0 or w.height() <= 0:
+            continue
+        if w.testAttribute(Qt.WA_TransparentForMouseEvents):
+            continue
+        if (
+            w.property("scene_viewport") is True
+            or w.objectName() in _SCENE_VIEWPORT_NAMES
+            or type(w).__name__ in _SCENE_VIEWPORT_TYPES
+            or (qgl_type is not None and isinstance(w, qgl_type))
+        ):
+            _add(w)
+
+    # Drop nested viewport children if their parent viewport is already included
+    all_ids = {id(w) for w in candidates}
+    return [w for w in candidates if not _is_descendant_of_any(w, all_ids)]
+
+
+def _widget_rect_in_window(w: QtWidgets.QWidget, win: QtWidgets.QWidget) -> QtCore.QRect:
+    return QtCore.QRect(w.mapTo(win, QtCore.QPoint(0, 0)), w.size()).intersected(win.rect())
+
+
+def _ui_occluder_widgets(
+    win: QtWidgets.QWidget,
+    scene_widgets: list[QtWidgets.QWidget],
+    exclude: QtWidgets.QWidget | None = None,
+) -> list[QtWidgets.QWidget]:
+    """Collect visible non-transparent UI widgets/panels overlapping the 3D scene (such as floating Scene/Stickers
+    cards, toolbars, rails, wall bar, status bar), excluding mouse-transparent overlays and the pet itself."""
+    scene_ids = {id(w) for w in scene_widgets}
+    containers: list[QtWidgets.QWidget] = []
+    container_ids: set[int] = set()
+
+    def _add_container(c: QtWidgets.QWidget | None) -> None:
+        while c is not None:
+            cid = id(c)
+            if cid not in container_ids:
+                container_ids.add(cid)
+                containers.append(c)
+            if c is win:
+                break
+            c = c.parentWidget()
+
+    for sv in scene_widgets:
+        _add_container(sv.parentWidget())
+    _add_container(win)
+
+    occluders: list[QtWidgets.QWidget] = []
+    seen: set[int] = set()
+    for container in containers:
+        for child in container.findChildren(QtWidgets.QWidget, options=Qt.FindDirectChildrenOnly):
+            cid = id(child)
+            if cid in seen or child is exclude or cid in scene_ids or cid in container_ids:
+                continue
+            if not child.isVisible() or child.isWindow() or child.width() <= 0 or child.height() <= 0:
+                continue
+            if child.testAttribute(Qt.WA_TransparentForMouseEvents):
+                continue
+            if child.objectName() in _IGNORED_OCCLUDER_NAMES:
+                continue
+            seen.add(cid)
+            occluders.append(child)
+    return occluders
+
+
+def compute_forbidden_scene_region(
+    win: QtWidgets.QWidget,
+    exclude: QtWidgets.QWidget | None = None,
+) -> QtGui.QRegion:
+    """Compute the exposed 3D scene QRegion inside *win* coordinates (all visible 3D/plan viewports minus any
+    visible overlapping UI panels/bars/chrome)."""
+    if win is None or not win.isVisible() or win.rect().isEmpty():
+        return QtGui.QRegion()
+    scene_widgets = _scene_viewport_widgets(win)
+    if not scene_widgets:
+        return QtGui.QRegion()
+    scene_rects = [_widget_rect_in_window(sv, win) for sv in scene_widgets]
+    occluders = _ui_occluder_widgets(win, scene_widgets, exclude=exclude)
+    occluder_rects = [_widget_rect_in_window(w, win) for w in occluders]
+    return exposed_scene_region(scene_rects, occluder_rects)
+
+
+def is_valid_pet_position(
+    win: QtWidgets.QWidget,
+    body_rect: QtCore.QRect,
+    exclude: QtWidgets.QWidget | None = None,
+) -> bool:
+    """Return True iff *body_rect* (in *win* coordinates) stays inside *win* and has zero overlap with the
+    exposed 3D scene region."""
+    if win is None or win.rect().isEmpty():
+        return False
+    forbidden = compute_forbidden_scene_region(win, exclude=exclude)
+    return is_valid_pet_rect(body_rect, win.rect(), forbidden)
+
+
+# --------------------------------------------------------------------------- Pet widget
+
 class Pet(QtWidgets.QWidget):
-    """The pet, a child of the status bar *bar*, covering its free stretch. *rng*: its random choices (a seeded one in
-    tests)."""
+    """The pet: docked in the status bar *bar* by default, or dragged to float on any non-3D-scene UI area of the
+    main window. *rng*: its random choices (a seeded one in tests)."""
 
     def __init__(self, bar: QtWidgets.QStatusBar, kind: str = "cat", rng: random.Random | None = None):
         super().__init__(bar)
@@ -65,10 +305,20 @@ class Pet(QtWidgets.QWidget):
         self.setMouseTracking(True)
         self._bar = bar
         self._row_min: int | None = None  # the row's own minimum height, put back when the pet goes (no strip)
-        self._strut: QtWidgets.QWidget | None = None  # holds the row at ROW_H from inside its strip (see set_on)
+        self._strut: QtWidgets.QWidget | None = None  # holds the row at ROW_H from inside its strip (see _sync_strut)
         self._rng = rng or random.Random()
         self._kind = kind if kind in dict(KINDS) else "cat"
         self._on = False
+        self._dock = "status"  # "status" (inside QStatusBar) or "window" (floating child of MainWindow)
+        self._float_center: QtCore.QPoint | None = None  # body center in MainWindow coords when floating
+        self._pending_float: QtCore.QPoint | None = None  # saved float pos waiting for MainWindow to show/layout
+        self._reparenting = False
+        self._press_valid = False
+        self._press_global = QtCore.QPoint()
+        self._press_body_offset = QtCore.QPointF()
+        self._dragging = False
+        self._drag_valid = True
+        self._drag_origin: dict | None = None
         self._t = 0.0  # animation time
         self._pose = "sit"
         self._pose_left = 2.0  # time left in the pose (sit, sleep); the first look round comes soon
@@ -91,6 +341,7 @@ class Pet(QtWidgets.QWidget):
         self._game = {"rounds": 0, "bow": 0.0, "batted": False, "time": 0.0}
         self._dirty = QtCore.QRect()
         self._place_queued = False
+        self._revalidate_queued = False
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(int(1000 / FPS))
         self._timer.timeout.connect(self._tick)
@@ -102,26 +353,43 @@ class Pet(QtWidgets.QWidget):
             app.applicationStateChanged.connect(lambda *_: self.sync())
         self.hide()
 
-    # ------------------------------------------------------------------ settings
-    def set_on(self, on: bool) -> None:
-        self._on = bool(on)
+    # ------------------------------------------------------------------ settings & placement mode
+    def _window(self) -> QtWidgets.QWidget | None:
+        w = self._bar.window()
+        return w if isinstance(w, QtWidgets.QWidget) else None
+
+    def _sync_strut(self) -> None:
         strut = self._row_strut()
-        if self._on:
+        need_strut = self._on and (self._dock == "status" or (self._dragging and self._drag_origin is not None
+                                                              and self._drag_origin["dock"] == "status"))
+        if need_strut:
             if strut is not None:  # a spacer in the row's own layout: the row still grows for anything taller (the
                 strut.show()       # command messages); a minimum height on the bar would pin it at ROW_H
             else:
                 if self._row_min is None:
                     self._row_min = self._bar.minimumHeight()
                 self._bar.setMinimumHeight(max(self._row_min, ROW_H))
-            self._watch()
-            self._place()
         else:
-            self.hide()
             if strut is not None:
                 strut.hide()
             if self._row_min is not None:
                 self._bar.setMinimumHeight(self._row_min)
                 self._row_min = None
+
+    def set_on(self, on: bool) -> None:
+        self._on = bool(on)
+        self._sync_strut()
+        if self._on:
+            self._watch()
+            self._watch_window()
+            if self._dock == "status":
+                self._place()
+            else:
+                self._revalidate_floating()
+        else:
+            if self._dragging:
+                self._cancel_drag()
+            self.hide()
         self.sync()
 
     def _row_strut(self) -> QtWidgets.QWidget | None:
@@ -150,6 +418,30 @@ class Pet(QtWidgets.QWidget):
     def kind(self) -> str:
         return self._kind
 
+    def dock_mode(self) -> str:
+        """'status' when docked in the status bar, 'window' when floating in MainWindow."""
+        return self._dock
+
+    def is_docked(self) -> bool:
+        return self._dock == "status"
+
+    def is_dragging(self) -> bool:
+        return self._dragging
+
+    def is_drag_valid(self) -> bool:
+        return self._drag_valid
+
+    def float_center(self) -> QtCore.QPoint | None:
+        return QtCore.QPoint(self._float_center) if self._float_center is not None else None
+
+    def body_rect_in_window(self) -> QtCore.QRect:
+        """Current pet body rect mapped into MainWindow coordinates."""
+        win = self._window()
+        if win is None:
+            return self.body_rect().toAlignedRect()
+        br = self.body_rect().toAlignedRect()
+        return QtCore.QRect(self.mapTo(win, br.topLeft()), br.size())
+
     # ------------------------------------------------------------------ what it is doing
     def pose(self) -> str:
         """"sit", "walk", "run" (chasing its toy), "play" (a play bow, patting the toy), "sleep" or "hop"."""
@@ -169,6 +461,166 @@ class Pet(QtWidgets.QWidget):
     def moving(self) -> bool:
         return self._timer.isActive()
 
+    # ------------------------------------------------------------------ floating geometry & persistence
+    def _float_art(self) -> tuple[float, float]:
+        art_h = float(ART_H)
+        return art_h, art_h * pet_art.UNIT_W / pet_art.UNIT_H
+
+    def _float_size(self) -> QtCore.QSize:
+        art_h, art_w = self._float_art()
+        return QtCore.QSize(math.ceil(art_w) + 2 * FLOAT_PAD_X, math.ceil(art_h) + FLOAT_PAD_TOP + FLOAT_PAD_BOT)
+
+    def _float_top_left_for_center(self, center: QtCore.QPoint | QtCore.QPointF) -> QtCore.QPoint:
+        size = self._float_size()
+        art_h, _ = self._float_art()
+        local_cx = size.width() / 2.0
+        local_cy = size.height() - FLOAT_PAD_BOT - art_h / 2.0
+        return QtCore.QPoint(int(round(center.x() - local_cx)), int(round(center.y() - local_cy)))
+
+    def _resting_float_body_in_win(self, top_left: QtCore.QPoint) -> QtCore.QRect:
+        size = self._float_size()
+        art_h, art_w = self._float_art()
+        local_cx = size.width() / 2.0
+        local_body = QtCore.QRectF(local_cx - art_w / 2.0, size.height() - FLOAT_PAD_BOT - art_h, art_w, art_h)
+        return local_body.translated(float(top_left.x()), float(top_left.y())).toAlignedRect()
+
+    def _clamp_center_to_window(self, center: QtCore.QPointF, win_rect: QtCore.QRect) -> QtCore.QPointF:
+        if win_rect.isEmpty():
+            return center
+        art_h, art_w = self._float_art()
+        half_w = math.ceil(art_w) / 2.0
+        half_h = math.ceil(art_h) / 2.0
+        cx = min(max(center.x(), win_rect.left() + half_w), win_rect.right() - half_w + 1)
+        cy = min(max(center.y(), win_rect.top() + half_h), win_rect.bottom() - half_h + 1)
+        return QtCore.QPointF(cx, cy)
+
+    def _is_over_status_bar(self, center_in_win: QtCore.QPointF) -> bool:
+        win = self._window()
+        if win is None or not self._bar.isVisible():
+            return False
+        bar_rect = _widget_rect_in_window(self._bar, win)
+        return bar_rect.contains(center_in_win.toPoint())
+
+    def _resolve_floating_center(
+        self,
+        center_in_win: QtCore.QPoint | QtCore.QPointF,
+        *,
+        allow_nudge: bool = True,
+    ) -> QtCore.QPoint | None:
+        win = self._window()
+        if win is None or win.rect().isEmpty():
+            return None
+        clamped = self._clamp_center_to_window(QtCore.QPointF(center_in_win), win.rect())
+        top_left = self._float_top_left_for_center(clamped)
+        body_rect = self._resting_float_body_in_win(top_left)
+        forbidden = compute_forbidden_scene_region(win, exclude=self)
+        if allow_nudge:
+            resolved = resolve_valid_pet_rect(body_rect, win.rect(), forbidden)
+        else:
+            resolved = body_rect if is_valid_pet_rect(body_rect, win.rect(), forbidden) else None
+        if resolved is None:
+            return None
+        delta = resolved.topLeft() - body_rect.topLeft()
+        return QtCore.QPoint(int(round(clamped.x())) + delta.x(), int(round(clamped.y())) + delta.y())
+
+    def _is_valid_floating_center(self, center_in_win: QtCore.QPoint | QtCore.QPointF, *, allow_nudge: bool = True) -> bool:
+        return self._resolve_floating_center(center_in_win, allow_nudge=allow_nudge) is not None
+
+    def _reparent(self, new_parent: QtWidgets.QWidget) -> None:
+        if self.parentWidget() is new_parent:
+            return
+        self._reparenting = True
+        try:
+            self.setParent(new_parent)
+        finally:
+            self._reparenting = False
+
+    def dock_to_status_bar(self, x: float | None = None, *, persist: bool = True) -> None:
+        """Dock the pet cleanly back into the status bar (optionally at status-bar *x*)."""
+        self._dock = "status"
+        self._float_center = None
+        self._pending_float = None
+        self._reparent(self._bar)
+        if x is not None:
+            self._px = float(x)
+            self._target = self._px
+        self._sync_strut()
+        if self._on:
+            self._watch()
+            self._place()
+        else:
+            self.hide()
+        self.sync()
+        if persist:
+            store.set_pet(dock="status", pos=None)
+
+    def place_floating(self, center: QtCore.QPoint | QtCore.QPointF, *, persist: bool = True) -> bool:
+        """Float the pet as a compact child of MainWindow centered at *center* (window coords).
+        Returns False without moving if that spot would overlap the exposed 3D scene or lie outside the window."""
+        win = self._window()
+        if win is None or win.rect().isEmpty():
+            return False
+        resolved_center = self._resolve_floating_center(center, allow_nudge=True)
+        if resolved_center is None:
+            return False
+        top_left = self._float_top_left_for_center(resolved_center)
+        if self._toy is not None:
+            self._toy = None
+        if self._pose in ("walk", "run", "play"):
+            self._sit()
+        self._dock = "window"
+        self._float_center = QtCore.QPoint(resolved_center)
+        self._pending_float = None
+        self._reparent(win)
+        self.setGeometry(QtCore.QRect(top_left, self._float_size()))
+        self._sync_strut()
+        self._watch_window()
+        hidden_for_present = bool(getattr(win, "is_presenting", False) or not self._bar.isVisible())
+        if self._on and not hidden_for_present:
+            self.show()
+            self.raise_()
+        else:
+            self.hide()
+        self.sync()
+        self.update()
+        if persist:
+            store.set_pet(dock="window", pos=(self._float_center.x(), self._float_center.y()))
+        return True
+
+    def apply_saved_placement(self, dock: str | None, pos) -> None:
+        """Restore a persisted placement from store.pet(), deferring until MainWindow is visible and laid out,
+        and falling back cleanly to the status bar if the saved spot is no longer valid."""
+        if dock == "window" and isinstance(pos, (list, tuple)) and len(pos) == 2:
+            try:
+                pt = QtCore.QPoint(int(round(float(pos[0]))), int(round(float(pos[1]))))
+            except (TypeError, ValueError):
+                pt = None
+            if pt is not None:
+                self._watch_window()
+                win = self._window()
+                if (
+                    win is not None
+                    and win.isVisible()
+                    and win.width() > 0
+                    and win.height() > 0
+                    and not getattr(win, "_place_queued", False)
+                ):
+                    if not self.place_floating(pt, persist=False):
+                        self.dock_to_status_bar(persist=False)
+                else:
+                    self._pending_float = pt
+                    self._revalidate_soon()
+                return
+        self._pending_float = None
+        if self._dock != "status":
+            self.dock_to_status_bar(persist=False)
+
+    def on_window_layout_changed(self) -> None:
+        """Called when MainWindow places/moves floating side panels; keeps the floating pet raised and valid."""
+        self._watch_window()
+        if self._dock == "window" or self._pending_float is not None:
+            self._revalidate_soon()
+
     # ------------------------------------------------------------------ where it lives
     def _watch(self) -> None:
         """Follow the widgets that bound its stretch (they may be made after the pet), lines laid over the message
@@ -179,6 +631,25 @@ class Pet(QtWidgets.QWidget):
         for w in (*bounds, *over):
             if w is not None and not w.property("_pet_watched"):
                 w.setProperty("_pet_watched", True)
+                w.installEventFilter(self)
+
+    def _watch_window(self) -> None:
+        """Watch MainWindow, centralWidget and their direct UI panels/bars so resize or panel hide re-validates
+        a floating pet."""
+        win = self._window()
+        if win is None:
+            return
+        targets: list[QtWidgets.QWidget] = [win]
+        central = win.centralWidget() if isinstance(win, QtWidgets.QMainWindow) else None
+        if central is not None:
+            targets.append(central)
+        for container in list(targets):
+            for child in container.findChildren(QtWidgets.QWidget, options=Qt.FindDirectChildrenOnly):
+                if child is not self and not child.isWindow():
+                    targets.append(child)
+        for w in targets:
+            if w is not None and w is not self and not w.property("_pet_win_watched"):
+                w.setProperty("_pet_win_watched", True)
                 w.installEventFilter(self)
 
     def _bounds(self):
@@ -215,6 +686,8 @@ class Pet(QtWidgets.QWidget):
 
     def _art(self) -> tuple[float, float]:
         """The drawing's height and width (px)."""
+        if self._dock != "status" or self._dragging:
+            return self._float_art()
         h = max(12, self.height() if self._on and not self.isHidden() else self._bar.height())
         art_h = float(min(ART_H, max(12, h - 6)))
         return art_h, art_h * pet_art.UNIT_W / pet_art.UNIT_H
@@ -233,9 +706,55 @@ class Pet(QtWidgets.QWidget):
             self._place_queued = True
             QtCore.QTimer.singleShot(0, self, self._place)
 
+    def _revalidate_soon(self) -> None:
+        if not self._revalidate_queued:
+            self._revalidate_queued = True
+            QtCore.QTimer.singleShot(0, self, self._revalidate_floating)
+
+    def _revalidate_floating(self) -> None:
+        self._revalidate_queued = False
+        if self._dragging or not self._on:
+            return
+        win = self._window()
+        if win is None:
+            return
+        if self._pending_float is not None:
+            if not win.isVisible() or win.width() <= 0 or win.height() <= 0 or getattr(win, "_place_queued", False):
+                return
+            pt = self._pending_float
+            self._pending_float = None
+            if not self.place_floating(pt, persist=False):
+                self.dock_to_status_bar(persist=False)
+            return
+        if self._dock != "window":
+            return
+        hidden_for_present = bool(getattr(win, "is_presenting", False) or not self._bar.isVisible())
+        if hidden_for_present:
+            if not self.isHidden():
+                self.hide()
+            self.sync()
+            return
+        if not win.isVisible() or win.isMinimized() or win.width() <= 0 or win.height() <= 0:
+            return
+        if self._float_center is None or not self._is_valid_floating_center(self._float_center, allow_nudge=False):
+            self.dock_to_status_bar(persist=True)
+            return
+        top_left = self._float_top_left_for_center(self._float_center)
+        self.setGeometry(QtCore.QRect(top_left, self._float_size()))
+        if self.isHidden():
+            self.show()
+        self.raise_()
+        self.sync()
+        self.update()
+
     def _place(self) -> None:
         self._place_queued = False
-        if not self._on or not self._bar.isVisible():
+        if self._dragging or not self._on:
+            return
+        if self._dock != "status":
+            self._revalidate_floating()
+            return
+        if not self._bar.isVisible():
             return
         self._watch()  # a line laid over the message since (the tool's hint) moves it too
         left, right = self.span()
@@ -255,7 +774,7 @@ class Pet(QtWidgets.QWidget):
         self.update()
 
     def _keep_inside(self) -> None:
-        if self._px is None:
+        if self._dock != "status" or self._px is None:
             return
         lo, hi = self._limits()
         self._px = min(max(self._px, lo), hi)
@@ -337,6 +856,8 @@ class Pet(QtWidgets.QWidget):
         self._blink_in -= dt
         if self._blink_in <= 0:
             self._blink, self._blink_in = BLINK_S, self._rng.uniform(2.5, 5.0)
+        if self._dragging:
+            return
         self._roll_toy(dt)
         near = self._near(pointer)
         if self._pose == "hop":
@@ -363,6 +884,9 @@ class Pet(QtWidgets.QWidget):
         elif self._pose != "sleep":
             self._look *= max(0.0, 1.0 - 4.0 * dt)
         if self._pose == "walk":
+            if self._dock != "status":
+                self._sit()
+                return
             if self._step_to(self._target, WALK_SPEED * dt):
                 self._since_walk = 0.0
                 self._sit()
@@ -376,15 +900,16 @@ class Pet(QtWidgets.QWidget):
         if self._pose == "sleep":
             self._wake()
             return
-        if self._since_play >= PLAY_EVERY_S and self._start_game():
-            return
-        if self._since_walk >= WALK_EVERY_S and self._walk():
-            return
-        roll = self._rng.random()
-        if roll < 0.45 and self._walk():
-            return
-        if roll < 0.7 and self._start_game():
-            return
+        if self._dock == "status":
+            if self._since_play >= PLAY_EVERY_S and self._start_game():
+                return
+            if self._since_walk >= WALK_EVERY_S and self._walk():
+                return
+            roll = self._rng.random()
+            if roll < 0.45 and self._walk():
+                return
+            if roll < 0.7 and self._start_game():
+                return
         self._sit()
         self._look, self._glance = self._rng.choice((-1.0, -0.6, 0.6, 1.0)), self._rng.uniform(1.0, 2.2)  # a look round
 
@@ -402,7 +927,7 @@ class Pet(QtWidgets.QWidget):
 
     def _walk(self) -> bool:
         """Set off along the row, mostly the other way from the last stroll; False when there is no room."""
-        if self._px is None:
+        if self._dock != "status" or self._px is None:
             return False
         lo, hi = self._limits()
         room = {-1: self._px - lo, 1: hi - self._px}
@@ -417,7 +942,7 @@ class Pet(QtWidgets.QWidget):
     # ------------------------------------------------------------------ the game
     def _start_game(self) -> bool:
         """Fetch the toy and start a game; False when there is no room for one."""
-        if self._px is None:
+        if self._dock != "status" or self._px is None:
             return False
         lo, hi = self._limits()
         if hi - lo < 120:
@@ -439,7 +964,7 @@ class Pet(QtWidgets.QWidget):
 
     def _play(self, dt: float) -> None:
         g, toy = self._game, self._toy
-        if toy is None or toy["fade"] is not None:
+        if self._dock != "status" or toy is None or toy["fade"] is not None:
             self._sit()
             return
         g["time"] += dt
@@ -489,53 +1014,236 @@ class Pet(QtWidgets.QWidget):
             toy["x"] = min(max(toy["x"], left + r), right - r)
             toy["vx"] = -0.6 * toy["vx"]
 
+    # ------------------------------------------------------------------ drag & drop helpers
+    def _begin_drag(self, global_pos: QtCore.QPoint) -> None:
+        win = self._window()
+        if win is None:
+            return
+        self._dragging = True
+        self._toy = None
+        if self._pose in ("walk", "run", "play", "sleep", "hop"):
+            self._wake()
+        self._reparent(win)
+        self.resize(self._float_size())
+        self.show()
+        self.raise_()
+        self._update_drag(global_pos)
+        self.grabMouse()
+
+    def _drag_center_for_global(self, global_pos: QtCore.QPoint) -> QtCore.QPointF:
+        win = self._window()
+        if win is None:
+            return QtCore.QPointF()
+        local_in_win = QtCore.QPointF(win.mapFromGlobal(global_pos)) + self._press_body_offset
+        return self._clamp_center_to_window(local_in_win, win.rect())
+
+    def _is_drop_valid_at(self, center_in_win: QtCore.QPointF) -> bool:
+        if self._is_over_status_bar(center_in_win):
+            return True
+        return self._is_valid_floating_center(center_in_win)
+
+    def _update_drag(self, global_pos: QtCore.QPoint) -> None:
+        win = self._window()
+        if win is None:
+            return
+        center = self._drag_center_for_global(global_pos)
+        top_left = self._float_top_left_for_center(center)
+        self.move(top_left)
+        self.raise_()
+        self._drag_valid = self._is_drop_valid_at(center)
+        self.setCursor(Qt.ClosedHandCursor if self._drag_valid else Qt.ForbiddenCursor)
+        self.update()
+
+    def _restore_origin(self, origin: dict | None) -> None:
+        if origin is None or origin.get("dock") == "status":
+            px = origin.get("px") if origin is not None else None
+            self.dock_to_status_bar(x=px, persist=False)
+            return
+        center = origin.get("float_center")
+        if center is None or not self.place_floating(center, persist=False):
+            self.dock_to_status_bar(persist=True)
+
+    def _cancel_drag(self) -> None:
+        if not self._dragging:
+            self._press_valid = False
+            self._drag_origin = None
+            return
+        self.releaseMouse()
+        self._dragging = False
+        self._press_valid = False
+        origin, self._drag_origin = self._drag_origin, None
+        self._drag_valid = True
+        self._restore_origin(origin)
+        self.setCursor(Qt.ArrowCursor)
+        self.update()
+
+    def _finish_drag(self, global_pos: QtCore.QPoint) -> None:
+        self.releaseMouse()
+        self._dragging = False
+        origin, self._drag_origin = self._drag_origin, None
+        win = self._window()
+        if win is None:
+            self._restore_origin(origin)
+            return
+        center = self._drag_center_for_global(global_pos)
+        if self._is_over_status_bar(center):
+            bar_x = float(self._bar.mapFrom(win, center.toPoint()).x())
+            self.dock_to_status_bar(x=bar_x, persist=True)
+        elif self._is_valid_floating_center(center):
+            if not self.place_floating(center, persist=True):
+                self._restore_origin(origin)
+        else:
+            self._restore_origin(origin)
+        self._drag_valid = True
+        self.update()
+
+    # ------------------------------------------------------------------ context menu
+    def build_context_menu(self) -> QtWidgets.QMenu | None:
+        """Build the 1-item menu to send an undocked pet back to the status bar (None when already docked)."""
+        if self._dock == "status":
+            return None
+        menu = QtWidgets.QMenu(self)
+        act = menu.addAction("Return pet to status bar")
+        act.triggered.connect(lambda: self.dock_to_status_bar(persist=True))
+        return menu
+
     # ------------------------------------------------------------------ events
     def eventFilter(self, obj, e):
-        if e.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Move, QtCore.QEvent.Show, QtCore.QEvent.Hide):
-            if obj is self._bar and e.type() == QtCore.QEvent.Show:
-                self._watch()
-            self.place_soon()
+        et = e.type()
+        if et == QtCore.QEvent.ChildAdded:
+            child = e.child()
+            if isinstance(child, QtWidgets.QWidget) and child is not self and not child.isWindow():
+                if not child.property("_pet_win_watched"):
+                    child.setProperty("_pet_win_watched", True)
+                    child.installEventFilter(self)
+                if self._dock == "window" or self._pending_float is not None:
+                    self._revalidate_soon()
+            return False
+        if et in (QtCore.QEvent.Resize, QtCore.QEvent.Move, QtCore.QEvent.Show,
+                  QtCore.QEvent.Hide, QtCore.QEvent.WindowStateChange):
+            if obj is self._bar:
+                if et == QtCore.QEvent.Show:
+                    self._watch()
+                if self._dock == "status":
+                    self.place_soon()
+                elif et in (QtCore.QEvent.Show, QtCore.QEvent.Hide):
+                    self._revalidate_soon()
+            elif obj.property("_pet_watched"):
+                if self._dock == "status":
+                    self.place_soon()
+            elif self._dock == "window" or self._pending_float is not None:
+                self._revalidate_soon()
         return False
 
     def showEvent(self, e):
         super().showEvent(e)
-        self.sync()
+        if not self._reparenting:
+            self.sync()
 
     def hideEvent(self, e):
         super().hideEvent(e)
-        self.sync()
+        if not self._reparenting:
+            if self._dragging:
+                self._cancel_drag()
+            self.sync()
+
+    def keyPressEvent(self, e):
+        if self._dragging and e.key() == Qt.Key_Escape:
+            self._cancel_drag()
+            e.accept()
+            return
+        super().keyPressEvent(e)
 
     def body_rect(self) -> QtCore.QRectF:
         """Where the pet is drawn now (widget coordinates), lifted while it hops."""
         art_h, art_w = self._art()
-        cx = (self._px if self._px is not None else self.x() + self.width() / 2.0) - self.x()
+        if self._dock != "status" or self._dragging:
+            cx = self.width() / 2.0
+            drag_lift = 1.5 if (self._dragging and self._drag_valid) else 0.0
+            pad_bot = FLOAT_PAD_BOT
+        else:
+            cx = (self._px if self._px is not None else self.x() + self.width() / 2.0) - self.x()
+            drag_lift = 0.0
+            pad_bot = 2
         lift = math.sin(math.pi * min(1.0, self._hop / HOP_S)) * 4.0 if self._pose == "hop" else 0.0
-        return QtCore.QRectF(cx - art_w / 2.0, self.height() - 2 - art_h - lift, art_w, art_h)
+        return QtCore.QRectF(cx - art_w / 2.0, self.height() - pad_bot - art_h - lift - drag_lift, art_w, art_h)
 
     def toy_rect(self) -> QtCore.QRectF | None:
         """Where the toy is (widget coordinates); None without one."""
-        if self._toy is None:
+        if self._toy is None or self._dock != "status":
             return None
         r = self._toy_r()
         return QtCore.QRectF(self._toy["x"] - self.x() - r, self.height() - 2 - 2 * r, 2 * r, 2 * r)
 
+    def contextMenuEvent(self, e):
+        if self._dock != "status" and self.body_rect().contains(QtCore.QPointF(e.pos())):
+            menu = self.build_context_menu()
+            if menu is not None:
+                menu.exec(e.globalPos())
+                e.accept()
+                return
+        e.ignore()
+
     def mouseMoveEvent(self, e):
-        on = self.body_rect().contains(e.position()) and self.moving()
-        self.setCursor(Qt.PointingHandCursor if on else Qt.ArrowCursor)
+        if self._press_valid:
+            gpos = e.globalPosition().toPoint()
+            if not self._dragging:
+                delta = gpos - self._press_global
+                if math.hypot(delta.x(), delta.y()) >= DRAG_THRESHOLD:
+                    self._begin_drag(gpos)
+            else:
+                self._update_drag(gpos)
+            e.accept()
+            return
+        on = self.body_rect().contains(e.position())
+        self.setCursor(Qt.OpenHandCursor if on else Qt.ArrowCursor)
         e.ignore()
 
     def mousePressEvent(self, e):
-        if e.button() != Qt.LeftButton or not self.body_rect().contains(e.position()) or not (
-                self.moving() or (motion.enabled() and _graphics_animate())):
+        if e.button() == Qt.RightButton:
+            if self._dock != "status" and self.body_rect().contains(e.position()):
+                e.accept()
+            else:
+                e.ignore()
+            return
+        if e.button() != Qt.LeftButton or not self.body_rect().contains(e.position()):
             e.ignore()
             return
-        if self._toy is not None:
-            self._end_game()
-        self._pose, self._hop, self._happy = "hop", 0.0, HAPPY_S
-        self._awake = 0.0
-        self._hearts.append(0.0)
+        self._press_valid = True
+        self._press_global = e.globalPosition().toPoint()
+        self._press_body_offset = self.body_rect().center() - e.position()
+        self._dragging = False
+        self._drag_valid = True
+        self._drag_origin = {
+            "dock": self._dock,
+            "px": self._px,
+            "float_center": QtCore.QPoint(self._float_center) if self._float_center is not None else None,
+        }
         e.accept()
-        self.update()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.LeftButton or not self._press_valid:
+            e.ignore()
+            return
+        self._press_valid = False
+        if self._dragging:
+            gpos = e.globalPosition().toPoint()
+            self._finish_drag(gpos)
+            local_pos = QtCore.QPointF(self.mapFromGlobal(gpos))
+            on = self.body_rect().contains(local_pos)
+            self.setCursor(Qt.OpenHandCursor if on else Qt.ArrowCursor)
+            e.accept()
+            return
+        self._drag_origin = None
+        # Quick click (< DRAG_THRESHOLD): keep existing hop + heart + wake behavior
+        if self.moving() or (motion.enabled() and _graphics_animate()):
+            if self._toy is not None:
+                self._end_game()
+            self._pose, self._hop, self._happy = "hop", 0.0, HAPPY_S
+            self._awake = 0.0
+            self._hearts.append(0.0)
+            self.update()
+        e.accept()
 
     def paintEvent(self, e):
         p = QtGui.QPainter(self)
@@ -544,6 +1252,16 @@ class Pet(QtWidgets.QWidget):
             pal = th.palette()
             dark = th.qcolor(pal["backdrop"]).lightness() <= 128
             body = self.body_rect()
+            forbidden_drag = self._dragging and not self._drag_valid
+            if forbidden_drag:
+                p.save()
+                p.setRenderHint(QtGui.QPainter.Antialiasing)
+                pill = body.adjusted(-3.0, -3.0, 3.0, 2.0)
+                p.setBrush(QtGui.QColor(220, 50, 50, 55))
+                p.setPen(QtGui.QPen(QtGui.QColor(220, 60, 60, 165), 1.5))
+                p.drawRoundedRect(pill, 8.0, 8.0)
+                p.restore()
+                p.setOpacity(0.55)
             look = self._look * self._facing  # the drawing's look is back .. forward
             pet_art.paint(p, self._kind, body, self._pose, t=0.0 if still else self._t, facing=self._facing,
                           blink=self._blink > 0 and self._pose != "sleep", look=look, dark=dark,

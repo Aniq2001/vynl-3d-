@@ -746,14 +746,15 @@ def _collect_stage_meshes(prj: Any, max_stage: int | None) -> list[tuple[np.ndar
     if vis["visible_buildings"] and not has_building_objs:
         try:
             from .outlines import FLOOR, ROOF, WALL, extrude_buildings
+            from .project import DEFAULT_COLORS
             bm = extrude_buildings(vis["visible_buildings"])
-            colors = getattr(prj, "colors", {WALL: (222, 214, 200), ROOF: (150, 82, 66), FLOOR: (110, 110, 110)})
+            colors = getattr(prj, "colors", None) or DEFAULT_COLORS
             if bm is not None and len(bm.faces):
                 for kind in (FLOOR, WALL, ROOF):
                     mask = bm.kinds == kind
                     if mask.any():
                         f = bm.faces[mask]
-                        c = tuple(int(v) for v in colors.get(kind, (200, 196, 188))[:3])
+                        c = tuple(int(v) for v in colors.get(kind, (255, 255, 255))[:3])
                         meshes.append((np.asarray(bm.vertices, float), np.asarray(f, np.int64), c))
         except Exception:
             pass
@@ -763,7 +764,7 @@ def _collect_stage_meshes(prj: Any, max_stage: int | None) -> list[tuple[np.ndar
         f = np.asarray(o.faces, np.int64)
         if not len(v) or not len(f):
             continue
-        rgb = (195, 190, 182)
+        rgb = (255, 255, 255)
         if getattr(o, "image", None) is not None:
             try:
                 img_arr = np.asarray(o.image)

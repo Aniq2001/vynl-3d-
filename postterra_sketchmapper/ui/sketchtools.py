@@ -493,7 +493,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
     def _style_colour(self, o):
         """The colour a surface is drawn in for the current face style (textured surfaces too, outside Textured)."""
         if self.face_style == "mono":
-            return (0.93, 0.93, 0.92)
+            return (1.0, 1.0, 1.0)
         if self.face_style == "hidden":
             return (1.0, 1.0, 1.0)
         if o.image is not None and o.uv is not None and (o.color is None or tuple(o.color) == (255, 255, 255)):

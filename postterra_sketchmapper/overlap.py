@@ -6,15 +6,15 @@ Rules:
 - Side-by-side flush contact (shared wall edge / corner, XY intersection area <= ``XY_EPS``) is ALLOWED.
 - Stacking cleanly on top (flush vertical contact ``upper.z0 >= lower.z1 - Z_EPS``, or a flat face drawn
   on top of a solid at ``abs(face.z0 - solid.z1) <= Z_EPS``) is ALLOWED.
-- A door, a window or another component copy that sticks to a wall is meant to be IN its building: the two never
-  block each other (it still can't go into another model).
+- A door, a window or another component copy that sticks to a wall is meant to be IN its building: while it sits on a
+  wall (or sloping roof) of a building, the two don't block each other. Off its wall it is a model like any other.
 - Locked map/terrain/GeoTIFF/photo layers, 1D lines/edges, cut planes, guides, measurements, hidden items,
   and stickers/decals are EXCLUDED and never block drawing, placing, or moving.
 """
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
@@ -23,7 +23,7 @@ import shapely
 from shapely import affinity
 from shapely.geometry import MultiPoint, MultiPolygon, Polygon
 
-from . import face_make, lines3d, map_texture_copy, opening_fit
+from . import face_make, lines3d, map_texture_copy, opening_fit, roofs
 from .solid import _polygons
 
 XY_EPS = 1e-4  # m²: footprints touching flush along an edge or corner have overlap <= XY_EPS
@@ -73,7 +73,9 @@ class Collider:
     is_flat_top: bool
     top_footprint: Polygon | MultiPolygon | None
     bounds_xy: tuple[float, float, float, float]
-    on_wall: bool = False  # a door, a window, ...: buildings don't block it, nor it them
+    on_wall: tuple = ()  # ((where it sticks to a wall, the way it looks there), ...) of a door, a window, ...
+    house: object = field(default=None, compare=False, repr=False)  # the Building it is of,
+    went: object = field(default=None, compare=False, repr=False)  # and the 4x4 it was moved by since
 
     @property
     def height(self) -> float:
@@ -355,6 +357,7 @@ def collider_from_building(b) -> Collider | None:
         is_flat_top=is_flat_top,
         top_footprint=top_poly,
         bounds_xy=poly.bounds,
+        house=b,
     )
 
 
@@ -568,7 +571,8 @@ def collider_from_points(
 
 
 def _cut_opening_models_for(project, bids: set[int]) -> set[int]:
-    """Model IDs inside cut_opening component groups (windows/doors recessed in walls of *bids*)."""
+    """Model IDs inside cut_opening component groups (windows/doors recessed in walls of *bids*), and of what else
+    sticks to a wall of them (a balcony)."""
     if not bids or not getattr(project, "groups", None):
         return set()
     b_polys = []
@@ -595,6 +599,14 @@ def _cut_opening_models_for(project, bids: set[int]) -> set[int]:
                 if float(hi[2]) >= bz0 and float(lo[2]) <= bz1 and bpoly.intersects(box_xy):
                     out.add(int(mid))
                     break
+    homes = [roofs.whole(b) for b in map(project.building, bids) if b is not None]
+    for mid, (p, n) in opening_fit.on_walls(project).items():
+        m = project.model(mid)
+        if mid not in out and m is not None:
+            ends = np.array(m.bounds(), float)
+            corners = np.array([[ends[i, 0], ends[j, 1], ends[k, 2]] for i in (0, 1) for j in (0, 1) for k in (0, 1)])
+            if any(opening_fit.sits_on(s, p, n, corners) for s in homes):
+                out.add(int(mid))
     return out
 
 
@@ -648,13 +660,42 @@ def iter_colliders(
     return mark_on_walls(project, out)
 
 
-def mark_on_walls(project, colliders: Iterable[Collider | None]) -> list[Collider]:
-    """*colliders* (without the Nones), with ``on_wall`` set for the doors, windows, ... that stick to a wall."""
+def mark_on_walls(project, colliders: Iterable[Collider | None], pose: dict | None = None) -> list[Collider]:
+    """*colliders* (without the Nones), with ``on_wall`` set for the doors, windows, ... that stick to a wall. *pose*:
+    {number of a model: its matrix} when the colliders are where the models were, not where they are."""
     out = [c for c in colliders if c is not None]
     if not any(c.kind == "model" for c in out) or not getattr(project, "groups", None):
         return out
     hung = opening_fit.on_walls(project)
-    return [replace(c, on_wall=True) if c.kind == "model" and c.item_id in hung else c for c in out]
+    for i, c in enumerate(out):
+        if c.kind == "model" and c.item_id in hung:
+            spots = (hung[c.item_id],)
+            if pose is not None and pose.get(c.item_id) is not None:
+                was = np.asarray(pose[c.item_id], float).reshape(4, 4)
+                spots = _moved_spots(spots, was @ np.linalg.inv(project.model(c.item_id).matrix))
+            out[i] = replace(c, on_wall=spots)
+    return out
+
+
+def _moved_spots(spots: tuple, a: np.ndarray) -> tuple:
+    """Collider.on_wall of a thing moved by the 4x4 *a*."""
+    turn = np.linalg.inv(a[:3, :3]).T
+    rows = [(a[:3, :3] @ p + a[:3, 3], turn @ n) for p, n in spots]
+    return tuple((p, n / max(float(np.linalg.norm(n)), 1e-12)) for p, n in rows)
+
+
+def _on_its_wall(thing: Collider, house: Collider) -> bool:
+    """Does the door, window, ... *thing* sit on a wall or a sloping roof of the building *house*?"""
+    if not thing.on_wall or house.house is None:
+        return False
+    xy = np.asarray(thing.footprint.convex_hull.exterior.coords, float)[:-1]
+    body = np.vstack([np.column_stack([xy, np.full(len(xy), z)]) for z in (thing.z0, thing.z1)])
+    spots = thing.on_wall
+    if house.went is not None:  # looked at where the building was
+        back = np.linalg.inv(house.went)
+        spots, body = _moved_spots(spots, back), body @ back[:3, :3].T + back[:3, 3]
+    s = roofs.whole(house.house)
+    return all(opening_fit.sits_on(s, p, n, body) for p, n in spots)
 
 
 def colliders_from_pose(project, base: dict, bids: Iterable[int] = (), mids: Iterable[int] = ()) -> list[Collider]:
@@ -687,7 +728,7 @@ def colliders_from_pose(project, base: dict, bids: Iterable[int] = (), mids: Ite
             if c is not None:
                 out.append(c)
 
-    return mark_on_walls(project, out)
+    return mark_on_walls(project, out, m_map)
 
 
 # =========================================================================== fast transforms
@@ -698,6 +739,10 @@ def shift_collider(c: Collider, dx: float, dy: float, dz: float = 0.0) -> Collid
     if c.top_footprint is not None:
         top_fp = affinity.translate(c.top_footprint, xoff=dx, yoff=dy) if (dx or dy) else c.top_footprint
     x0, y0, x1, y1 = c.bounds_xy
+    went = None
+    if c.house is not None:
+        went = np.eye(4) if c.went is None else c.went.copy()
+        went[:3, 3] += (dx, dy, dz)
     return Collider(
         kind=c.kind,
         item_id=c.item_id,
@@ -709,7 +754,9 @@ def shift_collider(c: Collider, dx: float, dy: float, dz: float = 0.0) -> Collid
         is_flat_top=c.is_flat_top,
         top_footprint=top_fp,
         bounds_xy=(x0 + dx, y0 + dy, x1 + dx, y1 + dy),
-        on_wall=c.on_wall,
+        on_wall=tuple((p + (dx, dy, dz), n) for p, n in c.on_wall),
+        house=c.house,
+        went=went,
     )
 
 
@@ -739,7 +786,9 @@ def transform_collider(c: Collider, matrix: np.ndarray) -> Collider | None:
         is_flat_top=is_flat_top,
         top_footprint=fp if is_flat else (top_fp if is_flat_top else None),
         bounds_xy=fp.bounds,
-        on_wall=c.on_wall,
+        on_wall=_moved_spots(c.on_wall, a) if c.on_wall else (),
+        house=c.house,
+        went=None if c.house is None else a if c.went is None else a @ c.went,
     )
 
 
@@ -786,10 +835,12 @@ def shapes_overlap(a: Collider, b: Collider) -> bool:
         * On top of solid (``abs(face.z0 - solid.z1) <= Z_EPS``) -> False (stacking allowed).
         * Strictly inside solid OR coplanar at solid's base -> True iff ``xy_overlap_area > XY_EPS``.
     - Flat face vs flat face at same Z (``abs(a.z0 - b.z0) <= Z_EPS``) -> True iff ``xy_overlap_area > XY_EPS``.
-    - What sticks to a wall (``on_wall``) vs a building -> False: it is meant to be in it.
+    - What sticks to a wall (``on_wall``) vs the building whose wall it sits on -> False: it is meant to be in it.
     """
-    if (a.on_wall and b.kind == "building") or (b.on_wall and a.kind == "building"):
-        return False
+    return _shapes_meet(a, b) and not _on_its_wall(a, b) and not _on_its_wall(b, a)
+
+
+def _shapes_meet(a: Collider, b: Collider) -> bool:
     if not _aabb_xy_overlap(a.bounds_xy, b.bounds_xy):
         return False
 
@@ -937,7 +988,7 @@ def resolve_group_placement(
         is_flat_top=False,
         top_footprint=None,
         bounds_xy=union_fp.bounds,
-        on_wall=all(c.on_wall for c in candidates),
+        on_wall=tuple(s for c in candidates for s in c.on_wall) if all(c.on_wall for c in candidates) else (),
     )
     ok, resolved_z, ref = resolve_placement(env, colliders, allow_stack=True, support_ratio=support_ratio)
     if not ok:

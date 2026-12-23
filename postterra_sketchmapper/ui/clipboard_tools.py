@@ -24,7 +24,7 @@ from dataclasses import replace
 import numpy as np
 from PySide6 import QtGui, QtWidgets
 
-from .. import overlap, soft_look
+from .. import opening_fit, overlap, soft_look
 from ..project import (
     Layer,
     ModelObject,
@@ -607,18 +607,10 @@ class ClipboardTools:
             new_b, new_m = paste_snapshot(self.project, snap, offset=off, parent_group=parent_gid)
             if not new_b and not new_m:
                 return False
-            ok, _dz, _ref = overlap.check_new_items(self.project, new_b, new_m, allow_stack=False, hidden=hidden)
+            ok = self._copy_beside_on_wall(new_b, new_m, off, hidden) or overlap.check_new_items(
+                self.project, new_b, new_m, allow_stack=False, hidden=hidden)[0]
             if not ok:
-                hb, hm = hidden if hidden is not None else (None, None)
-                static = overlap.iter_colliders(self.project, ignore_buildings=new_b, ignore_models=new_m,
-                                                hidden_buildings=hb, hidden_models=hm)
-                cands = overlap.mark_on_walls(self.project, (
-                    [overlap.collider_from_building(self.project.building(i)) for i in new_b
-                     if self.project.building(i) is not None]
-                    + [overlap.collider_from_model(self.project.model(i)) for i in new_m
-                       if self.project.model(i) is not None
-                       and not overlap.is_ground_or_terrain_model(self.project.model(i))]
-                ))
+                cands, static = self._copy_colliders(new_b, new_m, hidden)
                 delta = overlap.find_clear_paste_offset(cands, static, step, start_count=1)
                 if delta is None:
                     if self.project.undo():
@@ -633,6 +625,33 @@ class ClipboardTools:
         noun = "item" if n == 1 else "items"
         self._clipboard_status(f"Pasted {n} {noun}{stack_note} · drag to move or Ctrl+D to duplicate again")
         return True
+
+    def _copy_colliders(self, new_b, new_m, hidden) -> tuple:
+        """(the overlap.Colliders of the copies, those of everything else)."""
+        prj = self.project
+        hb, hm = hidden if hidden is not None else (None, None)
+        static = overlap.iter_colliders(prj, ignore_buildings=new_b, ignore_models=new_m,
+                                        hidden_buildings=hb, hidden_models=hm)
+        blds, models = (([get(i) for i in ids if get(i) is not None])
+                        for get, ids in ((prj.building, new_b), (prj.model, new_m)))
+        return overlap.mark_on_walls(prj, [overlap.collider_from_building(b) for b in blds] + [
+            overlap.collider_from_model(m) for m in models if not overlap.is_ground_or_terrain_model(m)]), static
+
+    def _copy_beside_on_wall(self, new_b, new_m, off, hidden) -> bool:
+        """Copies of doors, windows, ... that were made *off* from the ones they are of: right beside those, on their
+        wall. (A step north put the copy of a window in a south wall inside the house.) False for other things."""
+        prj = self.project
+        if not opening_fit.hung(prj, new_b, new_m):
+            return False
+        prj.move_items(new_b, new_m, *(-v for v in off), checkpoint=False)
+        ways = opening_fit.beside(prj, new_b, new_m)
+        cands, static = self._copy_colliders(new_b, new_m, hidden) if ways else ([], [])
+        for v in ways:
+            if overlap.first_overlap([overlap.shift_collider(c, *v) for c in cands], static) is None:
+                prj.move_items(new_b, new_m, *v, checkpoint=False)
+                return True
+        prj.move_items(new_b, new_m, *off, checkpoint=False)
+        return False
 
     def duplicate_selection(self) -> bool:
         """Ctrl+D: duplicate selected buildings, models, placed designs, or groups in one undo step."""
@@ -649,18 +668,10 @@ class ClipboardTools:
         if not new_b and not new_m:
             return False
         hidden = self._overlap_hidden() if hasattr(self, "_overlap_hidden") else None
-        ok, _dz, _ref = overlap.check_new_items(self.project, new_b, new_m, allow_stack=False, hidden=hidden)
+        ok = self._copy_beside_on_wall(new_b, new_m, step, hidden) or overlap.check_new_items(
+            self.project, new_b, new_m, allow_stack=False, hidden=hidden)[0]
         if not ok:
-            hb, hm = hidden if hidden is not None else (None, None)
-            static = overlap.iter_colliders(self.project, ignore_buildings=new_b, ignore_models=new_m,
-                                            hidden_buildings=hb, hidden_models=hm)
-            cands = overlap.mark_on_walls(self.project, (
-                [overlap.collider_from_building(self.project.building(i)) for i in new_b
-                 if self.project.building(i) is not None]
-                + [overlap.collider_from_model(self.project.model(i)) for i in new_m
-                   if self.project.model(i) is not None
-                   and not overlap.is_ground_or_terrain_model(self.project.model(i))]
-            ))
+            cands, static = self._copy_colliders(new_b, new_m, hidden)
             delta = overlap.find_clear_paste_offset(cands, static, step, start_count=1)
             if delta is None:
                 if self.project.undo():

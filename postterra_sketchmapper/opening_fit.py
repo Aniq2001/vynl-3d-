@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from functools import cached_property
 
 import numpy as np
+from shapely.affinity import translate
 from shapely.geometry import MultiPoint, Point, Polygon, box
 
 Z = np.array([0.0, 0.0, 1.0])
@@ -398,16 +399,62 @@ def walls_for(prj, bids, mids, held, skip=()) -> Walls | None:
     return None if n is None or n[2] > 0.95 else Walls(prj, g, held, skip)
 
 
-def on_walls(prj) -> set:
-    """The numbers of the models of all copies that stick to a wall or a sloping roof (a door, a window, a lamp): they
-    are meant to be in it."""
-    out = set()
+def on_walls(prj) -> dict:
+    """{number of a model: (where it sticks to its wall, the way it looks there)} of all copies that stick to a wall or
+    a sloping roof (a door, a window, a lamp): they are meant to be in it."""
+    out = {}
     for g in prj.groups:
         d = prj.definition(g.definition) if g.is_component else None
         n = None if d is None or d.glue == "none" else _out(g)
         if n is not None and n[2] <= 0.95:
-            out |= set(prj.group_items(g.id)[1])
+            out.update(dict.fromkeys(prj.group_items(g.id)[1], (np.array(g.matrix[:3, 3], float), n)))
     return out
+
+
+def sits_on(s, p, n, points) -> bool:
+    """Does what sticks at *p*, looking the way *n*, sit on a face of solid *s*, or a little in or before it? *points*:
+    of its body, some of which is on that face."""
+    looks = np.flatnonzero(s.normals() @ n > 0.99)
+    first = np.array([s.vertices[s.faces[f][0][0]] for f in looks]).reshape(-1, 3)
+    for f in looks[np.abs(np.einsum("ij,ij->i", p - first, s.normals()[looks])) <= IN_WALL]:
+        poly, o, u, v = s.polygon2d(int(f))
+        flat = np.column_stack([(points - o) @ u, (points - o) @ v])
+        if Polygon(poly.exterior).buffer(0.01).intersects(box(*flat.min(axis=0), *flat.max(axis=0))):
+            return True
+    return False
+
+
+def hung(prj, bids, mids) -> list:
+    """[(copy, the way it looks)] when the things are all doors, windows, ... that stick to walls, else []."""
+    rows = [(g, _out(g)) for g in _copies(prj, bids, mids) if prj.definition(g.definition).glue != "none"]
+    rows = [(g, n) for g, n in rows if n is not None and n[2] <= 0.95]
+    held = [prj.group_items(g.id) for g, _n in rows]
+    whole = {i for b, _m in held for i in b} == set(bids) and {i for _b, m in held for i in m} == set(mids)
+    return rows if whole else []
+
+
+def beside(prj, bids, mids) -> list:
+    """The moves along the wall, the shortest first, for things that are all doors, windows, ... on one wall: past
+    their own width, to the right or else to the left, first those that stay on the wall. [] for other things."""
+    rows = hung(prj, bids, mids)
+    if not rows:
+        return []
+    n = rows[0][1]
+    axes, found = wall_axes(n), wall_of(prj, rows[0][0])
+    if axes is None or found is None or any(m @ n < 0.99 for _g, m in rows):
+        return []
+    P, right = prj._items_points(bids, mids), axes[0]
+    s, wall = prj.view_solid(found[0]), Polygon()
+    for f in np.flatnonzero(s.normals() @ n > 0.99):
+        poly, o, u, v = s.polygon2d(int(f))
+        if abs(float((rows[0][0].matrix[:3, 3] - o) @ n)) <= ON_WALL:
+            at = [x * u + y * v + o for x, y in poly.exterior.coords]
+            wall = wall.union(Polygon([(p @ axes[0], p @ axes[1]) for p in at]).buffer(0))
+    body = MultiPoint(np.column_stack([P @ axes[0], P @ axes[1]])).convex_hull
+    step, own = float(np.ptp(P @ right)) + 0.5, body.intersection(wall).area
+    ways = [k * way * step for k in range(1, 25) for way in (1, -1)]
+    stays = [translate(body, d).intersection(wall).area > 0.98 * own for d in ways]
+    return [right * d for on in (True, False) for d, there in zip(ways, stays) if there is on]
 
 
 def unglue(prj, bids, mids) -> int:

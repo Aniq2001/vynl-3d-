@@ -228,9 +228,12 @@ def test_a_glued_window_slides_and_unglue_lets_it_go(win):
     assert "Unglued" in said(win) and opening_fit.glued_normal(prj, [], prj.group(g.id).models) is None
     win.select_group(g.id)
     at = spot()
-    drag_move(win, at + (.5, 0, .5), at + (.5, -.6, .5))
+    drag_move(win, at + (.5, 0, .5), at + (.5, -4, .5))  # out in the yard (over the wall the mouse catches the wall)
 
     assert abs(spot()[1] - at[1]) > .05
+    prj.move_items([], prj.group(g.id).models, *(at + (0, -.1, 0) - spot()))  # near the wall again
+    win._after_model_change()
+    win.select_group(g.id)
     win.set_mode("select")
     win.select_group(g.id)
     win.run_command("glueagain")

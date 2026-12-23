@@ -368,16 +368,97 @@ def test_a_window_in_its_wall_is_not_stopped_by_the_wall(moving, kind):
     assert np.allclose(prj_bounds(prj, gid)[0] - at - a, (1, 0, 0), atol=1e-6)
 
 
-def test_the_copy_of_a_window_is_right_beside_it(moving):
-    """The wall was in its way: it went on until it was out of the building."""
+@pytest.mark.parametrize("way", ["Ctrl+D", "Ctrl+V"])
+@pytest.mark.parametrize("at, n", [((6, 0), S), ((0, 4), (-1.0, 0, 0)), ((12, 4), (1.0, 0, 0)), ((6, 8), (0, 1.0, 0))],
+                         ids=["south", "west", "east", "north"])
+def test_the_copy_of_a_window_is_right_beside_it(moving, at, n, way):
+    """It came inside the house for a south or a west wall, and out behind it with the wall in its way."""
+    from postterra_sketchmapper import designs as ds
+
     win, prj = moving.win, moving.prj
-    gid = moving.design("window_casement", 3)
+    b = prj.add_building(box(40, 0, 52, 8), 3.0)
+    gid = ds.place_in_wall(prj, "window_casement", b.id, (at[0] + 40, at[1], 1.5), n)[1].id
+    win._after_model_change()
+    taken = [prj_bounds(prj, gid)]
     win.select_group(gid)
-    assert win.duplicate_selection()
-    copy, = win.selected_models
-    a, b = prj_bounds(prj, gid)
-    assert copy not in prj.group_items(gid)[1]
-    assert np.abs(np.subtract(prj.model(copy).bounds()[0], a)).max() < 2 * (b - a).max()
+    if way == "Ctrl+V":
+        win.copy_selection()
+    for _ in range(3):  # to the right, and to the left when that is off the wall
+        assert win.duplicate_selection() if way == "Ctrl+D" else win.paste_selection()
+        copy, = win.selected_models
+        new = next(g for g in prj.groups if copy in prj.group_items(g.id)[1])
+        found = opening_fit.wall_of(prj, new)
+        assert found is not None and found[0] == b.id and np.allclose(found[1], n)
+        lo, hi = prj_bounds(prj, new.id)
+        assert all(np.any(lo > d - 1e-6) or np.any(hi < c + 1e-6) for c, d in taken)  # not on one that is there
+        assert min(np.abs(lo - c).max() for c, _d in taken) < 2 * (hi - lo).max()
+        taken.append((lo, hi))
+
+
+def _balcony(moving):
+    from postterra_sketchmapper import designs as ds
+
+    prj = moving.prj
+    a = prj.add_building(box(40, 0, 48, 5), 6.0)
+    b = prj.add_building(box(54, 0, 60, 5), 6.0)
+    gid = ds.place_on_wall(prj, "balcony_glass", a.id, (48, 2.5, 3), (1.0, 0, 0))[0].id
+    moving.win._after_model_change()
+    return a.id, b.id, gid
+
+
+def test_another_building_does_not_go_into_a_balcony(moving):
+    win, prj = moving.win, moving.prj
+    _a, b, gid = _balcony(moving)
+    out = float(prj_bounds(prj, gid)[1][0])
+    assert out > 48.5
+    win._set_selection({b}, set())
+    assert win._freemove_typed("-5.9,0,0") and "overlap" in said(win)
+    assert prj.building(b).polygon.bounds[0] == pytest.approx(54)
+    win._last_drag = None
+    assert win._freemove_typed(f"{out - 54:.3f},0,0")  # as far as the balcony
+    assert prj.building(b).polygon.bounds[0] == pytest.approx(out, abs=.002)
+    n = len(prj.buildings)
+    win.new_h.setValue(6.0)
+    win._create_building(box(48, 0, 50, 5))
+    assert len(prj.buildings) == n
+
+
+def test_a_building_is_not_held_by_its_own_balcony(moving):
+    win, prj = moving.win, moving.prj
+    a, _b, _gid = _balcony(moving)
+    win._set_selection({a}, set())
+    assert win._freemove_typed("2,0,0") and "overlap" not in said(win)
+    assert prj.building(a).polygon.bounds[0] == pytest.approx(42)
+
+
+def test_a_balcony_slid_along_its_wall_stops_at_a_building_before_it(moving):
+    win, prj = moving.win, moving.prj
+    _a, _b, gid = _balcony(moving)
+    wing = prj.add_building(box(48, 5, 53, 9), 6.0)
+    prj.add_building(box(40, 5, 48, 9), 6.0)
+    win._after_model_change()
+    win.select_group(gid)
+    was = prj_bounds(prj, gid)
+    assert win._freemove_typed("0,3,0") and "overlap" in said(win)
+    assert np.allclose(prj_bounds(prj, gid), was) and wing is not None
+
+
+def test_a_door_off_its_wall_does_not_go_into_another_building(moving):
+    win, prj = moving.win, moving.prj
+    other = prj.add_building(box(2, -14, 8, -9), 3.0)
+    gid = moving.design("door_panel", 3)
+    win._after_model_change()
+    win.select_group(gid)
+    mids = prj.group_items(gid)[1]
+    prj.move_items([], mids, 0, -4, 0)  # in the yard
+    win._after_model_change()
+    win.select_group(gid)
+    win._last_drag = None
+    was = prj_bounds(prj, gid)
+    assert win._freemove_typed("0,-7,0") and "overlap" in said(win)
+    assert np.allclose(prj_bounds(prj, gid), was) and other is not None
+    win._last_drag = None
+    assert win._freemove_typed("0,4,0") and "overlap" not in said(win)  # and back on its wall
 
 
 def test_a_window_is_not_put_on_another_one(moving):

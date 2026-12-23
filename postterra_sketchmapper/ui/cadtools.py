@@ -1378,6 +1378,7 @@ class CadTools:
     def _model_selection_changed(self):
         self.selected_models &= {m.id for m in getattr(self.project, "models", [])}
         self._render_model_highlight()
+        self._roof_dots_draw()  # (none while a model is selected too: ui/roofdots.py)
         self._sync_model_box()
         if not getattr(self, "_tree_busy", False):
             self._tree_timer.start()

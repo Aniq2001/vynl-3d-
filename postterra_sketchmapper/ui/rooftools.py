@@ -1469,28 +1469,8 @@ class RoofTools(LiveBuilding, RoofManualTools):
     # ------------------------------------------------------------------ SketchUp-style Autofold (Fold / Pull)
     @staticmethod
     def _roof_top_geometry(piece):
-        """Return ``(top_vertices (k, 3), top_edges [(p, q)])`` for *piece*'s upward-facing roof surfaces."""
-        solid = piece.solid
-        N = solid.normals()
-        V = np.asarray(solid.vertices, float)
-        top_faces = [f for f in range(len(solid.faces)) if N[f][2] > 0.05]
-        vid_set = set()
-        edge_set = set()
-        for f in top_faces:
-            for loop in solid.faces[f]:
-                m = len(loop)
-                for i in range(m):
-                    a, b = loop[i], loop[(i + 1) % m]
-                    vid_set.add(a)
-                    edge_set.add((min(a, b), max(a, b)))
-        # Keep highest vertex per XY column so fascia undersides don't duplicate top dots
-        by_xy = {}
-        for i in sorted(vid_set):
-            key = (round(float(V[i, 0]), 4), round(float(V[i, 1]), 4))
-            if key not in by_xy or V[i, 2] > V[by_xy[key], 2]:
-                by_xy[key] = i
-        verts = [V[i] for i in by_xy.values()]
-        edges = [(V[a], V[b]) for a, b in sorted(edge_set)]
+        """Return ``(top_vertices (k, 3), top_edges [(p, q)])`` of *piece*: what roof_points can move."""
+        verts, edges = roof_points.handles(piece)
         # On a flat roof (all top vertices at one Z), add a center apex dot to invite pulling up a peak
         if verts:
             zs = [float(p[2]) for p in verts]

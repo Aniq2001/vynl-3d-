@@ -1701,6 +1701,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         p.renderer.AddObserver("StartEvent", self._sync_view_props)
         p.renderer.AddObserver("StartEvent", self._wrap_chip)
         p.renderer.AddObserver("StartEvent", self._guide_dashes_follow)  # (ui/guide_look.py; the other views' too)
+        p.renderer.AddObserver("StartEvent", self._roof_dots_follow)  # (ui/roofdots.py: none on a small roof)
         # the status chip: the active tool's hint, or what is selected, in the 3D view's lower-left corner. It is
         # shown by self.view_chip, a pill of frosted glass over the view; this text actor (not drawn) keeps what it
         # says, wrapped as the 3D view's own text would be.
@@ -5662,7 +5663,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
     def _on_mouse_leave(self, _obj, _event):
         if hasattr(self, "_pp_clear"):
             self._pp_clear()
-        need_render = False
+        need_render = self._roof_dot_mark(None)
         if hasattr(self, "_clear_label_hover"):
             if getattr(self, "_hover_label", None) is not None or "label_hover_box" in getattr(getattr(self, "plotter", None), "actors", {}):
                 self._clear_label_hover(render=False)

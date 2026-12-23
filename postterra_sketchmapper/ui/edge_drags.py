@@ -89,6 +89,11 @@ class EdgeDrags:
                 return "z"
         p = self._plane_point_n(o, ray, at, (0.0, 0.0, 1.0))
         if p is None or float(np.linalg.norm(p - at)) > FAR:
+            if d.get("roof") and size > 1e-6:  # seen from the side (Front): along the axis the mouse goes
+                xy, _front = project_to_display(ren, np.array([at, at + [1.0, 0, 0], at + [0, 1.0, 0]]))
+                x, y = (abs(float(m @ (v - xy[0]))) for v in xy[1:])
+                if max(x, y) > 1e-3 * size:
+                    return "x" if x >= y else "y"
             return "x" if ground else "z"
         v = p[:2] - at[:2]
         r = float(np.linalg.norm(v))
@@ -134,11 +139,13 @@ class EdgeDrags:
         """(move, words) onto a corner or a middle of something else under the mouse, or None."""
         if not getattr(self, "osnap_on", True):
             return None
-        hit = self.pinpoint_pick_3d(*self.plotter.iren.interactor.GetEventPosition(), allow_face=False)
+        self._pp_left_out = frozenset({int(d["ids"][0])})  # its own corners go along: it stuck to where it just was
+        try:
+            hit = self.pinpoint_pick_3d(*self.plotter.iren.interactor.GetEventPosition(), allow_face=False)
+        finally:
+            self._pp_left_out = frozenset()
         if hit is None or hit.kind not in ("endpoint", "midpoint", "center", "intersection", "guide"):
             return None
-        if hit.owner_key is not None and tuple(hit.owner_key)[:2] == ("b", d["ids"][0]):
-            return None  # (its own corners go along: it stuck to where it just was)
         v = np.asarray(hit.point, float) - np.asarray(d["pos"], float)
         if float(np.linalg.norm(v)) < 1e-6:
             return None

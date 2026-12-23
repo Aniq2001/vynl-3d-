@@ -291,3 +291,167 @@ def test_fold_and_pull_in_the_roof_tool_moves_a_mansards_ridge(win):
     assert win._roof_autofold_move(*up) and d["piece"] is not None
     assert win._roof_autofold_release(*up)
     assert _has(win, a + (0, 0, d["dz"]), 1e-6) and d["dz"] > 0.5
+
+
+# ---------------------------------------------------------------------------- what the review found
+@pytest.mark.parametrize("first", [False, True], ids=["drawn after it", "drawn before it"])
+@pytest.mark.parametrize("miss", [(0, 0), (2, 0), (0, 4), (4, 4)])
+def test_a_corner_dragged_slowly_catches_another_buildings_corner_and_stays_on_it(win, first, miss):
+    """Its own corner goes along under the mouse and was always the nearest: it let go again."""
+    b = win.project.add_building(box(30, 14, 40, 24), 6.0)
+    if first:
+        win.project.buildings = [win.project.buildings[1], win.project.buildings[0]]
+    win._after_model_change()
+    win.select_roof(win.bid)
+    p = max(rp.handles(_roof(win))[0], key=lambda p: p[0] + p[1])
+    corner = np.array([30.0, 14.0, win.project.building(b.id).roof_z])
+    a, end = _px(win, p), _px(win, corner) + miss
+    _event(win, "MouseMoveEvent", a)
+    _event(win, "LeftButtonPressEvent", a)
+    n = int(np.linalg.norm(end - a) / 3)
+    for k in range(1, n + 1):
+        _event(win, "MouseMoveEvent", a + (end - a) * k / n)
+    for _ in range(3):  # it rests there
+        _event(win, "MouseMoveEvent", end)
+        assert "Endpoint" in win.statusBar().currentMessage()
+    _event(win, "LeftButtonReleaseEvent", end)
+    assert _has(win, (30.0, 14.0, p[2]), 1e-6) or _has(win, corner, 1e-6)
+
+
+def test_a_model_selected_with_the_roof_moves_with_it(win):
+    from postterra_sketchmapper.loaders import MeshPart
+
+    V = np.array([[40, 0, 0], [41, 0, 0], [40, 1, 0], [40, 0, 1]], float)
+    m = win.project._add_geo_model("chimney", [MeshPart(vertices=V, faces=np.array(
+        [[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]]), color=(9, 9, 9), name="chimney")], "x")
+    win._after_model_change()
+    win.select_roof(win.bid)
+    assert _dots(win) is not None
+    win.selected_models = {m.id}
+    win._model_selection_changed()
+    assert _dots(win) is None and win._roof_dot_at(*_px(win, _ends(win)[0]), press=True) is None
+    win.selected_models = set()
+    win._model_selection_changed()
+    assert _dots(win) is not None
+
+
+def test_a_roof_small_on_the_screen_moves_whole(win):
+    _look(win, (-100.0, -130.0, 380.0))
+    size = np.ptp([_px(win, p) for p in rp.handles(_roof(win))[0]], axis=0).max()
+    assert 20 < size < 160
+    win.plotter.renderer.InvokeEvent("StartEvent")  # a frame starts
+    assert not win.plotter.actors["roof_dots"].GetVisibility()
+    a, b = _ends(win)
+    assert all(win._roof_dot_at(*_px(win, p), press=True) is None for p in (a, b, (a + b) / 2))
+    _look(win, FROM_ABOVE)
+    win.plotter.renderer.InvokeEvent("StartEvent")  # a frame starts
+    assert win.plotter.actors["roof_dots"].GetVisibility()
+    assert win._roof_dot_at(*_px(win, a), press=True) is not None
+
+
+@pytest.mark.parametrize("mode", ["select", "movebld"])
+def test_alt_pressed_on_the_way_or_before_it_holds_the_drag_upright(win, mode):
+    from PySide6 import QtCore, QtGui
+
+    def alt(kind):
+        win._nudge_keys.eventFilter(win.plotter.interactor, QtGui.QKeyEvent(kind, Qt.Key_Alt, Qt.NoModifier))
+    win.set_mode(mode)
+    a, _b = _ends(win)
+    q = a + (-2.0, 1.5, 0.0)
+    _drag(win, a, q, release=False)
+    assert _has(win, q)
+    alt(QtCore.QEvent.KeyPress)
+    assert win._drag["lock"] == "z" and np.allclose(win._drag["delta"][:2], 0)
+    alt(QtCore.QEvent.KeyRelease)
+    assert win._drag["lock"] is None and _has(win, q)
+    _event(win, "LeftButtonReleaseEvent", _px(win, q))
+    win._abort("press") if win._drag is not None else None
+
+
+def test_alt_held_before_the_press_in_move(win):
+    win.set_mode("movebld")
+    a, _b = _ends(win)
+    win.plotter.iren.interactor.SetAltKey(1)
+    try:
+        assert win._begin_roof_dot_drag(*_px(win, a)) and win._drag["lock"] == "z"
+    finally:
+        win.plotter.iren.interactor.SetAltKey(0)
+        win._drag = None
+
+
+def test_seen_from_the_front_a_corner_slides_sideways(win):
+    """The level plane is a line there: every drag went up or down."""
+    _look(win, (12.0, -60.0, 8.0), (12.0, 8.0, 8.0))
+    win.plotter.camera.parallel_projection = True
+    win.plotter.camera.parallel_scale = 12.0
+    a, _b = _ends(win)
+    _drag(win, a, a + (2.0, 0.0, 0.0))
+    now = _ends(win)[0]
+    assert np.allclose(now, a + (2.0, 0.0, 0.0), atol=0.12)
+    _drag(win, now, now + (0.0, 0.0, 1.5))
+    assert np.allclose(sorted(_ends(win), key=lambda p: -p[2])[0], now + (0.0, 0.0, 1.5), atol=0.12)
+
+
+def test_a_section_plane_cuts_the_dots_too(win):
+    win.project.set_section((12.0, 0.0, 0.0), (1.0, 0.0, 0.0))
+    win.section_on = True
+    win._apply_section()
+    west = [p for p in rp.handles(_roof(win))[0] if p[0] < 11]
+    east = [p for p in rp.handles(_roof(win))[0] if p[0] > 13]
+    assert west and east and win.plotter.actors["roof_dots"].GetMapper().GetClippingPlanes().GetNumberOfItems() == 1
+    b = win.project.building(win.bid)
+    assert not any(win._roof_dot_seen(b, p) for p in west) and any(win._roof_dot_seen(b, p) for p in east)
+    win._roof_dots_draw()  # (drawn again, they are cut as well)
+    assert win.plotter.actors["roof_dots"].GetMapper().GetClippingPlanes().GetNumberOfItems() == 1
+    win.section_on = False
+    win._apply_section()
+    assert any(win._roof_dot_seen(b, p) for p in west)
+
+
+def test_the_mark_goes_when_the_mouse_leaves_the_view(win):
+    _event(win, "MouseMoveEvent", _px(win, _ends(win)[0]))
+    assert "roof_dot_hot" in win.plotter.actors
+    win.plotter.iren.interactor.InvokeEvent("LeaveEvent")
+    assert "roof_dot_hot" not in win.plotter.actors
+    assert win.plotter.interactor.cursor().shape() != Qt.PointingHandCursor
+
+
+def _fold(w, at, up=40):
+    w.set_mode("roof")
+    x, y = _px(w, at)
+    assert w._roof_autofold_press(x, y)
+    for k in (up // 2, up):
+        w._roof_autofold_move(x, y + k)
+    w._roof_autofold_release(x, y + up)
+
+
+@pytest.mark.parametrize("at", [(4.0, 2.0), (12.0, 5.5)], ids=["lower slope", "upper slope"])
+def test_fold_and_pull_makes_a_corner_on_a_multi_tier_roof(win, at):
+    win.project.set_roof(win.bid, RoofSpec("multi_tier"))
+    win._after_model_change()
+    _look(win, FROM_THE_SIDE)
+    s = _roof(win).solid
+    V, F, _own = s.triangles()
+    z = max(float(np.linalg.solve(np.column_stack([V[t], np.ones(3)])[:, [0, 1, 3]], V[t][:, 2]) @ (*at, 1.0)) for t in F
+            if abs(np.cross((V[t][1] - V[t][0])[:2], (V[t][2] - V[t][0])[:2])) > 1e-6
+            and _inside(at, V[t][:, :2]))
+    _fold(win, (*at, z))
+    assert _roof(win).spec.kind == "custom" and _roof(win).solid.is_closed()
+    assert float(np.linalg.norm(_roof(win).solid.vertices[:, :2] - at, axis=1).min()) < 0.05
+
+
+def _inside(p, T):
+    from shapely.geometry import Point, Polygon
+
+    return Polygon(T).buffer(1e-9).contains(Point(p))
+
+
+def test_fold_and_pull_offers_only_what_it_can_move(win):
+    """On a pyramid that isn't square it offered a second corner beside each corner of the eaves, and refused them."""
+    win.project.set_roof(win.bid, RoofSpec("pyramid"))
+    win._after_model_change()
+    piece = _roof(win)
+    verts, edges = win._roof_top_geometry(piece)
+    assert len(verts) == 5 and len(edges) == 8
+    for a, b in [(p, p) for p in verts] + edges:
+        assert rp.moved(piece, a, b, (0.0, 0.0, 0.5), add=True).solid.is_closed()

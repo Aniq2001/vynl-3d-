@@ -85,9 +85,10 @@ class SelectMove:
         self.plotter.interactor.installEventFilter(self._nudge_keys)
 
     def _select_move_alt_lock(self, pressed: bool) -> bool:
-        """Hold Alt during an active Move drag to lock smoothly along vertical Z; release Alt to let go."""
+        """Hold Alt during an active Move drag (or that of a roof's corner or line) to lock smoothly along vertical Z;
+        release Alt to let go."""
         d = getattr(self, "_drag", None)
-        if d is None or d.get("kind") != "move":
+        if d is None or not (d.get("kind") == "move" or d.get("kind") == "edge" and d.get("roof")):
             return False
         if pressed:
             if d.get("lock") is not None:

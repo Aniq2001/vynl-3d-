@@ -686,11 +686,10 @@ Drawn and automatic buildings can be reshaped face by face. A building gets its 
   * **Put a roof's lines where the photo has them** (every type of roof): a selected roof shows a dot on each corner,
     in **Select** and in **Move**. Drag a dot to move that corner, or a line (a ridge, a hip, an eave) to move the
     line; the slopes beside it follow. Looked at from above it slides level under the mouse; from the side, up the
-    screen raises it. **Alt** (in Select) or the **Up** key: only up and down; **Right** / **Left**: along red or
-    green; then type a number to make it exact. A photo on the roof (a TIF, the map) stays in its place while the
+    screen raises it. **Alt** or the **Up** key: only up and down; **Right** / **Left**: along red or green; then type a number to make it exact. A photo on the roof (a TIF, the map) stays in its place while the
     lines move over it, also on a slope that grows. A gable's ridge end pulled in makes a hip there, and pulled out
     again a gable. The roof is hand-made after that (Ctrl+Z puts the type and its pitch back). A drag anywhere else on
-    the roof moves it whole, as before. For a *new* corner, use **Fold / Pull** in the Roof tool.
+    the roof moves it whole, as before; a roof that is small on the screen has no dots, so zoom in first. For a *new* corner, use **Fold / Pull** in the Roof tool.
   * Roofs from **Designs › Roofs** and on ready buildings are roof pieces too.
 * **Cut** (U): openings of any shape, pushed in, pulled out or right through, in one go. Choose the shape in the
   chips at the top of the 3D view (or press Tab):

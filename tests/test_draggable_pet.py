@@ -309,13 +309,17 @@ def test_floating_pet_stays_alive_and_never_walks_into_3d_scene(main_win):
     forbidden = compute_forbidden_scene_region(main_win, exclude=pet)
 
     seen_poses = set()
+    xs = set()
     for _ in range(1200):
         pet.advance(0.1, pointer=None)
         seen_poses.add(pet.pose())
-        assert pet.body_rect_in_window() == start_rect
-        assert not forbidden.intersects(pet.body_rect_in_window())
+        br = pet.body_rect_in_window()
+        xs.add(br.center().x())
+        assert main_win.rect().contains(br)
+        assert not forbidden.intersects(br)
+        assert abs(br.center().y() - start_rect.center().y()) <= 6  # stays on horizontal strip (hop/stroll only)
     assert "sleep" in seen_poses
-    assert not ({"walk", "run", "play"} & seen_poses)
+    assert "walk" in seen_poses and len(xs) > 5  # safely patrols horizontal top bar without entering 3D scene
 
     # Pointer wakes it and makes it look toward pointer
     near = pet.mapToGlobal(pet.body_rect().center().toPoint()) + QtCore.QPoint(25, 0)
@@ -396,7 +400,9 @@ def test_resizing_window_so_pet_overlaps_3d_scene_snaps_pet_back_to_status_bar(q
 
 def test_context_menu_returns_floating_pet_to_status_bar(main_win):
     pet = main_win.pet
-    assert pet.build_context_menu() is None  # not shown when already docked
+    docked_menu = pet.build_context_menu()
+    assert docked_menu is not None
+    assert "Return pet to status bar" not in [a.text() for a in docked_menu.actions()]
 
     top_target = main_win.top_bar.mapToGlobal(QtCore.QPoint(main_win.top_bar.width() // 2, main_win.top_bar.height() // 2))
     _drag_pet(pet, top_target)
@@ -404,11 +410,10 @@ def test_context_menu_returns_floating_pet_to_status_bar(main_win):
 
     menu = pet.build_context_menu()
     assert menu is not None
-    actions = menu.actions()
-    assert len(actions) == 1
-    assert actions[0].text() == "Return pet to status bar"
+    ret_actions = [a for a in menu.actions() if a.text() == "Return pet to status bar"]
+    assert len(ret_actions) == 1
 
-    actions[0].trigger()
+    ret_actions[0].trigger()
     _settle()
     assert pet.is_docked()
     assert pet.parentWidget() is main_win.statusBar()

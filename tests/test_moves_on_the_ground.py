@@ -14,7 +14,8 @@ from PySide6.QtCore import Qt
 from shapely.geometry import box
 
 import postterra_sketchmapper
-from postterra_sketchmapper import designs as ds, face_make, lines3d, opening_fit
+from postterra_sketchmapper import designs as ds, face_make, lines3d, mapphoto, opening_fit
+from postterra_sketchmapper.loaders import MeshPart
 from test_face_editing import box_model, event, win  # noqa: F401 (win is a fixture)
 from test_more_drawing import look, made, px, said, select  # noqa: F401 (made is a fixture)
 
@@ -167,6 +168,38 @@ def photo(prj, folder, at=((-30, 20), (30, 20), (30, -20), (-30, -20))):
 
     Image.new("RGB", (40, 30), (90, 120, 160)).save(folder / "map.png")
     return prj.add_photo_ground(folder / "map.png", local_corners=[tuple(p) for p in at])
+
+
+def test_an_imported_plan_and_a_satellite_map_stay_on_the_ground(scene):
+    prj = scene.prj
+    flat = MeshPart(np.array([[4, -8, 0], [8, -8, 0], [8, -5, 0], [4, -5, 0]], float), np.array([[0, 1, 2], [0, 2, 3]]))
+    filled = prj._add_geo_model("Faces", [flat], "").id  # as a filled area of a DXF plan comes in
+    line = lines3d.add_lines(prj, [([(4, -8, 0), (8, -8, 0), (8, -5, 0)], False)]).id
+    picture = mapphoto.MapPhoto(np.full((50, 80, 3), 140, np.uint8), (-40, -60, 40, -10), "satellite")
+    sat = mapphoto.apply_map_photo(prj, {}, "Satellite photo", (picture, 0.0))["plate"]
+    scene.shown(None)
+    for mids, at in (([filled, line], (6, -6, 0)), ([sat], (-9, -20, 0)), ([sat, filled], (6, -6, 0))):
+        moves = scene.drag([], mids, at, np.add(at, (0, -2, 0)), np.add(at, (0, -4, 0)))
+        assert went(moves, (0, -4, 0), of={f"model {i}" for i in mids})
+        prj.undo()
+        scene.shown(None)
+
+
+def test_a_cutting_plane_still_goes_up_and_down_with_the_mouse(scene):
+    scene.win._set_selection({scene.house}, set())
+    assert scene.win.split_plane_tool()
+    plane = scene.prj.models[-1].id
+    moves = scene.drag([], [plane], (10.2, -0.1, 1.5), (10.2, -0.1, 2.5), eye="low")
+    assert 0.8 < moves[f"model {plane}"][2] < 1.2
+
+
+@pytest.mark.parametrize("z", [0.0, 0.006])
+def test_a_face_meets_the_edge_of_another_one_on_the_ground(scene, z):
+    """(One drawn on a map photo lies 6 mm higher than one beside the photo.)"""
+    f, other = scene.face(12, -8, 16, -5), scene.face(18, -9, 24, -4, z=z)
+    moves = scene.drag([], [f], (16, -5, 0), (17, -5, 0), (18.05, -4.05, 0))  # the mouse just inside the other's corner
+    assert went(moves, (2, 1, 0), of={f"model {f}"}) and "Endpoint" in said(scene.win)
+    assert not moves[f"model {other}"].any()
 
 
 @pytest.mark.parametrize("z", [0.006, 2.0])

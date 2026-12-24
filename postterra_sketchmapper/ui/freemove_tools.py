@@ -24,10 +24,11 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
-from .. import cad, face_make, line_erase, lines3d, opening_fit
+from .. import cad, face_make, mapphoto, opening_fit
 from ..modeling import line_ray_param, ray_plane_z
 from . import glass as gl
 from . import theme as th
+from .inge_solid import CUT_SOURCE
 from .photo_grips import is_only_photo_grounds, is_photo_ground
 
 AXIS_VECTORS: dict[str, tuple[float, float, float]] = {
@@ -62,29 +63,35 @@ def _snap(value: float, step: float) -> float:
     return round(value / step) * step if step and step > 0.0 else float(value)
 
 
+SAME_LEVEL = 0.01  # m: a face drawn on a map photo lies a few mm higher than one beside the photo
+
+
 def _lies_level(m) -> bool:
-    """Is the model a flat face or lines, drawn level (on the ground, on a floor)?"""
-    if not (line_erase.is_drawn_face(m) or lines3d.is_lines(m)):
-        return False
+    """Has the model no height: a face or lines drawn level, an imported plan? (A cutting plane is put at any height.)"""
     lo, hi = m.bounds()
-    return float(hi[2] - lo[2]) < face_make.FLAT
+    return float(hi[2] - lo[2]) < face_make.FLAT and m.source != CUT_SOURCE
+
+
+def _is_map(m) -> bool:
+    """Is the model a photo or a map on the ground?"""
+    return is_photo_ground(m) or str(m.source).startswith(mapphoto.SOURCE_PREFIX)
 
 
 def follows_mouse(prj, bids, mids) -> str:
     """How the things go with the mouse while Free 3D is on (what is locked does not move, so it does not count):
 
-    * ``"ground"``: they slide at the height they are at, as a building does. A building is among them, or a ground
-      photo and nothing that stands up.
-    * ``"level"``: the same, but onto a roof or a block under the mouse. Only what is drawn flat and lies level.
+    * ``"ground"``: they slide at the height they are at, as a building does. A building is among them, or a photo or a
+      map on the ground and nothing that stands up.
+    * ``"level"``: the same, but onto a roof or a block under the mouse. Only what is flat and lies level.
     * ``"3d"``: models: also up and down with the mouse."""
     locked_b, locked_m = prj.locked_items()
     if any(i not in locked_b for i in bids):
         return "ground"
     models = [prj.model(i) for i in mids if i not in locked_m]
-    drawn = [m for m in models if not is_photo_ground(m)]
-    if not all(_lies_level(m) for m in drawn):
+    others = [m for m in models if not _is_map(m)]
+    if not all(_lies_level(m) for m in others):
         return "3d"
-    return "level" if drawn and len(drawn) == len(models) else "ground"
+    return "level" if others and len(others) == len(models) else "ground"
 
 
 def free_move_delta(
@@ -948,8 +955,10 @@ class FreeMoveTools:
             ex_mids = set(d.get("mids", ())) | (set() if walls is None else walls.hang)
             level = d["_follows"] == "level" and not off_wall
             if level:  # a map or a photo on the ground is open ground
-                ex_mids |= {m.id for m in self.project.models if self._is_ground_model(m)}
+                ex_mids |= {m.id for m in self.project.models if _is_map(m)}
             snap_pos = self._freemove_pick_other_surface(x, y, ex_bids, ex_mids)
+            if level and snap_pos is not None and abs(snap_pos[2] - d["pos"][2]) < SAME_LEVEL:
+                snap_pos = None  # so is a face beside it, or the floor it lies on
             on_wall = None if walls is None else walls.under(o, ray, snap_pos)
             snap_pos = snap_pos if on_wall is None else on_wall
             free_3d = snap_pos is not None or not level  # over open ground it stays at its height

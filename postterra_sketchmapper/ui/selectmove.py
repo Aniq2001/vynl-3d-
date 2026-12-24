@@ -1,8 +1,9 @@
 """Select tool: move what is already selected without picking the Move tool (a mixin for the main window).
 
 * **Drag it (Free 3D + Z snap).** Press on a building or model that is selected (highlighted in the view or in the
-  Scene list) and drag: with Free 3D on it moves in 3D and snaps onto trusses, rafters and buildings at any height;
-  hold **Alt** to lift/lower strictly along Z; Snap and Ortho work as in Move; while dragging, the arrow keys lock it
+  Scene list) and drag: with Free 3D on a model moves in 3D and snaps onto trusses, rafters and buildings at any
+  height (a building, with all that is chosen with it, and a flat face on the ground slide along the ground); hold
+  **Alt** to lift/lower strictly along Z; Snap and Ortho work as in Move; while dragging, the arrow keys lock it
   to an axis as in SketchUp (Right = red, Left = green, Up = straight up or down; the same arrow again or Down lets
   go). Then type a distance, ``dx,dy,dz`` or ``z=height`` to make the move exact. One undo step. A press on something
   that is not selected still draws a selection box, and a click without moving still selects.
@@ -158,11 +159,10 @@ class SelectMove:
             self.statusBar().showMessage("Part of the selection is locked (or on a locked layer): unlock it to move it")
             return
         self.project.checkpoint()
-        from .photo_grips import is_only_photo_grounds
+        from .freemove_tools import follows_mouse
 
         pose = getattr(self, "_pose_for", None)  # a selected free roof moves alone (ui/roofobject.py)
-        photo_only = is_only_photo_grounds(self.project, bids, mids)
-        free_3d = bool(mids) and bool(getattr(self, "_free_3d", True)) and not photo_only
+        free_3d = bool(getattr(self, "_free_3d", True)) and follows_mouse(self.project, bids, mids) != "ground"
         alt_vert = bool(d.get("alt")) or _alt_held(self)
         drag = {
             "kind": "move",

@@ -41,6 +41,7 @@ from .geo import GeoFrame, Location
 from .groups import ComponentDef, Group, GroupOps, content_signature
 from .loaders import MODEL_EXTS, OWN_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
 from .modeling import bend_edge, edge_geometry, push_pull_polygon, rotate_xy
+from . import opening_fit
 from .solid import ROOF_EDGE_THICKNESS, FaceError, Solid, _polygons
 from . import group_tags
 from .storeys import Storey
@@ -1795,10 +1796,12 @@ class Project(GroupOps):
     def attached_models(self, bid: int) -> list:
         return sorted(m for m, b in self.attached.items() if b == int(bid) and self.model(m) is not None)
 
-    def _with_attached(self, bids, mids) -> set:
-        """*mids* and the models attached to the buildings *bids*."""
+    def _with_attached(self, bids, mids, doors: bool = True) -> set:
+        """*mids* and the models that go with the buildings *bids*: those made on them and, with *doors*, the doors,
+        windows and lamps on their walls (opening_fit.on_buildings)."""
         bids = set(bids)
-        return set(mids) | {m for m, b in self.attached.items() if b in bids and self.model(m) is not None}
+        out = set(mids) | {m for m, b in self.attached.items() if b in bids and self.model(m) is not None}
+        return out | opening_fit.on_buildings(self, bids, out) if doors and bids else out
 
     def _prune_links(self, buildings_replaced: bool = False):
         """Links (attached models, owned dimensions) to things no longer in the design go: ids come back for new
@@ -4202,13 +4205,14 @@ class Project(GroupOps):
         self._refresh_stickers(only=moved)
         return [x.id for x in new]
 
-    def remove_items(self, bids, mids, holes: bool = False):
+    def remove_items(self, bids, mids, holes: bool = False, doors: bool = True):
         """Erase buildings and models together, with their stickers (one undo step). Things on locked layers stay. With
-        *holes*, the walls close where doors and windows were set in them (door_holes.py)."""
+        *holes*, the walls close where doors and windows were set in them (door_holes.py). The doors and windows on the
+        buildings go too; not with *doors* False, when something else takes the place of the buildings."""
         locked_b, locked_m = self.locked_items()
         bids = ({int(i) for i in bids} & {b.id for b in self.buildings}) - locked_b
         mids = ({int(i) for i in mids} & {m.id for m in self.models}) - locked_m
-        mids = self._with_attached(bids, mids) - locked_m  # what was made on a building goes with it
+        mids = self._with_attached(bids, mids, doors) - locked_m  # what was made on a building goes with it
         if not bids and not mids:
             return
         left = door_holes.start(self, self.groups_within(bids, mids), bids) if holes else None
@@ -4535,14 +4539,18 @@ class Project(GroupOps):
         """Copy of buildings, model placements and their stickers; pass it as *base* to the drag tools
         (move_items, rotate_items, scale_items) so the steps of a drag don't add up. With *holes*, the doors and
         windows in it take the holes they are set in along (door_holes.py)."""
-        bids = {int(i) for i in (bids or ())}
-        mids = self._with_attached(bids, {int(i) for i in (mids or ())})  # what was made on a building goes too
+        bids, picked = {int(i) for i in (bids or ())}, {int(i) for i in (mids or ())}
+        still = bids & self.locked_items()[0]  # these don't move, and neither do the doors on them
+        mids = self._with_attached(bids - still, picked)  # what was made on a building goes too, and its doors
+        mids -= opening_fit.on_buildings(self, still)
+        along = {i for i in mids - picked if i not in self.attached}
         mine = [i for i, st in enumerate(self.stickers)
                 if (st.building_id is not None and st.building_id in bids)
                 or (st.model_id is not None and st.model_id in mids)]
         gids = self.groups_within(bids, mids)
         return {"buildings": {b.id: replace(b) for b in self.buildings if b.id in bids},
                 "models": {m.id: np.array(m.matrix, float) for m in self.models if m.id in mids},
+                "along": along,  # those of them that only go with a building: sizes and middles are without them
                 "stickers": {i: (np.array(self.stickers[i].center, float), np.array(self.stickers[i].normal, float))
                              for i in mine},
                 "sticker_sizes": {i: (self.stickers[i].width, self.stickers[i].height) for i in mine},
@@ -4550,7 +4558,7 @@ class Project(GroupOps):
                                for i in self._owned_dimensions(bids, mids)},
                 "labels": _labels_of(self, bids, mids),
                 "groups": {gid: np.array(self.group(gid).matrix, float) for gid in gids},
-                "holes": door_holes.start(self, gids, bids) if holes else None}
+                "holes": door_holes.start(self, gids, bids - still) if holes else None}
 
     def _pose_bounds(self, base, turn: float = 0.0) -> tuple | None:
         """(min xyz, max xyz) of the items in a pose that may move (not locked), on axes turned *turn* degrees."""
@@ -4568,7 +4576,7 @@ class Project(GroupOps):
             hi.append([x1, y1, max(b.roof_z, b.top_z if b.top_z is not None else b.roof_z)])
         for mid, matrix in base.get("models", {}).items():
             m = self.model(mid)
-            if m is None or mid in lm:
+            if m is None or mid in lm or mid in base.get("along", ()):
                 continue
             a, b = m._bounds_for(back @ matrix if turn else matrix)
             lo.append(a)
@@ -4661,8 +4669,7 @@ class Project(GroupOps):
     def _transform_items(self, bids, mids, make, checkpoint: bool, base) -> None:
         """Shared by move/rotate/scale: *make(base)* gives the 4x4 transform once the pose is known."""
         bids, mids = self._selection(bids, mids)
-        bids, mids = self._unlocked(bids, mids)
-        if not bids and not mids:
+        if not any(self._unlocked(bids, mids)):
             return  # everything picked is on a locked layer
         base = base or self.item_pose(bids, mids)
         a = make(base)
@@ -4681,6 +4688,13 @@ class Project(GroupOps):
         """Move buildings and models (with their stickers); dz lifts buildings' base and roof too."""
         d = (_num(dx, "distance"), _num(dy, "distance"), _num(dz, "distance"))
         self._transform_items(bids, mids, lambda b: _translation(*self._on_glue(b, d)), checkpoint, base)
+
+    def move_each(self, moves) -> None:
+        """Move things each its own way, [(bids, mids, dx, dy, dz)], inside the undo step the caller made. What goes with
+        each is looked up before any of them moves: a building may come to stand where another one still is."""
+        poses = [self.item_pose(bids, mids) for bids, mids, *_d in moves]
+        for (bids, mids, *d), base in zip(moves, poses):
+            self.move_items(bids, mids, *d, checkpoint=False, base=base)
 
     @staticmethod
     def _on_glue(base, d) -> tuple:
@@ -4721,10 +4735,10 @@ class Project(GroupOps):
         if keep_original:
             return self._copy_with(bids, mids, [a])
         bids, mids = self._selection(bids, mids)
+        base = self.item_pose(bids, mids)
         bids, mids = self._unlocked(bids, mids)
         if not bids and not mids:
             return [], []
-        base = self.item_pose(bids, mids)
         self.checkpoint()
         self._apply_transform(base, a)
         return [b.id for b in self.buildings if b.id in bids], [m.id for m in self.models if m.id in mids]

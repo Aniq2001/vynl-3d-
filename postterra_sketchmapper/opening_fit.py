@@ -9,8 +9,11 @@ from dataclasses import dataclass
 from functools import cached_property
 
 import numpy as np
+import shapely
 from shapely.affinity import translate
 from shapely.geometry import MultiPoint, Point, Polygon, box
+
+from .solid import face_axes
 
 Z = np.array([0.0, 0.0, 1.0])
 ON_WALL = 0.02  # m: this near a face a thing sits on it
@@ -239,8 +242,9 @@ def wall_of(prj, g, reach: float = ON_WALL) -> tuple | None:
     return best
 
 
-def _copies(prj, bids, mids) -> list:
-    """The component copies that the things are, none left over: one door, say, or three windows."""
+def _copies_they_are(prj, bids, mids) -> list:
+    """The component copies that the things are, none left over: one door, say, or three windows, but not a door and its
+    house."""
     bids, mids = set(bids), set(mids)
     out, left = [], set(mids)
     for g in prj.groups:
@@ -258,7 +262,7 @@ def _copies(prj, bids, mids) -> list:
 def _glued(prj, bids, mids) -> tuple:
     """(component copies that the things are, the normal of the walls or sloping roofs that all of them stick to), or
     ([], None). (What stands on a flat roof or a floor goes anywhere.)"""
-    copies, normal = _copies(prj, bids, mids), None
+    copies, normal = _copies_they_are(prj, bids, mids), None
     for g in copies:
         d = prj.definition(g.definition)
         out = None if d is None or d.glue == "none" else _out(g)
@@ -466,9 +470,109 @@ def sits_on(s, p, n, points) -> bool:
     return False
 
 
+# ---------------------------------------------------------------------------------------------- what goes with a building
+def on_buildings(prj, bids, mids=()) -> set:
+    """The models of the doors, windows, lamps, balconies ... on the walls and sloping roofs of the buildings *bids*,
+    which go where those go. (*mids*: models that go anyway; these are not looked at.) Worked out from where things are:
+    links would be missing in designs saved long ago, and wrong once a door is dragged to another house. A copy is on
+    one building only; one that was let go (glue_axis 0, 0, 0) is on none."""
+    sticky = {d.name for d in prj.definitions if d.glue != "none"}
+    glued = [g for g in prj.groups if g.definition in sticky and any(g.glue_axis)]
+    homes = [b for b in prj.buildings if b.id in bids]
+    if not glued or not homes:
+        return set()
+    at, going, models = np.array([g.matrix for g in glued], float), set(mids), {m.id: m for m in prj.models}
+    out = np.einsum("ijk,ik->ij", at[:, :3, :3], np.array([g.glue_axis for g in glued], float))
+    size = np.linalg.norm(out, axis=1)
+    around, inside = {g.id: g for g in prj.groups}, {}
+    for g in prj.groups:
+        inside.setdefault(g.parent, []).append(g)
+
+    def items(g) -> tuple:
+        b, m = set(g.buildings), set(g.models)
+        for c in inside.get(g.id, ()):
+            more = items(c)
+            b, m = b | more[0], m | more[1]
+        return b, m
+
+    rows = []
+    for i in np.flatnonzero((size > 1e-9) & (out[:, 2] <= 0.95 * size)):
+        b, m = items(glued[i])
+        if not b and not m <= going and m <= models.keys():
+            rows.append((i, m, np.array([models[k].bounds() for k in m])))
+    lo = np.array([ends[:, 0].min(axis=0) for _i, _m, ends in rows]).reshape(-1, 1, 3) - IN_WALL
+    hi = np.array([ends[:, 1].max(axis=0) for _i, _m, ends in rows]).reshape(-1, 1, 3) + IN_WALL
+
+    def near(buildings) -> np.ndarray:  # [thing, building]: do their boxes touch?
+        ends = np.array([Walls._box(b) for b in buildings])
+        return np.all((lo <= ends[:, 1]) & (hi >= ends[:, 0]), axis=2)
+
+    maybe, along = np.flatnonzero(near(homes).any(axis=1)) if rows else [], set()
+    beside = near(prj.buildings) if len(maybe) else None
+    for k in maybe:
+        i, m, _ends = rows[k]
+        g, n = glued[i], out[i] / size[i]
+        body = np.vstack([prj._items_points((), m), at[i, :3, 3]])
+        same = np.flatnonzero(np.abs(at - at[i]).max(axis=(1, 2)) < 1e-6)  # copies still on their original, it is one
+        order = sorted(glued[j].id for j in same if glued[j].definition == g.definition).index(g.id)
+        home = _home([prj.buildings[j] for j in np.flatnonzero(beside[k])], at[i, :3, 3], n, body, order)
+        if home not in bids:
+            continue
+        a = around.get(g.parent)
+        while a is not None and not (a.definition and home not in items(a)[0]):
+            a = around.get(a.parent)
+        if a is None:  # (else it is a part of another component, which goes as a whole)
+            along |= m
+    return along
+
+
+def _home(buildings, p, n, body, order: int) -> int | None:
+    """The one of *buildings* that a thing sits on (see _seat): not one that has only the edge of it, the nearest, of
+    those the one its hole is in, and then the one that has most of it. Of buildings on the same spot (a house copied in
+    place, its doors with it) the thing that is number *order* of those on its own spot is on number *order*."""
+    from . import roofs
+
+    rows = [(b.id, *seat) for b in buildings if (seat := _seat(roofs.whole(b), p, n, body)) is not None]
+    if not rows:
+        return None
+    best = max(r[1] for r in rows)
+    rows = [r for r in rows if r[1] >= best / 2]
+    rows = [r for r in rows if r[2] <= min(q[2] for q in rows) + ON_WALL]
+    rows = [r for r in rows if r[3] <= min(q[3] for q in rows) + 0.05]
+    rows = [r for r in rows if r[1] >= max(q[1] for q in rows) - 0.01]
+    ids = sorted(r[0] for r in rows)
+    return ids[min(order, len(ids) - 1)]
+
+
+def _seat(s, p, n, body) -> tuple | None:
+    """How a thing that sticks at *p*, looking the way *n*, sits on solid *s*: (how much of its *body*, seen from the
+    front, has faces of *s* behind it, how far off the nearest of those is, how much of that part has the nearest one
+    right behind it: next to nothing where its hole is), or None when it does not."""
+    N = s.normals()
+    looks = np.flatnonzero(N @ n > 0.99)
+    first = np.array([s.vertices[s.faces[f][0][0]] for f in looks]).reshape(-1, 3)
+    off = np.abs(np.einsum("ij,ij->i", p - first, N[looks]))
+    axes = np.array(face_axes(n)).T
+    flat = (body - p) @ axes
+    lo, hi = flat.min(axis=0) - 0.01, flat.max(axis=0) + 0.01
+    spot, rows = box(*lo, *hi), []
+    for f, d in zip(looks, off):
+        rings = [(s.vertices[ring] - p) @ axes for ring in s.faces[f]] if d <= IN_WALL else []
+        if rings and np.all(rings[0].min(axis=0) < hi) and np.all(rings[0].max(axis=0) > lo):
+            whole, wall = (Polygon(rings[0], holes).buffer(0).intersection(spot) for holes in ((), rings[1:]))
+            if whole.area > 0:
+                rows.append((float(d), whole, wall.area))
+    if not rows:
+        return None
+    nearest = min(d for d, _whole, _wall in rows)
+    covered = shapely.union_all([whole for _d, whole, _wall in rows]).area
+    wall = sum(area for d, _whole, area in rows if d <= nearest + ON_WALL)
+    return (covered / spot.area, nearest, wall / covered) if covered > 0.02 * spot.area else None
+
+
 def hung(prj, bids, mids) -> list:
     """[(copy, the way it looks)] when the things are all doors, windows, ... that stick to walls, else []."""
-    rows = [(g, _out(g)) for g in _copies(prj, bids, mids) if prj.definition(g.definition).glue != "none"]
+    rows = [(g, _out(g)) for g in _copies_among(prj, bids, mids) if prj.definition(g.definition).glue != "none"]
     rows = [(g, n) for g, n in rows if n is not None and n[2] <= 0.95]
     held = [prj.group_items(g.id) for g, _n in rows]
     whole = {i for b, _m in held for i in b} == set(bids) and {i for _b, m in held for i in m} == set(mids)
@@ -501,7 +605,8 @@ def beside(prj, bids, mids) -> list:
 
 def unglue(prj, bids, mids) -> int:
     """The chosen component copies let go of their face. One undo step; how many."""
-    rows = [g for g in _copies(prj, bids, mids) if _out(g) is not None and prj.definition(g.definition).glue != "none"]
+    rows = [g for g in _copies_among(prj, bids, mids)
+            if _out(g) is not None and prj.definition(g.definition).glue != "none"]
     if not rows:
         raise ValueError("Nothing here is glued to a face. Doors, windows and components with a Glue to setting are.")
     prj.checkpoint()
@@ -513,7 +618,7 @@ def unglue(prj, bids, mids) -> int:
 
 def glue(prj, bids, mids) -> int:
     """The chosen component copies stick again to the face beside them (within 1 m: they are moved onto it)."""
-    rows = _copies(prj, bids, mids)
+    rows = _copies_among(prj, bids, mids)
     rows = [g for g in rows if prj.definition(g.definition).glue != "none"]
     if not rows:
         raise ValueError("Select a placed door or window, or a component copy with a Glue to setting (Components "
@@ -548,7 +653,8 @@ def glue(prj, bids, mids) -> int:
     return len(done)
 
 
-def _copies(prj, bids, mids) -> list:
+def _copies_among(prj, bids, mids) -> list:
+    """Every component copy among the things, whatever else is chosen with it."""
     out = []
     for g in prj.groups:
         if g.is_component:

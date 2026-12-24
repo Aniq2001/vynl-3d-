@@ -118,13 +118,14 @@ def flip_z(prj, bids, mids) -> int:
     shaped = [b for b in blds if b.solid is not None]
     if not shaped and not mdls:
         return 0
+    along = prj._with_attached([b.id for b in shaped], [m.id for m in mdls]) - locked_m  # their doors and windows too
     from .solid_ops import _unique_for
 
     a = _z_reflection((min(lows) + max(highs)) / 2.0)
     prj.checkpoint()
     _unique_for(prj, [b.id for b in shaped], [m.id for m in mdls])  # a component copy: the others stay
-    if mdls:
-        base = prj.item_pose([], [m.id for m in mdls], holes=False)
+    if along:
+        base = prj.item_pose([], along, holes=False)
         base["holes"] = door_holes.start(prj, set(base["groups"]), [b.id for b in shaped])  # (these turn too, below)
         prj._apply_transform(base, a)
     for b in shaped:

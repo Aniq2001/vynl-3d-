@@ -1,0 +1,427 @@
+"""A house takes its doors, windows, skylights and lamps along (opening_fit.on_buildings): moved, turned, scaled,
+flipped, copied and deleted, in the project and with the mouse. Nothing links them: it is where they are that counts."""
+from __future__ import annotations
+
+import time
+
+import numpy as np
+import pytest
+from shapely.affinity import rotate, translate
+from shapely.geometry import Polygon, box
+
+from postterra_sketchmapper import copy_rows, designs as ds, opening_fit, overlap, quick_ops, smart_automation, solid
+from postterra_sketchmapper import solid_ops
+from postterra_sketchmapper.loaders import MeshPart
+from postterra_sketchmapper.project import Project, _solid_of
+from postterra_sketchmapper.roofs import RoofSpec, whole
+from postterra_sketchmapper.ui.clipboard_tools import paste_snapshot, snapshot_selection
+from test_face_editing import win  # noqa: F401 (a fixture)
+from test_more_drawing import made  # noqa: F401 (a fixture)
+from test_window_on_wall import event, look, px
+
+S, E, W = (0.0, -1.0, 0.0), (1.0, 0.0, 0.0), (-1.0, 0.0, 0.0)
+
+
+def scene(*houses, height=3.0):
+    """Houses with these footprints."""
+    prj = Project()
+    prj.new_scene()
+    for p in houses or (box(0, 0, 10, 6),):
+        prj.add_building(p, height, base_z=0.0)
+    return prj
+
+
+def put(prj, key="window_casement", x=7.0, z=1.6, k=0, n=S, at=None):
+    """A door or window in the south wall of house *k* (or in another one, *at* a point with the normal *n*)."""
+    b = prj.buildings[k]
+    return ds.place_in_wall(prj, key, b.id, (x, b.polygon.bounds[1], z) if at is None else at, n)[1].id
+
+
+def lamp(prj, p, n=S, glue="any", size=.2, name=None):
+    """Something of the user's own that sticks to a face, without a hole."""
+    name = name or f"Lamp {len(prj.groups)}"
+    v, f, _ = solid.Solid.from_prism(box(-size / 2, -size / 2, size / 2, size / 2), 0, size).triangles()
+    m = prj._add_geo_model(name, [MeshPart(vertices=v, faces=f, color=(9, 9, 9), name=name)], "x")
+    prj.make_component([], [m.id], name, glue=glue)
+    a, axis = prj.glue_matrix(name, p, n) if glue != "none" else (np.eye(4), (0, 0, 1))
+    a[:3, 3] = p
+    g = prj.place_component(name, a, glue_axis=axis)
+    prj.remove_models([m.id])
+    return g.id
+
+
+def model_of(prj, gid):
+    (mid,), = [prj.group_items(gid)[1]]
+    return mid
+
+
+def where(prj, *gids):
+    """{thing: (its place, the place of its model)}"""
+    return {g: (prj.group(g).matrix.copy(), prj.model(model_of(prj, g)).matrix.copy()) for g in gids}
+
+
+def went(before, after, a):
+    """Did all of them go where the 4x4 *a* takes them, their axes too?"""
+    return all(np.allclose(a @ m, after[g][k], atol=1e-6) for g in before for k, m in enumerate(before[g]))
+
+
+def shift(*d):
+    a = np.eye(4)
+    a[:3, 3][:len(d)] = d
+    return a
+
+
+def shapes(prj):
+    """All that moves, to see that nothing at all is left of a change."""
+    return ([(b.id, _solid_of(b).vertices.tolist(), _solid_of(b).faces) for b in prj.buildings],
+            [(m.id, m.matrix.tolist()) for m in prj.models], [(g.id, g.matrix.tolist()) for g in prj.groups],
+            [(s.center.tolist(), s.normal.tolist()) for s in prj.stickers])
+
+
+def pockets(prj, bid):
+    """How many faces at the back of a hole the walls of a house have."""
+    s = _solid_of(prj.building(bid))
+    assert s.is_closed()
+    return len(s.faces) - 6
+
+
+@pytest.fixture
+def prj():
+    """A house with a door and a window in front, a window on its east wall and a lamp, and an empty one behind."""
+    p = scene(box(0, 0, 10, 6), box(0, 20, 10, 26))
+    p.things = [put(p, "door_panel", 2.0), put(p), put(p, at=(10.0, 3.0, 1.6), n=E), lamp(p, (4.5, 0.0, 2.2))]
+    return p
+
+
+# ---------------------------------------------------------------------------------------------- it goes along
+WAYS = {
+    "moved": lambda p, b: p.move_items([b], [], 4, -3, 1),
+    "turned": lambda p, b: p.rotate_items([b], [], 30.0),
+    "scaled": lambda p, b: p.scale_items([b], [], 1.5),
+    "flipped": lambda p, b: p.mirror_items([b], [], (0, 0), (0, 1), keep_original=False),
+    "upside down": lambda p, b: quick_ops.flip_z(p, [b], []),
+}
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_a_house_takes_its_doors_and_windows_along(prj, way):
+    b, was, all_was, steps = prj.buildings[0], where(prj, *prj.things), shapes(prj), len(prj._undo)
+    V, faces = _solid_of(b).vertices, len(_solid_of(b).faces)
+    WAYS[way](prj, b.id)
+    s = _solid_of(prj.building(b.id))
+    assert len(s.vertices) == len(V) and len(s.faces) == faces and s.is_closed(), "no hole was made twice"
+    P = np.column_stack([V, np.ones(len(V))])
+    a = np.linalg.lstsq(P, np.column_stack([s.vertices, np.ones(len(V))]), rcond=None)[0].T  # what the house did
+    assert not np.allclose(a, np.eye(4)) and went(was, where(prj, *prj.things), a)
+    assert prj._with_attached([b.id], ()) == {model_of(prj, g) for g in prj.things}, "and they sit on it there"
+    now = shapes(prj)
+    assert len(prj._undo) == steps + 1
+    prj.undo()
+    assert shapes(prj) == all_was, "one undo brings all back"
+    prj.redo()
+    assert shapes(prj) == now
+
+
+def test_the_steps_of_a_drag_do_not_add_up_and_pick_up_nothing_on_the_way(prj):
+    b, other = prj.buildings
+    theirs = put(prj, "window_casement", 3.0, k=1)
+    was, stays, base = where(prj, *prj.things), where(prj, theirs), prj.item_pose([b.id], [])
+    for d in ((1, 0), (0, 20), (0, 19), (3, 5)):  # (right onto the other house)
+        prj.move_items([b.id], [], *d, checkpoint=False, base=base)
+        assert went(was, where(prj, *prj.things), shift(*d)) and went(stays, where(prj, theirs), np.eye(4))
+    assert pockets(prj, b.id) == pockets(prj, other.id) * 3 and len(_solid_of(prj.building(other.id)).faces) == 11
+
+
+def test_a_deleted_house_leaves_no_doors_behind(prj):
+    b, was = prj.buildings[0], shapes(prj)
+    keep = put(prj, "door_panel", 5.0, k=1)
+    was = shapes(prj)
+    prj.remove_items([b.id], [], holes=True)
+    assert [g.id for g in prj.groups] == [keep] and len(prj.models) == 1 and len(prj.buildings) == 1
+    prj.undo()
+    assert shapes(prj) == was
+
+
+def test_a_door_alone_still_moves_and_goes_alone(prj):
+    b, (door, *others) = prj.buildings[0], prj.things
+    was, front = where(prj, *others), pockets(prj, b.id)
+    prj.move_items(*prj.group_items(door), 1.0, 0.0)
+    assert went(was, where(prj, *others), np.eye(4)) and pockets(prj, b.id) == front
+    prj.remove_items([], prj.group_items(door)[1], holes=True)
+    assert prj.building(b.id) is not None and len(prj.groups) == 3 and pockets(prj, b.id) < front
+
+
+def test_a_balcony_goes_too_with_the_picture_and_the_size_on_it(prj):
+    b = prj.buildings[0]
+    balcony = ds.place_on_wall(prj, "balcony_glass", b.id, (5.0, 0.0, 2.5), S)[1]
+    lo, hi = balcony.bounds()
+    front = np.array([(lo[0] + hi[0]) / 2, lo[1], (lo[2] + hi[2]) / 2])
+    st = prj.add_sticker(np.zeros((4, 4, 3), np.uint8), front, S, 0.3, 0.3)
+    assert lo[1] < -0.5 and st.model_id == balcony.id
+    prj.add_dimension((lo[0], lo[1], lo[2]), (hi[0], lo[1], lo[2]), (0, -1, 0), owner=["m", balcony.id])
+    prj.move_items([b.id], [], 5.0, 0.0)
+    assert np.allclose(balcony.bounds()[0], lo + (5, 0, 0)) and np.allclose(prj.stickers[-1].center, front + (5, 0, 0))
+    assert np.allclose(prj.dimensions[-1]["a"], lo + (5, 0, 0))
+
+
+# ---------------------------------------------------------------------------------------------- copies
+def copied(prj, bids, mids, way):
+    if way == "Ctrl-drag":
+        return prj.copy_items(bids, mids, 30, 0)
+    return paste_snapshot(prj, snapshot_selection(prj, bids, mids), offset=(30, 0, 0))
+
+
+@pytest.mark.parametrize("way", ["Ctrl-drag", "paste"])
+def test_a_copied_house_has_doors_and_windows_of_its_own(prj, way):
+    b, was, n, steps = prj.buildings[0], where(prj, *prj.things), len(prj.models), len(prj._undo)
+    new_b, new_m = copied(prj, [b.id], [], way)
+    assert len(new_b) == 1 and len(new_m) == 4 and len(prj.models) == n + 4 and len(prj._undo) == steps + 1
+    new = [g.id for g in prj.groups if g.id not in prj.things]
+    twin = dict(zip(prj.things, new))
+    now = where(prj, *new)
+    assert went(was, {old: now[twin[old]] for old in was}, shift(30))
+    assert went(was, where(prj, *prj.things), np.eye(4))
+    assert pockets(prj, new_b[0]) == pockets(prj, b.id)
+    prj.move_items(new_b, [], 0, 5)
+    assert went(now, where(prj, *new), shift(0, 5)), "the copy has them, not the first house"
+    assert prj.group(new[0]).definition == prj.group(prj.things[0]).definition, "a copy of the same component"
+
+
+@pytest.mark.parametrize("way", ["copied", "pasted"])
+def test_of_two_houses_in_one_place_each_takes_its_own_doors(prj, way):
+    b = prj.buildings[0].id
+    if way == "copied":
+        (c,), new = prj.copy_items([b], [], 0.0, 0.0)
+    else:
+        (c,), new = paste_snapshot(prj, snapshot_selection(prj, [b], []), offset=(0, 0, 0))
+    old = {model_of(prj, g) for g in prj.things}
+    assert prj._with_attached([b], ()) == old and prj._with_attached([c], ()) == set(new)
+    assert prj._with_attached([b, c], ()) == old | set(new)
+    prj.move_items([c], [], 15.0, 0.0)
+    assert prj._with_attached([b], ()) == old and prj._with_attached([c], ()) == set(new)
+    assert pockets(prj, b) == pockets(prj, c)
+
+
+def test_a_window_deleted_from_one_of_two_houses_in_one_place(prj):
+    b = prj.buildings[0].id
+    (c,), new = prj.copy_items([b], [], 0.0, 0.0)
+    prj.remove_items([], [new[1]], holes=True)  # (the copy's window: one hole closes)
+    have = [len(prj._with_attached([i], ())) for i in (b, c)]
+    assert sorted(have) == [3, 4] and have[0] + have[1] == len(prj.models)
+    more = b if have[0] == 4 else c
+    assert pockets(prj, more) > pockets(prj, c if more == b else b), "the one with the hole has the window"
+
+
+def test_a_row_of_houses_made_again_keeps_the_doors_of_each(prj):
+    b = prj.buildings[0].id
+    new_b, new_m = prj.array_items([b], [], 1, 3, 20.0, 0.0)
+    assert len(new_b) == 2 and len(new_m) == 8
+    r = copy_rows.row_of(prj, new_b, [])
+    made_b, made_m = copy_rows.change(prj, r["id"], cols=4)  # the first two copies come to stand on the old ones
+    assert len(made_b) == 3 and len(made_m) == 12 and len(prj.models) == 16
+    assert [len(prj._with_attached([i], ())) for i in (b, *made_b)] == [4, 4, 4, 4]
+
+
+def test_a_row_saved_when_doors_stayed_behind_keeps_its_new_doors(prj):
+    b = prj.buildings[0].id
+    new_b, new_m = prj.array_items([b], [], 1, 3, 20.0, 0.0)
+    prj.remove_models(new_m)  # (as such a row was: houses without doors)
+    made_b, made_m = copy_rows.change(prj, copy_rows.row_of(prj, new_b, [])["id"], cols=4)
+    assert len(made_b) == 3 and len(made_m) == 12 and [len(prj._with_attached([i], ())) for i in made_b] == [4, 4, 4]
+
+
+def test_cut_and_pasted_in_another_design(prj):
+    b = prj.buildings[0].id
+    snap = snapshot_selection(prj, [b], [])
+    prj.remove_items([b], [], holes=True)
+    assert not prj.models
+    other = scene(box(100, 100, 110, 106))
+    (c,), new = paste_snapshot(other, snap, offset=(0, 0, 0))
+    assert len(new) == 4 and other._with_attached([c], ()) == set(new) and len(other.groups) == 4
+    assert {g.definition for g in other.groups} <= {d.name for d in other.definitions}
+
+
+# ---------------------------------------------------------------------------------------------- whose door is it?
+def on(prj, *gids):
+    """[numbers of the houses that take the thing along] for each of the things"""
+    return [[k for k, b in enumerate(prj.buildings) if model_of(prj, g) in prj._with_attached([b.id], ())] for g in gids]
+
+
+def test_houses_wall_to_wall_have_one_each():
+    prj = scene(box(0, 0, 10, 6), box(10, 0, 20, 6), box(20.05, 0, 30, 6), box(0, -8.4, 30, -.4))
+    a = put(prj, "door_panel", 9.35)  # its frame reaches the neighbour's wall
+    b, c, d = put(prj, "door_panel", 10.65, k=1), put(prj, k=1, x=19.2), put(prj, k=2, x=21.0)
+    e, f = lamp(prj, (9.88, 0, 2.5)), lamp(prj, (9.92, 0, 2.5))  # 20 cm wide: most of it left, right of the joint
+    assert on(prj, a, b, c, d, e, f) == [[0], [1], [1], [2], [0], [1]]
+
+
+def test_floors_on_each_other_have_their_own():
+    prj = scene(box(0, 0, 10, 6))
+    prj.add_building(box(0, 0, 10, 6), 3.0, base_z=3.0)
+    prj.add_building(box(0, 0, 10, 6), 3.0, base_z=6.0)
+    low, top = put(prj, z=1.6), put(prj, z=7.6, k=2)
+    mid, over = put(prj, z=4.6, k=1), lamp(prj, (4.0, 0, 6.02), size=.3)
+    assert on(prj, low, mid, top, over) == [[0], [1], [2], [2]]
+    prj.move_items([prj.buildings[1].id], [], 0, 0, 10)
+    assert on(prj, low, mid, top) == [[0], [1], [2]]
+
+
+def test_a_house_that_shares_its_front_with_another_one():
+    prj = scene(box(0, 0, 10, 6), box(6, 0, 16, 4), height=3.0)  # drawn into each other
+    a, b = put(prj, "window_casement", 8.0, k=1), put(prj, "door_panel", 2.0)
+    assert on(prj, a, b) == [[1], [0]], "the hole of the window is in the second one"
+
+
+def test_doors_at_the_corner_and_a_garage_door_as_wide_as_its_wall():
+    prj = scene(box(0, 0, 10, 6), box(20, 0, 23, 6), box(23, -1, 24, 6))
+    corner = put(prj, "door_panel", 9.4)
+    side = put(prj, at=(10.0, 0.8, 1.6), n=E)
+    wide = ds.place_in_wall(prj, "door_garage", prj.buildings[1].id, (21.5, 0, 1), S,
+                            {"width": 2.75, "height": 2.4})[1].id
+    assert on(prj, corner, side, wide) == [[0], [0], [1]]
+
+
+@pytest.mark.parametrize("turn, far", [(30.0, (0, 0)), (217.0, (0, 0)), (30.0, (200_000.0, 180_000.0)),
+                                       (0.0, (500_000.0, 172_000.0))])
+def test_a_turned_house_far_from_the_middle(turn, far):
+    prj = scene(translate(rotate(box(0, 0, 10, 6), turn, origin=(0, 0)), *far),
+                translate(rotate(box(10, 0, 20, 6), turn, origin=(0, 0)), *far))
+    c, s = np.cos(np.radians(turn)), np.sin(np.radians(turn))
+    a = np.array([[c, -s, 0, far[0]], [s, c, 0, far[1]], [0, 0, 1, 0], [0, 0, 0, 1]])
+    ids = [ds.place_in_wall(prj, key, prj.buildings[k].id, (a @ (x, 0, 1.6, 1))[:3], a[:3, :3] @ S)[1].id
+           for key, x, k in (("window_casement", 3.0, 0), ("door_panel", 9.3, 0), ("window_casement", 13.0, 1))]
+    was = where(prj, *ids)
+    assert on(prj, *ids) == [[0], [0], [1]]
+    prj.rotate_items([prj.buildings[0].id], [], 40.0)
+    assert on(prj, *ids) == [[0], [0], [1]] and np.allclose(where(prj, ids[2])[ids[2]][0], was[ids[2]][0])
+
+
+def test_a_window_in_the_gable_and_a_skylight_in_the_roof():
+    prj = scene(box(0, 0, 10, 6), box(20, 0, 30, 6))
+    b = prj.buildings[0]
+    prj.set_roof(b.id, RoofSpec("gable", pitch=40.0, overhang=0.3))
+    s = whole(prj.building(b.id))
+    N = s.normals()
+    slope = next(f for f in range(len(s.faces)) if .3 < N[f][2] < .95 and s.polygon2d(f)[0].area > 5)
+    sky = lamp(prj, s.centroid(slope), N[slope], size=.6)
+    west = put(prj, "window_casement", at=(0.0, 3.0, 4.2), n=W)
+    assert on(prj, sky, west) == [[0], [0]]
+    was = where(prj, sky, west)
+    prj.move_items([b.id], [], 0, 9, 0)
+    assert went(was, where(prj, sky, west), shift(0, 9))
+
+
+def test_what_was_let_go_or_never_stuck_stays(prj):
+    b, door = prj.buildings[0], prj.things[0]
+    loose, ground = lamp(prj, (6.0, 0, .5), glue="none"), lamp(prj, (5.0, 3.0, 3.0), n=(0, 0, 1))
+    opening_fit.unglue(prj, *prj.group_items(door))
+    was = where(prj, door, loose, ground)
+    prj.move_items([b.id], [], 5.0, 0.0)
+    assert went(was, where(prj, door, loose, ground), np.eye(4))
+    assert went({}, {}, np.eye(4)) and on(prj, *prj.things[1:]) == [[0]] * 3
+
+
+# ---------------------------------------------------------------------------------------------- locked, hidden, grouped
+def lock(prj, what, name="Locked", **flags):
+    prj.add_layer(name)
+    prj.move_to_layer([what] if isinstance(what, int) else [], [] if isinstance(what, int) else what, name)
+    for k, v in flags.items():
+        getattr(prj, f"set_layer_{k}")(name, v)
+
+
+@pytest.mark.parametrize("picked", [False, True])
+def test_a_locked_house_keeps_its_doors(prj, picked):
+    b, c = prj.buildings
+    other = put(prj, k=1)
+    lock(prj, b.id, locked=True)
+    was, theirs = where(prj, *prj.things), where(prj, other)
+    mids = [m.id for m in prj.models] if picked else []
+    prj.move_items([b.id, c.id], mids, 5.0, 0.0)
+    assert went(was, where(prj, *prj.things), np.eye(4)) and went(theirs, where(prj, other), shift(5))
+    prj.move_items([b.id, c.id], mids, 1, 1, checkpoint=False, base=prj.item_pose([b.id, c.id], mids))
+    assert went(was, where(prj, *prj.things), np.eye(4)) and went(theirs, where(prj, other), shift(6, 1))
+    assert len(prj.copy_items([b.id], [], 40, 0)[1]) == 4, "a copy of it is another thing"
+
+
+def test_a_locked_door_stays_and_a_hidden_one_goes(prj):
+    b, (door, window, *_) = prj.buildings[0], prj.things
+    lock(prj, [model_of(prj, door)], locked=True)
+    lock(prj, [model_of(prj, window)], "Away", visible=False)
+    was = where(prj, door, window)
+    prj.move_items([b.id], [], 5.0, 0.0)
+    now = where(prj, door, window)
+    assert went({1: was[door]}, {1: now[door]}, np.eye(4)) and went({1: was[window]}, {1: now[window]}, shift(5))
+
+
+def test_doors_in_a_group_and_a_house_in_a_component(prj):
+    b, c = prj.buildings
+    door, window, *_ = prj.things
+    chair = lamp(prj, (3.0, -4.0, 0.0), glue="none")
+    prj.make_group([], [model_of(prj, g) for g in (door, window, chair)])
+    was = where(prj, *prj.things, chair)
+    prj.move_items([b.id], [], 5.0, 0.0)
+    now = where(prj, *prj.things, chair)
+    assert went({g: was[g] for g in prj.things}, now, shift(5)) and went({chair: was[chair]}, now, np.eye(4))
+    prj.undo()
+    prj.make_component([b.id], [model_of(prj, g) for g in prj.things[2:]], "House")
+    g = prj.groups[-1]
+    bids, mids = prj.group_items(g.id)
+    prj.move_items(bids, mids, 5.0, 0.0)  # (the door and the window are not in it)
+    assert went({k: was[k] for k in prj.things}, where(prj, *prj.things), shift(5))
+    assert np.allclose(prj.building(b.id).polygon.bounds, (5, 0, 15, 6))
+
+
+def test_a_part_of_another_component_is_not_torn_out_of_it(prj):
+    b, window = prj.buildings[0], prj.things[1]
+    chair = lamp(prj, (3.0, -4.0, 0.0), glue="none")
+    prj.make_component([], [model_of(prj, g) for g in (window, chair)], "Set")
+    was = where(prj, window, chair)
+    prj.move_items([b.id], [], 5.0, 0.0)
+    assert went(was, where(prj, window, chair), np.eye(4))
+
+
+# ---------------------------------------------------------------------------------------------- what else looks at it
+def test_sizes_and_middles_are_those_of_the_house(prj):
+    b = prj.buildings[0]
+    big = lamp(prj, (5.0, 0.0, 2.6), size=1.0)
+    lo, hi = prj._pose_bounds(prj.item_pose([b.id], []))
+    assert np.allclose(lo, (0, 0, 0)) and np.allclose(hi, (10, 6, 3))
+    prj.rotate_items([b.id], [], 180.0)
+    assert np.allclose(prj.building(b.id).polygon.bounds, (0, 0, 10, 6)) and on(prj, big) == [[0]]
+
+
+def test_nothing_is_in_the_way_of_a_house_but_what_is_not_its_own(prj):
+    b = prj.buildings[0]
+    base = prj.item_pose([b.id], [])
+    moving = overlap.colliders_from_pose(prj, base, [b.id], [])
+    static = overlap.iter_colliders(prj, ignore_buildings=[b.id])
+    assert len(moving) == 5 and [(c.kind, c.item_id) for c in static] == [("building", prj.buildings[1].id)]
+    assert overlap.clamp_move_delta(moving, 3.0, -4.0, 0.0, static)[3] is False
+
+
+def test_a_house_joined_to_another_leaves_its_doors_in_place(prj):
+    a = prj.add_building(box(8, 0, 18, 6), 3.0, base_z=0.0)
+    window = put(prj, x=15.0, k=2)
+    was = where(prj, *prj.things, window)
+    solid_ops.solid_op(prj, "union", ("b", prj.buildings[0].id), ("b", a.id))
+    assert len(prj.buildings) == 2
+    assert went(was, where(prj, *prj.things, window), np.eye(4))
+
+
+def test_things_put_in_a_row_or_on_the_ground_keep_their_doors(prj):
+    up = prj.add_building(box(0, 40, 10, 46), 3.0, base_z=2.0)
+    high = put(prj, k=2, z=3.6)
+    was = where(prj, *prj.things, high)
+    smart_automation.run_snap_ground(prj)
+    assert went({high: was[high]}, where(prj, high), shift(0, 0, -2))
+    assert went({g: was[g] for g in prj.things}, where(prj, *prj.things), np.eye(4)), "no window falls to the ground"
+    was = where(prj, *prj.things, high)
+    smart_automation.run_align_space(prj, gap_m=2.0, axis="X")
+    assert len({round(b.polygon.bounds[1], 6) for b in prj.buildings}) == 1
+    assert on(prj, *prj.things, high) == [[0]] * 4 + [[2]] and up.id == prj.buildings[2].id
+
+
+def test_a_saved_design_has_no_links_and_needs_none(prj, tmp_path):
+    prj.save(tmp_path / "house.ptsm")
+    again = Project.open(tmp_path / "house.ptsm")
+    assert again.attached == {} and len(again._with_attached([again.buildings[0].id], ())) == 4

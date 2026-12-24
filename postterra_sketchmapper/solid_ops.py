@@ -404,7 +404,7 @@ def _remove(prj, items, kept: set, into_building: int | None, result=None):
             if b in bids and m not in mids:
                 prj.attached[m] = into_building
     if bids or mids:
-        prj.remove_items(bids, mids)
+        prj.remove_items(bids, mids, doors=False)
 
 
 class _OneStep:

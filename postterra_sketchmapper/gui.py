@@ -7088,11 +7088,8 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             self._active_gpu_drag = None
         drag_bids = set(d.get("ids") or ())
         drag_mids = set(d.get("mids") or ())
-        if hasattr(prj, "_with_attached"):
-            drag_mids = set(prj._with_attached(drag_bids, drag_mids))
-        base_models = (d.get("base") or {}).get("models")
-        if base_models:
-            drag_mids |= set(base_models)
+        base_models = (d.get("base") or {}).get("models")  # with those that go along with the buildings
+        drag_mids |= set(prj._with_attached(drag_bids, drag_mids) if base_models is None else base_models)
         holes = (d.get("base") or {}).get("holes")  # of doors that leave their wall: the pictures on it change
         drag_bids |= set() if holes is None else set(holes.before)
         stickers_affected = any(

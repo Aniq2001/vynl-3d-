@@ -378,7 +378,9 @@ class SandboxTools(TerrainEditTools):
         """Drape: the selected buildings and models sit on the terrain under them (one undo step)."""
         if bids is None and mids is None:
             bids, mids = self._selection()
-        bids, mids = list(bids or []), [i for i in (mids or []) if not is_terrain(self.project.model(i))]
+        along = self.project._with_attached(bids or (), ())  # a window goes with its building
+        bids, mids = list(bids or []), [i for i in (mids or []) if i not in along
+                                        and not is_terrain(self.project.model(i))]
         moves = []
         for bid in bids:
             moves.append(([bid], [], *self._footprint_of(bid=bid)))
@@ -397,8 +399,7 @@ class SandboxTools(TerrainEditTools):
             self._hint("Drape: select buildings or models over a terrain (they are on it already, or none is)")
             return 0
         prj.checkpoint()
-        for b, m, dz in todo:
-            prj.move_items(b, m, 0.0, 0.0, dz, checkpoint=False)
+        prj.move_each([(b, m, 0.0, 0.0, dz) for b, m, dz in todo])
         self._after_model_change()
         self.statusBar().showMessage(f"{len(todo)} thing(s) sat on the terrain")
         return len(todo)

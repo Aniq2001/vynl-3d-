@@ -1438,7 +1438,7 @@ class CadTools:
                                          + ": right-click > Unlock, then erase")
             return False
         self.project.remove_items(bids, mids, holes=True)
-        self.hidden_models &= {m.id for m in self.project.models}
+        self.hidden_models -= set(mids) - locked_m
         self.placed_list.setCurrentRow(-1)
         self._items_after_change([], [], f"Erased {going} object(s)" + (f" · {held} locked, kept" if held else ""))
         return True

@@ -457,7 +457,7 @@ class EraseEdges:
             if bids or mids:
                 prj.remove_items(sorted(bids), sorted(mids), holes=True)
         self.selected_roof = None
-        self.hidden_models &= {m.id for m in prj.models}
+        self.hidden_models -= mids
         self.placed_list.setCurrentRow(-1)
         self._refresh_placed_list()
         n = len(bids) + len(mids) + len(stickers)

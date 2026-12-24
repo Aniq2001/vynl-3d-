@@ -470,7 +470,7 @@ def sits_on(s, p, n, points) -> bool:
     return False
 
 
-# ---------------------------------------------------------------------------------------------- what goes with a building
+# ---------------------------------------------------------------------------------------------- what is on a building
 def on_buildings(prj, bids, mids=()) -> set:
     """The models of the doors, windows, lamps, balconies ... on the walls and sloping roofs of the buildings *bids*,
     which go where those go. (*mids*: models that go anyway; these are not looked at.) Worked out from where things are:
@@ -495,22 +495,27 @@ def on_buildings(prj, bids, mids=()) -> set:
             b, m = b | more[0], m | more[1]
         return b, m
 
-    rows = []
+    rows, starts, ends = [], [], []
     for i in np.flatnonzero((size > 1e-9) & (out[:, 2] <= 0.95 * size)):
         b, m = items(glued[i])
         if not b and not m <= going and m <= models.keys():
-            rows.append((i, m, np.array([models[k].bounds() for k in m])))
-    lo = np.array([ends[:, 0].min(axis=0) for _i, _m, ends in rows]).reshape(-1, 1, 3) - IN_WALL
-    hi = np.array([ends[:, 1].max(axis=0) for _i, _m, ends in rows]).reshape(-1, 1, 3) + IN_WALL
+            rows.append((i, m))
+            starts.append(len(ends))
+            ends += [models[k].bounds() for k in m]
+    if not rows:
+        return set()
+    ends = np.array(ends)
+    lo = np.minimum.reduceat(ends[:, 0], starts)[:, None] - IN_WALL
+    hi = np.maximum.reduceat(ends[:, 1], starts)[:, None] + IN_WALL
 
     def near(buildings) -> np.ndarray:  # [thing, building]: do their boxes touch?
-        ends = np.array([Walls._box(b) for b in buildings])
-        return np.all((lo <= ends[:, 1]) & (hi >= ends[:, 0]), axis=2)
+        boxes = np.array([Walls._box(b) for b in buildings])
+        return np.all((lo <= boxes[:, 1]) & (hi >= boxes[:, 0]), axis=2)
 
-    maybe, along = np.flatnonzero(near(homes).any(axis=1)) if rows else [], set()
+    maybe, along = np.flatnonzero(near(homes).any(axis=1)), set()
     beside = near(prj.buildings) if len(maybe) else None
     for k in maybe:
-        i, m, _ends = rows[k]
+        i, m = rows[k]
         g, n = glued[i], out[i] / size[i]
         body = np.vstack([prj._items_points((), m), at[i, :3, 3]])
         same = np.flatnonzero(np.abs(at - at[i]).max(axis=(1, 2)) < 1e-6)  # copies still on their original, it is one
@@ -550,24 +555,34 @@ def _seat(s, p, n, body) -> tuple | None:
     right behind it: next to nothing where its hole is), or None when it does not."""
     N = s.normals()
     looks = np.flatnonzero(N @ n > 0.99)
-    first = np.array([s.vertices[s.faces[f][0][0]] for f in looks]).reshape(-1, 3)
+    first = s.vertices[[s.faces[f][0][0] for f in looks]]
     off = np.abs(np.einsum("ij,ij->i", p - first, N[looks]))
+    close = off <= IN_WALL
+    if not close.any():
+        return None
     axes = np.array(face_axes(n)).T
     flat = (body - p) @ axes
     lo, hi = flat.min(axis=0) - 0.01, flat.max(axis=0) + 0.01
-    spot, rows = box(*lo, *hi), []
-    for f, d in zip(looks, off):
-        rings = [(s.vertices[ring] - p) @ axes for ring in s.faces[f]] if d <= IN_WALL else []
-        if rings and np.all(rings[0].min(axis=0) < hi) and np.all(rings[0].max(axis=0) > lo):
-            whole, wall = (Polygon(rings[0], holes).buffer(0).intersection(spot) for holes in ((), rings[1:]))
-            if whole.area > 0:
-                rows.append((float(d), whole, wall.area))
-    if not rows:
+    dist, whole, wall = [], [], []
+    for f, d in zip(looks[close], off[close]):
+        rings = [(s.vertices[ring] - p) @ axes for ring in s.faces[f]]
+        if np.all(rings[0].min(axis=0) < hi) and np.all(rings[0].max(axis=0) > lo):
+            dist.append(d)
+            whole.append(Polygon(rings[0]))
+            wall.append(Polygon(rings[0], rings[1:]))
+    if not dist:
         return None
-    nearest = min(d for d, _whole, _wall in rows)
-    covered = shapely.union_all([whole for _d, whole, _wall in rows]).area
-    wall = sum(area for d, _whole, area in rows if d <= nearest + ON_WALL)
-    return (covered / spot.area, nearest, wall / covered) if covered > 0.02 * spot.area else None
+    dist, outlines, spot = np.array(dist), np.array(whole + wall), box(*lo, *hi)
+    bad = ~shapely.is_valid(outlines)
+    outlines[bad] = shapely.buffer(outlines[bad], 0)
+    parts = shapely.intersection(outlines, spot)
+    area = shapely.area(parts).reshape(2, -1)  # of the whole faces, and without their holes
+    on = area[0] > 0
+    covered = shapely.union_all(parts[:len(dist)][on]).area
+    if covered <= 0.02 * spot.area:
+        return None
+    nearest = float(dist[on].min())
+    return covered / spot.area, nearest, float(area[1][on & (dist <= nearest + ON_WALL)].sum()) / covered
 
 
 def hung(prj, bids, mids) -> list:

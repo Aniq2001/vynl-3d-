@@ -421,6 +421,16 @@ def test_things_put_in_a_row_or_on_the_ground_keep_their_doors(prj):
     assert on(prj, *prj.things, high) == [[0]] * 4 + [[2]] and up.id == prj.buildings[2].id
 
 
+def test_a_new_thing_is_not_hidden_because_a_door_that_went_was(win):  # noqa: F811
+    prj = win.project
+    b = prj.add_building(box(0, 0, 10, 6), 3.0, base_z=0.0)
+    door = model_of(prj, put(prj, "door_panel", 2.0, k=len(prj.buildings) - 1))
+    win._after_model_change(select=[b.id])
+    win.set_model_hidden(door, True)
+    win.delete_buildings()
+    assert prj.model(door) is None and door not in win.hidden_models, "the next model gets its number"
+
+
 def test_a_saved_design_has_no_links_and_needs_none(prj, tmp_path):
     prj.save(tmp_path / "house.ptsm")
     again = Project.open(tmp_path / "house.ptsm")

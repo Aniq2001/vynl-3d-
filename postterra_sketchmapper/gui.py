@@ -6444,6 +6444,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
     def _after_model_change(self, select=None):
         if hasattr(self, "_pp_invalidate"):
             self._pp_invalidate()
+        self.hidden_models &= {m.id for m in self.project.models}  # (a new model gets the number of one that went)
         self._components_after_change()  # new things join the open group; other copies of it follow
         if hasattr(self.project, "_refresh_geotiff_textures"):
             self.project._refresh_geotiff_textures()
@@ -7088,8 +7089,9 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             self._active_gpu_drag = None
         drag_bids = set(d.get("ids") or ())
         drag_mids = set(d.get("mids") or ())
-        base_models = (d.get("base") or {}).get("models")  # with those that go along with the buildings
-        drag_mids |= set(prj._with_attached(drag_bids, drag_mids) if base_models is None else base_models)
+        base_models = (d.get("base") or {}).get("models")  # with those that go along with the buildings; None: a wall
+        # or a roof is pulled, and the doors stay with the house
+        drag_mids |= set(prj._with_attached(drag_bids, drag_mids, doors=False) if base_models is None else base_models)
         holes = (d.get("base") or {}).get("holes")  # of doors that leave their wall: the pictures on it change
         drag_bids |= set() if holes is None else set(holes.before)
         stickers_affected = any(

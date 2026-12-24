@@ -338,7 +338,7 @@ class MoreEditing:
         me.drop_finishes(prj, snap["cut_extras"])
         self._scene_clipboard = snap
         self._paste_count = -1  # its place is empty now: the first paste puts it back there
-        self.hidden_models &= {m.id for m in prj.models}
+        self.hidden_models -= mids
         self.placed_list.setCurrentRow(-1)
         self._after_model_change(select=[])
         self._set_selection(set(), set())

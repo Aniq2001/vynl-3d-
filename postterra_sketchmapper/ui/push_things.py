@@ -28,6 +28,13 @@ class PushThings:
             kept = d["_push_sides"] = ((roof, slant), sides)
         return kept[1]
 
+    def _push_models(self, d) -> set:
+        """The numbers of the models that go along with the face, or a plain block's wall, that drag *d* moves."""
+        poses = [side.pose for side in self._push_sides(d)]
+        if d.get("kind") == "wall" and d.get("base"):
+            poses = self.project.on_the_wall(d["ids"][0], d["ring"], d["edge"], d["base"])[1]
+        return {i for pose in poses for i in pose.get("models", {})}
+
     def _things_stop(self, d, t: float) -> tuple:
         """(*t*, or how far the doors and windows can go with the wall; None, or what to say then)."""
         sides = self._push_sides(d)

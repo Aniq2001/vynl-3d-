@@ -62,6 +62,15 @@ class Side:
             self.room[key] = (min(EDGE - back, 0.0), max(out - EDGE, 0.0))
         return self.room[key]
 
+    def is_back(self, ring) -> bool:
+        """Is the face with the outline *ring*, which looks the same way, the back of a recess? (It goes along.)"""
+        for r in self.recesses:
+            P = np.asarray(ring, float) - r.on.shift
+            if np.ptp(P @ self.n) < SAME and abs(float((r.on.o - P[0]) @ self.n) - r.deep) < SAME:
+                if r.on.outline.buffer(SAME).covers(Polygon(r.on.flat(P))):
+                    return True
+        return False
+
 
 @dataclass
 class Hung:
@@ -71,6 +80,12 @@ class Hung:
 
     def on(self, faces) -> list:
         return [self.sides[f] for f in faces if f in self.sides]
+
+    def backs(self, faces) -> set:
+        """The faces that are the backs of the recesses in *faces*."""
+        return {(name, int(f)) for side in self.on(faces) if side.recesses for name, s in side.near.items()
+                for f in np.flatnonzero(s.normals() @ side.n > 0.9999)
+                if side.is_back(s.vertices[s.faces[f][0]] + side.recesses[0].on.shift)}
 
 
 def _unit(way):

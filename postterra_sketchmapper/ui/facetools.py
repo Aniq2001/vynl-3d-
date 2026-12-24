@@ -1360,7 +1360,7 @@ class FaceTools(SmoothPush, PushThings):
             return self._roof_solid_push_update(d, t)
         if d["kind"] == "face":  # only drawn while the mouse moves (one building); _face_drag_commit makes it
             from ..outlines import solid_mesh
-            from ..project import _solid_of, _with_solid
+            from ..project import _solid_of
 
             t, stop = self._things_stop(d, t)
             if stop:
@@ -1389,7 +1389,7 @@ class FaceTools(SmoothPush, PushThings):
             else:
                 s = prj.pushed_face(s1, d["pos"], d["normal"], t, d.get("soft"), copy=d.get("pushcopy", False))
             if hung is not None:
-                s = hung.done(_with_solid(hung.start, s)).solid
+                s = hung.done(replace(hung.start, solid=s)).solid
             if s.zones is None and s0.zones:  # the Cut tool's shapes keep their look (wallcut.py)
                 s = s.with_zones(s0.zones)
             d["t"] = t

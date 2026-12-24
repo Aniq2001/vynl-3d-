@@ -2470,15 +2470,7 @@ class Project(GroupOps):
         base = base or self.building_pose([bid])
         b0 = base["buildings"][bid]
         p, q, n = edge_geometry(b0.polygon, ring, edge)
-        follow = ("wall_groups", bid, ring, edge)  # the doors and windows in that wall, where the drag started
-        if follow not in base:
-            found = room_ops.building_wall_groups(self, b0, p, q, n)
-            poses = [room_ops.group_pose(self, [x[0] for x in found])]
-            if b0.solid is None:
-                at = (*(np.asarray(p, float) + q)[:2] / 2, (b0.base_z + b0.roof_z) / 2)
-                poses += [side.pose for side in self.hung_at(b0, at, (n[0], n[1], 0.0), base=base)]
-            base[follow] = ([x[1:] for x in found], poses)
-        recesses, poses = base[follow]
+        recesses, poses = self.on_the_wall(bid, ring, edge, base)
         solid_fn = None
         w_fk = f"wall:{ring}:{edge}"
         if b0.solid is not None:  # a shaped building: push the wall face standing on that edge
@@ -2523,6 +2515,23 @@ class Project(GroupOps):
             room_ops.move_groups(self, pose, (n[0] * distance, n[1] * distance))
         self._apply_pose(base, lambda b: new_poly, move_sticker, solid_fn,
                          follow_roof=follow_roof, roof_fn=roof_fn)
+
+    def on_the_wall(self, bid: int, ring: int, edge: int, base) -> tuple:
+        """([(key, axes, values)] of the doors and windows in that wall, [item_pose] of all that push_pull_wall takes
+        along with it), where the drag from *base* (building_pose) started."""
+        from . import room_ops
+
+        key = ("wall_groups", bid, ring, edge)
+        if key not in base:
+            b0 = base["buildings"][bid]
+            p, q, n = edge_geometry(b0.polygon, ring, edge)
+            found = room_ops.building_wall_groups(self, b0, p, q, n)
+            poses = [room_ops.group_pose(self, [x[0] for x in found])]
+            if b0.solid is None:
+                at = (*(np.asarray(p, float) + q)[:2] / 2, (b0.base_z + b0.roof_z) / 2)
+                poses += [side.pose for side in self.hung_at(b0, at, (n[0], n[1], 0.0), base=base)]
+            base[key] = ([x[1:] for x in found], poses)
+        return base[key]
 
     # ------------------------------------------------------------------ rooms (room_ops.py)
     def add_room(self, a, b, mode: str = "new", base_z: float = 0.0, thickness: float = 0.15, angle=None):

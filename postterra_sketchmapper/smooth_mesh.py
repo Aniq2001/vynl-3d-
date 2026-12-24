@@ -252,7 +252,7 @@ def _instead_of_building(prj, bid: int, m, parts) -> int:
     for k, b in list(prj.attached.items()):  # things made on it stay where they are
         if b == bid:
             del prj.attached[k]
-    prj.remove_items([bid], [])
+    prj.remove_items([bid], [], doors=False)
     return new.id
 
 

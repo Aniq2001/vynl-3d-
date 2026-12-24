@@ -21,6 +21,7 @@ from .. import cad
 from .. import depth_order
 from .. import group_tags
 from .. import line_erase
+from .. import opening_fit
 from .. import overlap
 from ..cad import CadInputError
 from ..other_models import EXTS as OWN_EXTS
@@ -1431,6 +1432,7 @@ class CadTools:
         if not bids and not mids:
             return False
         locked_b, locked_m = self.project.locked_items()
+        locked_m |= opening_fit.on_buildings(self.project, set(bids) & locked_b)  # a locked house keeps its doors
         held = len(set(bids) & locked_b) + len(set(mids) & locked_m)
         going = len(bids) + len(mids) - held
         if not going:

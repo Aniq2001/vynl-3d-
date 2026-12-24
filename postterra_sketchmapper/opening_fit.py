@@ -9,8 +9,11 @@ from dataclasses import dataclass
 from functools import cached_property
 
 import numpy as np
+import shapely
 from shapely.affinity import translate
 from shapely.geometry import MultiPoint, Point, Polygon, box
+
+from .solid import face_axes
 
 Z = np.array([0.0, 0.0, 1.0])
 ON_WALL = 0.02  # m: this near a face a thing sits on it
@@ -465,6 +468,121 @@ def sits_on(s, p, n, points) -> bool:
         if Polygon(poly.exterior).buffer(0.01).intersects(box(*flat.min(axis=0), *flat.max(axis=0))):
             return True
     return False
+
+
+# ---------------------------------------------------------------------------------------------- what is on a building
+def on_buildings(prj, bids, mids=()) -> set:
+    """The models of the doors, windows, lamps, balconies ... on the walls and sloping roofs of the buildings *bids*,
+    which go where those go. (*mids*: models that go anyway; these are not looked at.) Worked out from where things are:
+    links would be missing in designs saved long ago, and wrong once a door is dragged to another house. A copy is on
+    one building only; one that was let go (glue_axis 0, 0, 0) is on none."""
+    sticky = {d.name for d in prj.definitions if d.glue != "none"}
+    glued = [g for g in prj.groups if g.definition in sticky and any(g.glue_axis)]
+    homes = [b for b in prj.buildings if b.id in bids]
+    if not glued or not homes:
+        return set()
+    at, going, models = np.array([g.matrix for g in glued], float), set(mids), {m.id: m for m in prj.models}
+    out = np.einsum("ijk,ik->ij", at[:, :3, :3], np.array([g.glue_axis for g in glued], float))
+    size = np.linalg.norm(out, axis=1)
+    around, inside = {g.id: g for g in prj.groups}, {}
+    for g in prj.groups:
+        inside.setdefault(g.parent, []).append(g)
+
+    def items(g) -> tuple:
+        b, m = set(g.buildings), set(g.models)
+        for c in inside.get(g.id, ()):
+            more = items(c)
+            b, m = b | more[0], m | more[1]
+        return b, m
+
+    rows, starts, ends = [], [], []
+    for i in np.flatnonzero((size > 1e-9) & (out[:, 2] <= 0.95 * size)):
+        b, m = items(glued[i])
+        if not b and not m <= going and m <= models.keys():
+            rows.append((i, m))
+            starts.append(len(ends))
+            ends += [models[k].bounds() for k in m]
+    if not rows:
+        return set()
+    ends = np.array(ends)
+    lo = np.minimum.reduceat(ends[:, 0], starts)[:, None] - IN_WALL
+    hi = np.maximum.reduceat(ends[:, 1], starts)[:, None] + IN_WALL
+
+    def near(buildings) -> np.ndarray:  # [thing, building]: do their boxes touch?
+        boxes = np.array([Walls._box(b) for b in buildings])
+        return np.all((lo <= boxes[:, 1]) & (hi >= boxes[:, 0]), axis=2)
+
+    maybe, along = np.flatnonzero(near(homes).any(axis=1)), set()
+    beside = near(prj.buildings) if len(maybe) else None
+    for k in maybe:
+        i, m = rows[k]
+        g, n = glued[i], out[i] / size[i]
+        body = np.vstack([prj._items_points((), m), at[i, :3, 3]])
+        same = np.flatnonzero(np.abs(at - at[i]).max(axis=(1, 2)) < 1e-6)  # copies still on their original, it is one
+        order = sorted(glued[j].id for j in same if glued[j].definition == g.definition).index(g.id)
+        home = _home([prj.buildings[j] for j in np.flatnonzero(beside[k])], at[i, :3, 3], n, body, order)
+        if home not in bids:
+            continue
+        a = around.get(g.parent)
+        while a is not None and not (a.definition and home not in items(a)[0]):
+            a = around.get(a.parent)
+        if a is None:  # (else it is a part of another component, which goes as a whole)
+            along |= m
+    return along
+
+
+def _home(buildings, p, n, body, order: int) -> int | None:
+    """The one of *buildings* that a thing sits on (see _seat): not one that has only the edge of it, the nearest, of
+    those the one its hole is in, and then the one that has most of it. Of buildings on the same spot (a house copied in
+    place, its doors with it) the thing that is number *order* of those on its own spot is on number *order*."""
+    from . import roofs
+
+    rows = [(b.id, *seat) for b in buildings if (seat := _seat(roofs.whole(b), p, n, body)) is not None]
+    if not rows:
+        return None
+    best = max(r[1] for r in rows)
+    rows = [r for r in rows if r[1] >= best / 2]
+    rows = [r for r in rows if r[2] <= min(q[2] for q in rows) + ON_WALL]
+    rows = [r for r in rows if r[3] <= min(q[3] for q in rows) + 0.05]
+    rows = [r for r in rows if r[1] >= max(q[1] for q in rows) - 0.01]
+    ids = sorted(r[0] for r in rows)
+    return ids[min(order, len(ids) - 1)]
+
+
+def _seat(s, p, n, body) -> tuple | None:
+    """How a thing that sticks at *p*, looking the way *n*, sits on solid *s*: (how much of its *body*, seen from the
+    front, has faces of *s* behind it, how far off the nearest of those is, how much of that part has the nearest one
+    right behind it: next to nothing where its hole is), or None when it does not."""
+    N = s.normals()
+    looks = np.flatnonzero(N @ n > 0.99)
+    first = s.vertices[[s.faces[f][0][0] for f in looks]]
+    off = np.abs(np.einsum("ij,ij->i", p - first, N[looks]))
+    close = off <= IN_WALL
+    if not close.any():
+        return None
+    axes = np.array(face_axes(n)).T
+    flat = (body - p) @ axes
+    lo, hi = flat.min(axis=0) - 0.01, flat.max(axis=0) + 0.01
+    dist, whole, wall = [], [], []
+    for f, d in zip(looks[close], off[close]):
+        rings = [(s.vertices[ring] - p) @ axes for ring in s.faces[f]]
+        if np.all(rings[0].min(axis=0) < hi) and np.all(rings[0].max(axis=0) > lo):
+            dist.append(d)
+            whole.append(Polygon(rings[0]))
+            wall.append(Polygon(rings[0], rings[1:]))
+    if not dist:
+        return None
+    dist, outlines, spot = np.array(dist), np.array(whole + wall), box(*lo, *hi)
+    bad = ~shapely.is_valid(outlines)
+    outlines[bad] = shapely.buffer(outlines[bad], 0)
+    parts = shapely.intersection(outlines, spot)
+    area = shapely.area(parts).reshape(2, -1)  # of the whole faces, and without their holes
+    on = area[0] > 0
+    covered = shapely.union_all(parts[:len(dist)][on]).area
+    if covered <= 0.02 * spot.area:
+        return None
+    nearest = float(dist[on].min())
+    return covered / spot.area, nearest, float(area[1][on & (dist <= nearest + ON_WALL)].sum()) / covered
 
 
 def hung(prj, bids, mids) -> list:

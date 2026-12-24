@@ -143,8 +143,7 @@ def fold_items(prj, bids, mids, angle_deg, axis_vec, pivot, checkpoint: bool = T
     u = u / un
     c = np.asarray(pivot, float).ravel()[:3]
     b_ids, m_ids = prj._selection(bids, mids)
-    b_ids, m_ids = prj._unlocked(b_ids, m_ids)
-    if not b_ids and not m_ids:
+    if not any(prj._unlocked(b_ids, m_ids)):
         return
     pose = base if base is not None else prj.item_pose(b_ids, m_ids)
     a = rotation(angle, u, c)

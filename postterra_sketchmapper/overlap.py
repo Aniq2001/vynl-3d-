@@ -707,7 +707,7 @@ def colliders_from_pose(project, base: dict, bids: Iterable[int] = (), mids: Ite
     b_map = base.get("buildings") or {}
     m_map = base.get("models") or {}
     want_b = {int(i) for i in bids} if bids else set(b_map)
-    want_m = {int(i) for i in mids} if mids else set(m_map)
+    want_m = {int(i) for i in mids} | set(base.get("along", ())) if mids else set(m_map)
 
     for bid in want_b:
         if bid in lb or bid in hb:

@@ -241,7 +241,7 @@ def make(prj, piece, target, op: str) -> dict:
         raise ValueError("apart")
     with so._OneStep(prj):
         if piece[0] == "b":
-            prj.remove_buildings([piece[1]])
+            prj.remove_items([piece[1]], [], doors=False)
         else:
             prj.remove_models([piece[1]])
         rec = _remake(prj, tk, rec, _opened(prj, rec))

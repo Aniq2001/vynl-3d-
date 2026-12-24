@@ -239,8 +239,9 @@ def wall_of(prj, g, reach: float = ON_WALL) -> tuple | None:
     return best
 
 
-def _copies(prj, bids, mids) -> list:
-    """The component copies that the things are, none left over: one door, say, or three windows."""
+def _copies_they_are(prj, bids, mids) -> list:
+    """The component copies that the things are, none left over: one door, say, or three windows, but not a door and its
+    house."""
     bids, mids = set(bids), set(mids)
     out, left = [], set(mids)
     for g in prj.groups:
@@ -258,7 +259,7 @@ def _copies(prj, bids, mids) -> list:
 def _glued(prj, bids, mids) -> tuple:
     """(component copies that the things are, the normal of the walls or sloping roofs that all of them stick to), or
     ([], None). (What stands on a flat roof or a floor goes anywhere.)"""
-    copies, normal = _copies(prj, bids, mids), None
+    copies, normal = _copies_they_are(prj, bids, mids), None
     for g in copies:
         d = prj.definition(g.definition)
         out = None if d is None or d.glue == "none" else _out(g)
@@ -468,7 +469,7 @@ def sits_on(s, p, n, points) -> bool:
 
 def hung(prj, bids, mids) -> list:
     """[(copy, the way it looks)] when the things are all doors, windows, ... that stick to walls, else []."""
-    rows = [(g, _out(g)) for g in _copies(prj, bids, mids) if prj.definition(g.definition).glue != "none"]
+    rows = [(g, _out(g)) for g in _copies_among(prj, bids, mids) if prj.definition(g.definition).glue != "none"]
     rows = [(g, n) for g, n in rows if n is not None and n[2] <= 0.95]
     held = [prj.group_items(g.id) for g, _n in rows]
     whole = {i for b, _m in held for i in b} == set(bids) and {i for _b, m in held for i in m} == set(mids)
@@ -501,7 +502,8 @@ def beside(prj, bids, mids) -> list:
 
 def unglue(prj, bids, mids) -> int:
     """The chosen component copies let go of their face. One undo step; how many."""
-    rows = [g for g in _copies(prj, bids, mids) if _out(g) is not None and prj.definition(g.definition).glue != "none"]
+    rows = [g for g in _copies_among(prj, bids, mids)
+            if _out(g) is not None and prj.definition(g.definition).glue != "none"]
     if not rows:
         raise ValueError("Nothing here is glued to a face. Doors, windows and components with a Glue to setting are.")
     prj.checkpoint()
@@ -513,7 +515,7 @@ def unglue(prj, bids, mids) -> int:
 
 def glue(prj, bids, mids) -> int:
     """The chosen component copies stick again to the face beside them (within 1 m: they are moved onto it)."""
-    rows = _copies(prj, bids, mids)
+    rows = _copies_among(prj, bids, mids)
     rows = [g for g in rows if prj.definition(g.definition).glue != "none"]
     if not rows:
         raise ValueError("Select a placed door or window, or a component copy with a Glue to setting (Components "
@@ -548,7 +550,8 @@ def glue(prj, bids, mids) -> int:
     return len(done)
 
 
-def _copies(prj, bids, mids) -> list:
+def _copies_among(prj, bids, mids) -> list:
+    """Every component copy among the things, whatever else is chosen with it."""
     out = []
     for g in prj.groups:
         if g.is_component:

@@ -3,6 +3,7 @@ for placed 3D models (Galvanized C-Purlins, Hollow Steel Sections, A-Frame Truss
 
 Provides:
 * Pure 3D geometry & parsing helpers:
+  - :func:`follows_mouse` — what goes up and down with the mouse, and what slides at its height.
   - :func:`free_move_delta` — 3D surface snap, camera-parallel free 3D drag, elevation-preserving horizontal drag,
     and X/Y/Z axis-locked drag (including ``Alt`` vertical drag).
   - :func:`parse_3d_move_text` / :func:`parse_elevation_text` — VCB input for ``dx,dy,dz`` and ``z=height``.
@@ -23,10 +24,11 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
-from .. import cad, opening_fit
+from .. import cad, face_make, line_erase, lines3d, opening_fit
 from ..modeling import line_ray_param, ray_plane_z
 from . import glass as gl
 from . import theme as th
+from .photo_grips import is_only_photo_grounds, is_photo_ground
 
 AXIS_VECTORS: dict[str, tuple[float, float, float]] = {
     "x": (1.0, 0.0, 0.0),
@@ -58,6 +60,31 @@ def _norm_axis_key(axis_lock: str | None) -> str | None:
 
 def _snap(value: float, step: float) -> float:
     return round(value / step) * step if step and step > 0.0 else float(value)
+
+
+def _lies_level(m) -> bool:
+    """Is the model a flat face or lines, drawn level (on the ground, on a floor)?"""
+    if not (line_erase.is_drawn_face(m) or lines3d.is_lines(m)):
+        return False
+    lo, hi = m.bounds()
+    return float(hi[2] - lo[2]) < face_make.FLAT
+
+
+def follows_mouse(prj, bids, mids) -> str:
+    """How the things go with the mouse while Free 3D is on (what is locked does not move, so it does not count):
+
+    * ``"ground"``: they slide at the height they are at, as a building does. A building is among them, or a ground
+      photo and nothing that stands up.
+    * ``"level"``: the same, but onto a roof or a block under the mouse. Only what is drawn flat and lies level.
+    * ``"3d"``: models: also up and down with the mouse."""
+    locked_b, locked_m = prj.locked_items()
+    if any(i not in locked_b for i in bids):
+        return "ground"
+    models = [prj.model(i) for i in mids if i not in locked_m]
+    drawn = [m for m in models if not is_photo_ground(m)]
+    if not all(_lies_level(m) for m in drawn):
+        return "3d"
+    return "level" if drawn and len(drawn) == len(models) else "ground"
 
 
 def free_move_delta(
@@ -902,16 +929,11 @@ class FreeMoveTools:
             axis_lock = "z"
             alt_vertical = True
 
-        from .photo_grips import is_only_photo_grounds, is_photo_ground
-
         in_plan = hasattr(self, "_in_plan") and self._in_plan(x, y)
-        # only models that really move in 3D turn Free 3D on: a flat ground photo stays on the ground and a locked
-        # one doesn't move, so a building chosen with its map photo still slides on the ground, not up off it
-        mids = d.get("mids") or ()
-        locked = self.project.locked_items()[1] if mids and hasattr(self.project, "locked_items") else set()
-        has_models = any(m not in locked and not is_photo_ground(self.project.model(m)) for m in mids)
+        if "_follows" not in d:  # once a drag
+            d["_follows"] = follows_mouse(self.project, d.get("ids", ()), d.get("mids", ()))
         photo_only = is_only_photo_grounds(self.project, d.get("ids", ()), d.get("mids", ()))
-        free_3d = has_models and bool(d.get("free_3d", self.is_free_3d()))
+        free_3d = d["_follows"] != "ground" and bool(d.get("free_3d", self.is_free_3d()))
         if glue is not None or off_wall:  # (a door made of drawn blocks goes up its wall too)
             free_3d = off_wall or self.is_free_3d()
         free_3d = free_3d and not in_plan and not photo_only
@@ -923,10 +945,14 @@ class FreeMoveTools:
         elif free_3d and axis_lock is None:
             ex_bids = set(d.get("ids", ())) | set(base.get("roofs", ()))
             walls = base.get("walls")  # of a door or a window: it goes on the wall there, not in it
-            snap_pos = self._freemove_pick_other_surface(
-                x, y, ex_bids, d.get("mids", ()) if walls is None else {*d["mids"], *walls.hang})
+            ex_mids = set(d.get("mids", ())) | (set() if walls is None else walls.hang)
+            level = d["_follows"] == "level" and not off_wall
+            if level:  # a map or a photo on the ground is open ground
+                ex_mids |= {m.id for m in self.project.models if self._is_ground_model(m)}
+            snap_pos = self._freemove_pick_other_surface(x, y, ex_bids, ex_mids)
             on_wall = None if walls is None else walls.under(o, ray, snap_pos)
             snap_pos = snap_pos if on_wall is None else on_wall
+            free_3d = snap_pos is not None or not level  # over open ground it stays at its height
         infer_res = None
         if not free_3d and axis_lock is None and not photo_only and hasattr(self, "_infer_move_snap"):
             hit = ray_plane_z(o, ray, float(d["pos"][2]))

@@ -338,7 +338,7 @@ def run_snap_ground(prj, selected_bids=(), selected_mids=(), **_kw) -> Automatio
     target_bids = set(selected_bids) if (selected_bids or selected_mids) else {b.id for b in prj.buildings}
     target_mids = set(selected_mids) if (selected_bids or selected_mids) else {m.id for m in prj.models}
     locked_b, locked_m = prj.locked_items() if hasattr(prj, "locked_items") else (set(), set())
-    target_mids -= locked_m | prj._with_attached(target_bids, ())  # (a window goes with its building, not to the ground)
+    target_mids -= locked_m | prj._with_attached(target_bids, ())  # (a window goes with its house, not to the ground)
     target_bids -= locked_b
 
     if not target_bids and not target_mids:

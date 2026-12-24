@@ -4693,8 +4693,8 @@ class Project(GroupOps):
         self._transform_items(bids, mids, lambda b: _translation(*self._on_glue(b, d)), checkpoint, base)
 
     def move_each(self, moves) -> None:
-        """Move things each its own way, [(bids, mids, dx, dy, dz)], inside the undo step the caller made. What goes with
-        each is looked up before any of them moves: a building may come to stand where another one still is."""
+        """Move things each its own way, [(bids, mids, dx, dy, dz)], inside the undo step the caller made. What goes
+        with each is looked up before any of them moves: a building may come to stand where another one still is."""
         poses = [self.item_pose(bids, mids) for bids, mids, *_d in moves]
         for (bids, mids, *d), base in zip(moves, poses):
             self.move_items(bids, mids, *d, checkpoint=False, base=base)

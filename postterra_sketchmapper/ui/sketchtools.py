@@ -2148,6 +2148,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             f = s0.face_at(d["pos"], d["normal"], tol=0.1)
             if f is not None:
                 limit = s0.push_limit(f, d.get("push_dir"))
+            if limit is not None and self._things_stop(d, limit)[1]:
+                limit = None  # a door in the wall stops it before (ui/push_things.py)
         d["_push_limit"] = limit
         return limit
 

@@ -22,7 +22,7 @@ from scipy.spatial import cKDTree
 from shapely.geometry import Point, Polygon
 
 from . import opening_fit
-from .door_holes import Door, Walls, _doors
+from .door_holes import Door, Walls, _doors, _solids as solids_of
 from .solid import FaceError, Solid
 from .wall_hole import EDGE, FLUSH, LOOKS, SAME, TOUCH, Hole, _along, _no_openings, _shared_out, tried
 
@@ -70,12 +70,23 @@ class Hung:
     filled: dict = field(default_factory=dict)  # {the doors: the building without their holes}
 
     def on(self, faces) -> list:
-        return [self.sides[f] for f in sorted(faces) if f in self.sides]
+        return [self.sides[f] for f in faces if f in self.sides]
 
 
-def reach(sides, way=None) -> tuple:
+def _unit(way):
+    return None if way is None else np.asarray(way, float) / np.linalg.norm(way)
+
+
+def moves(sides, distance: float, direction=None) -> list:
+    """[(Side, the vector it goes by)] when their faces are pushed *distance*, each along its normal or all along
+    *direction*."""
+    way = _unit(direction)
+    return [(s, (s.n if way is None else way) * float(distance)) for s in sides]
+
+
+def reach(sides, direction=None) -> tuple:
     """Side.reach of all of *sides* together."""
-    rows = [s.reach(way) for s in sides]
+    rows = [s.reach(_unit(direction)) for s in sides]
     return max((r[0] for r in rows), default=-np.inf), min((r[1] for r in rows), default=np.inf)
 
 
@@ -91,17 +102,16 @@ class Push:
 
     def __init__(self, b, hung: Hung, sides, distance: float, copy: bool = False, direction=None):
         d = float(distance)
-        way = None if direction is None else np.asarray(direction, float) / np.linalg.norm(direction)
-        limit = reach(sides, way)[int(d > 0)]
+        limit = reach(sides, direction)[int(d > 0)]
         if abs(d) > abs(limit) + 1e-6:
             raise FaceError(limit_words(limit, d > 0))
-        self.moves = [(s, (s.n if way is None else way) * d) for s in sides]
+        self.moves = moves(sides, d, direction)
         self._out, self._backs, self._again = d > 0, [], []
         for side, v in self.moves:
             for r in side.recesses:
-                if way is None and r.walls and r.through:
+                if direction is None and r.walls and r.through:
                     continue  # the wall is thinner or thicker, and the hole goes through it as before
-                if way is None and r.back is not None and not (d > 0 and (copy or r.crosses)):
+                if direction is None and r.back is not None and not (d > 0 and (copy or r.crosses)):
                     self._backs.append((r.back, v))
                 else:
                     self._again.append((r, v, max(float(v @ side.n), 0.0) if r.through else 0.0))

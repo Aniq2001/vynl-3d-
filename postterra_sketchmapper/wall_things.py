@@ -6,8 +6,8 @@ tunnel when the wall came out, on a block in front of it when it went in.
 
 :func:`hung` finds, once and before anything moves, what hangs on each face of a building. A :class:`Push` is one push
 of some of those faces: the building it starts from (``start``), the pushed building put right (:meth:`Push.done`), and
-the things moved (:meth:`Push.move`). What pushes the faces in between knows nothing of doors, so what is drawn while
-the mouse moves and the change itself are the same.
+that one put in the project, with the things moved (:meth:`Push.put`). What pushes the faces in between knows nothing of
+doors, so what is drawn while the mouse moves and the change itself are the same.
 
 A recess goes whole: its back moves as far as the wall, and the faces keep their numbers and their paint. Where that
 can't be (Ctrl's new sides, an angled push, a window that reaches into the roof, a door over the line between two parts
@@ -22,11 +22,10 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 import shapely
-from scipy.spatial import cKDTree
 from shapely.geometry import Point, Polygon
 
 from . import opening_fit
-from .door_holes import Door, Walls, _doors, _same_parts, _solids as solids_of
+from .door_holes import Door, Walls, _doors, _same_parts
 from .solid import FaceError, Solid
 from .wall_hole import EDGE, FLUSH, LOOKS, SAME, TOUCH, Hole, _along, _no_openings, _shared_out, tried
 
@@ -197,6 +196,8 @@ def _same_numbers(was, b) -> dict:
 
 def _shifted(b, rows):
     """*b* with the corners *P* of its walls moved by *v*, for all *rows* [(P, v)]."""
+    from scipy.spatial import cKDTree  # (not at the start of the program: it is slow to load)
+
     s = b.solid
     P = np.vstack([p for p, _v in rows])
     by = np.vstack([np.tile(v, (len(p), 1)) for p, v in rows])
@@ -208,8 +209,8 @@ def _shifted(b, rows):
 
 # ---------------------------------------------------------------------------------------------- found
 def hung(prj, b, base=None) -> Hung:
-    """What hangs on the faces of building *b*. With *base* (building_pose) it is found once: a typed
-    distance starts from there again, when the things have moved already. Locked things stay where they are."""
+    """What hangs on the faces of building *b*. With *base* (building_pose) it is found once: a typed distance starts
+    from there again, when the things have moved already. Locked things stay where they are."""
     key = ("hung", b.id)
     if base is not None and key in base:
         return base[key]

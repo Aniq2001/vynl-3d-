@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from shapely import affinity
-from shapely.geometry import Point, box
+from shapely.geometry import Point, Polygon, box
 
 from postterra_sketchmapper import designs as ds, gui
 from postterra_sketchmapper.door_holes import Door, Walls
@@ -288,7 +288,7 @@ def test_pushed_at_an_angle_the_door_goes_the_same_way():
 
 def test_the_windows_of_a_round_wall_go_out_with_it():
     corners = [(8 * np.cos(a), 8 * np.sin(a)) for a in np.arange(8) * np.pi / 4]
-    prj = house(shape=affinity.scale(box(0, 0, 1, 1)).__class__(corners))
+    prj = house(shape=Polygon(corners))
     s = _solid_of(prj.buildings[0])
     sides = [(s.loop_points(f).mean(axis=0), s.normal(f)) for f in range(len(s.faces)) if abs(s.normal(f)[2]) < .1]
     gids = [put(prj, WINDOW, (*p[:2], 1.6), n) for p, n in sides[:3]]
@@ -350,7 +350,8 @@ def test_stickers_and_balconies_go_and_locked_doors_stay():
     prj.add_sticker(picture, (6, 0, 1.2), S, .8, .8)
     prj.add_sticker(picture, (12, 6, 1.2), E, .8, .8)
     was = {balcony: at(prj, balcony), lamp: at(prj, lamp)}
-    edge = next(i for i in range(4) if np.allclose(np.array(prj.buildings[0].polygon.exterior.coords)[[i, i + 1], 1], 0))
+    corners = np.array(prj.buildings[0].polygon.exterior.coords)
+    edge = next(i for i in range(4) if np.allclose(corners[[i, i + 1], 1], 0))
     prj.push_pull_wall(bid, 0, edge, 1.0)  # a plain block, as the mouse pulls it
     assert went(prj, was) == [(0, -1, 0), (0, 0, 0)]
     assert [tuple(np.round(st.center, 6)) for st in prj.stickers] == [(6, -1, 1.2), (12, 6, 1.2)]
@@ -450,7 +451,7 @@ def test_the_doors_are_seen_moving_with_the_wall(win, qapp, roof, synchronous):
         t = win._drag["t"]
         gap = [drawn(win, g) - first[g] for g in was]
         assert np.allclose(gap, [-t, -t, 0], atol=1e-5) and went(win.project, was) == [(0, 0, 0)] * 3
-        assert win._live["solid"].vertices[:, 1].min() == pytest.approx(-t - (.4 if roof else 0), abs=.45 if t < 0 else 1e-5)
+        assert win._live["solid"].face_at((6, -t, 3.4), S) is not None
     win.escape_pressed()
     assert [drawn(win, g) for g in was] == pytest.approx(list(first.values())) and result(win, was)[1]
     hold(win, -.5, -1.0)

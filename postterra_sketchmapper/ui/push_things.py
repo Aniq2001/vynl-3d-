@@ -7,6 +7,7 @@ neighbour."""
 from __future__ import annotations
 
 from .. import overlap, wall_things
+from ..door_holes import _solids
 from .smooth_drag import _clone_vtk_matrix, compose_vtk_matrix, translation_matrix
 
 
@@ -21,7 +22,7 @@ class PushThings:
             prj, base = self.project, d["base"]
             b0 = base["buildings"][d["ids"][0]]
             if roof or slant:  # that face alone
-                f = wall_things.solids_of(b0)["roof" if roof else "walls"].face_at(d["pos"], d["normal"], tol=0.05)
+                f = _solids(b0)["roof" if roof else "walls"].face_at(d["pos"], d["normal"], tol=0.05)
                 sides = wall_things.hung(prj, b0, base).on([("roof" if roof else "walls", f)])
             else:
                 sides = prj.hung_at(b0, d["pos"], d["normal"], d.get("soft"), base, bool(d.get("roof_alone")))

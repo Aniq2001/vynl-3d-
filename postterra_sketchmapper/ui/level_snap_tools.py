@@ -211,6 +211,10 @@ class LevelSnapTools:
                                            moving, direction)
             return sess
         scene = self._level_scene(hb, hm)
+        if hasattr(self, "_push_models"):  # the doors and windows on a wall go along with it (ui/push_things.py)
+            along = self._push_models(d)
+            sess["skip_actors"], hm = (set(), along), hm | along
+            scene = drop_owners(scene, {("m", i) for i in along})
         sess["scene"] = crossing_scene(scene, direction)
         if d.get("roofedge"):
             return self._level_roof_side(d, direction, sess, hb, hm)
@@ -228,7 +232,9 @@ class LevelSnapTools:
                 own = solid_faces(s0, self._level_owner(("b", bid)), key_prefix=("b", bid))
                 sess["moving"] = [ff for ff in own if ff.key[-1] == f]
                 if sess["moving"] and is_parallel(sess["moving"][0].normal, direction):  # the magnet: face across
-                    others = [ff for ff in own if ff.key[-1] != f]  # the drag only (not Up/V on a slope)
+                    sides = self._push_sides(d) if hasattr(self, "_push_sides") else []
+                    others = [ff for ff in own if ff.key[-1] != f  # the drag only (not Up/V on a slope)
+                              and not any(side.is_back(ff.outline) for side in sides)]
                     sess["faces"] = near_faces(
                         others + self._level_scene_faces({bid} | hb, hm, (direction, sess["moving"])),
                         sess["moving"], direction)

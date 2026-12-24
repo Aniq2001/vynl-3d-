@@ -1255,6 +1255,9 @@ class SketchUpExtras(GuideLook):
                             t, _cl, _blk = overlap.clamp_param(_wc, t, static, zero=0.0)
                 prj.push_pull_wall(bid, d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
             else:
+                t, stop = self._things_stop(d, t)
+                if stop and abs(t) < 1e-6:
+                    return stop
                 if hasattr(self, "_overlap_clamp_face_t"):
                     t, _blk = self._overlap_clamp_face_t(d, t)
                     if abs(t) < 1e-6:

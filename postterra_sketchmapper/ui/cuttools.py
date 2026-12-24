@@ -153,6 +153,8 @@ class LiveBuilding:
             self.plotter.remove_actor(name, render=False)
         live["names"] = names
         live["solid"] = solid
+        if hasattr(self, "_live_things"):
+            self._live_things(live)  # the doors and windows on a wall that is dragged (ui/push_things.py)
         if solid is not None and hasattr(self, "render_outlines"):
             if not (hasattr(self, "_move_live_lines") and self._move_live_lines()):
                 self.render_outlines()  # it renders
@@ -178,6 +180,8 @@ class LiveBuilding:
         self._live_kept = {}
         if live is None:
             return
+        if hasattr(self, "_live_things_back"):
+            self._live_things_back(live)
         for name in live["names"]:
             self.plotter.remove_actor(name, render=False)
         for mapper, old in live["swapped"]:

@@ -13,7 +13,7 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 from shapely.geometry import Polygon
 
-from .. import cad, editable, face_make, lines3d, units
+from .. import cad, editable, face_make, lines3d, units, wall_things
 from .. import face_pick as fp
 from ..cad import CadInputError
 from ..modeling import line_ray_param
@@ -698,18 +698,40 @@ class FaceSelect:
         with self._fs_step():
             parts = self._fs_parts()
             for part, groups in zip(parts, rows):
+                groups = self._fs_fronts(part, groups)
                 if prj.building(part[1]).roof is None:
-                    self._fs_edit(part, lambda s, g=groups: fp.pushed(s, g, d))
+                    self._fs_push(part, groups, d)
                     continue
                 for g in groups:  # walls and roof go together as Push/Pull does it
                     if len(g) == 1:
                         prj.push_pull_face(part[1], *g[0], d, checkpoint=False)
                     else:
-                        self._fs_edit(part, lambda s, g=g: fp.pushed(s, [g], d))
+                        self._fs_push(part, [g], d)
         self._fs_changed([(p, [(at + way * d, way) for g in groups for at, way in g], [])
                           for p, groups in zip(parts, rows)],
                          f"{f'{n} faces' if n > 1 else 'Face'} {'pulled' if d > 0 else 'pushed'} {self._md_len(abs(d))}")
         self._fs_last = {"kind": "fspush", "before": before, "sign": 1.0 if d > 0 else -1.0, "undo": len(prj._undo)}
+
+    def _fs_hung(self, part, spots) -> tuple:
+        """(what hangs on the building of part *part* (wall_things.Hung), its faces at *spots* [(point, normal)])."""
+        s = self._fs_solid(part)
+        return (wall_things.hung(self.project, self.project.building(part[1])),
+                [(part[2], fp.find_face(s, at, way)) for at, way in spots])
+
+    def _fs_fronts(self, part, groups) -> list:
+        """*groups* without the backs of the doors and windows in the other faces: those go along with their wall."""
+        found, faces = self._fs_hung(part, [spot for g in groups for spot in g])
+        backs, faces = found.backs(faces), iter(faces)
+        rows = [[spot for spot in g if next(faces) not in backs] for g in groups]
+        return [g for g in rows if g]
+
+    def _fs_push(self, part, groups, d) -> None:
+        """The faces *groups* of part *part* pushed (face_pick.pushed), with the doors and windows in them."""
+        prj = self.project
+        found, faces = self._fs_hung(part, [spot for g in groups for spot in g])
+        hung = prj.hung_push(prj.building(part[1]), found.on(faces), d)
+        edit = prj.roof_face_edit if part[2] == "roof" else prj._face_edit
+        edit(part[1], lambda s: fp.pushed(s, groups, d), checkpoint=False, hung=hung)
 
     def _typed_after_drag(self, text) -> bool:
         """A number typed after chosen faces were dragged makes that exact."""

@@ -37,6 +37,7 @@ from shapely.geometry import LineString, Point
 
 from ..modeling import line_ray_param
 from ..solid import FaceError, Solid, face_axes, mark_key
+from .push_things import PushThings
 from .smooth_push import SmoothPush
 
 EDGE_PICK_PX = 8  # how near (screen pixels) the mouse must be to grab an edge with Move
@@ -294,7 +295,7 @@ class _FacePushKeys(QtCore.QObject):
         return bool(self.win.toggle_push_vertical())
 
 
-class FaceTools(SmoothPush):
+class FaceTools(SmoothPush, PushThings):
     def _init_faces(self):
         self._face_draw = None  # the Rectangle / Line / Offset on a face under way: {"mode", "bid", "solid", ...}
         self._push_vertical = False
@@ -1266,7 +1267,8 @@ class FaceTools(SmoothPush):
             return [c] if c is not None else []
 
         clamped_t, clamped, blocker = overlap.clamp_param(_make_cand, float(t), static, zero=0.0)
-        return (clamped_t, blocker) if clamped else (float(t), None)
+        clamped_t, name = self._things_clamp(d, clamped_t, static)
+        return clamped_t, name or (blocker if clamped else None)
 
     def _roof_edge_update(self, d, t) -> str:
         from .. import overlap
@@ -1305,24 +1307,38 @@ class FaceTools(SmoothPush):
 
     def _roof_solid_push_update(self, d, t) -> str:
         """Live preview for true Solid.push_pull on ``b.roof.solid`` (never wipes out roof cuts/extrusions)."""
-        from .. import overlap, roofs
+        from .. import roofs
         from ..outlines import extrude_buildings
 
+        t, stop = self._things_stop(d, t)
         t, blocker = self._overlap_clamp_face_t(d, t)
         bid = d["ids"][0]
         b0 = d["base"]["buildings"].get(bid) if d.get("base") else self.project.building(bid)
         if b0 is None or b0.roof is None:
             raise FaceError("Click on a face of the roof.")
+        hung = self._push_hung(d, b0, t)
+        b0 = b0 if hung is None else hung.start
         rs = push_solid_face(b0.roof.solid, d["pos"], d["normal"], t, soft=None,
                              copy=d.get("pushcopy", False), direction=d.get("push_dir"))
         nb = replace(b0, roof=b0.roof.with_solid(rs))
+        nb = nb if hung is None else hung.done(nb)
         d["t"] = t
         if t:
             d["sign"] = 1.0 if t > 0 else -1.0
         bm = extrude_buildings([nb])
         self._live_show(nb.id, bm.vertices, bm.faces, bm.kinds, solid=roofs.whole(nb))
-        msg = self._face_push_status(d, t)
-        return f"{msg} · {overlap.stopped_msg(blocker)}" if blocker else msg
+        return self._push_says(d, t, stop, blocker)
+
+    def _push_hung(self, d, b0, t: float):
+        """What goes along with the face of *b0* that drag *d* pushes *t* (Project.hung_push), or None."""
+        return self.project.hung_push(b0, self._push_sides(d), t, bool(d.get("pushcopy", False)), d.get("push_dir"),
+                                      d.get("base"))
+
+    def _push_says(self, d, t, stop, blocker) -> str:
+        from .. import overlap
+
+        notes = [stop, overlap.stopped_msg(blocker) if blocker else None]
+        return " · ".join([self._face_push_status(d, t), *(x for x in notes if x)])
 
     def _face_drag_update(self, d, o, ray, snap):
         from .. import overlap
@@ -1343,47 +1359,53 @@ class FaceTools(SmoothPush):
         if d.get("roof_solid"):  # solid push/pull directly on b.roof.solid (edited/cut/vertical/angled roof face)
             return self._roof_solid_push_update(d, t)
         if d["kind"] == "face":  # only drawn while the mouse moves (one building); _face_drag_commit makes it
-            from .. import roofs
-            from ..outlines import extrude_buildings, solid_mesh
-            from ..project import _solid_of, _with_solid
+            from ..outlines import solid_mesh
+            from ..project import _solid_of
 
+            t, stop = self._things_stop(d, t)
+            if stop:
+                d["_lvl_note"] = None  # not level with what was pointed at
             t, blocker = self._overlap_clamp_face_t(d, t)
             bid = d["ids"][0]
             b0 = d["base"]["buildings"].get(bid) if d.get("base") else prj.building(bid)
             if d.get("push_dir") is None and b0 is not None and b0.roof is not None:
                 if self._push_same(d, t):  # the mouse moved less than a snap step (ui/smooth_push.py)
                     self.plotter.render()
-                    msg = self._face_push_status(d, t)
-                    return f"{msg} · {overlap.stopped_msg(blocker)}" if blocker else msg
+                    return self._push_says(d, t, stop, blocker)
                 v, f, k, s = self._push_shape(d, t)
                 d["t"] = t
                 if t:
                     d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way the face was dragged
                 self._live_show(bid, v, f, k, solid=s)
-                msg = self._face_push_status(d, t)
-                return f"{msg} · {overlap.stopped_msg(blocker)}" if blocker else msg
+                return self._push_says(d, t, stop, blocker)
             s0 = prj.view_solid(bid, base=d["base"])  # its walls and its roof piece, as before the drag
+            hung = None if b0 is None or b0.roof is not None else self._push_hung(d, b0, t)
+            s1 = s0 if hung is None else _solid_of(hung.start)
             if abs(t) <= 1e-9:
                 s = s0
             elif d.get("push_dir") is not None:
-                s = push_solid_face(s0, d["pos"], d["normal"], t, soft=None,
+                s = push_solid_face(s1, d["pos"], d["normal"], t, soft=None,
                                     copy=d.get("pushcopy", False), direction=d.get("push_dir"))
             else:
-                s = prj.pushed_face(s0, d["pos"], d["normal"], t, d.get("soft"), copy=d.get("pushcopy", False))
+                s = prj.pushed_face(s1, d["pos"], d["normal"], t, d.get("soft"), copy=d.get("pushcopy", False))
+            if hung is not None:
+                s = hung.done(replace(hung.start, solid=s)).solid
             if s.zones is None and s0.zones:  # the Cut tool's shapes keep their look (wallcut.py)
                 s = s.with_zones(s0.zones)
             d["t"] = t
             if t:
                 d["sign"] = 1.0 if t > 0 else -1.0  # a typed distance goes the way the face was dragged
             self._live_show(bid, *solid_mesh(s), solid=s)
-            msg = self._face_push_status(d, t)
-            return f"{msg} · {overlap.stopped_msg(blocker)}" if blocker else msg
+            return self._push_says(d, t, stop, blocker)
         return self._edge_drag_to(d, o, ray, snap)
 
     def _apply_face_push(self, d, value: float, exactly: str = "") -> str:
         """Commit a face Push/Pull for *d* by *value* (routes edited/vertical/angled roof pushes to roof_face_edit)."""
         from .. import overlap
 
+        value, stop = self._things_stop(d, float(value))
+        if stop and abs(value) <= 1e-6:
+            raise ValueError(stop)
         clamped_val, blocker = self._overlap_clamp_face_t(d, float(value))
         if blocker is not None and abs(clamped_val - float(value)) > 1e-4:
             if exactly:
@@ -1394,25 +1416,19 @@ class FaceTools(SmoothPush):
         bid = d["ids"][0]
         copy = bool(d.get("pushcopy", False))
         direction = d.get("push_dir")
-        if d.get("roof_solid"):
-            self.project.roof_face_edit(
+        if d.get("roof_solid") or direction is not None:
+            edit = self.project.roof_face_edit if d.get("roof_solid") else self.project._face_edit
+            edit(
                 bid,
                 lambda s: push_solid_face(s, d["pos"], d["normal"], value, soft=None,
                                           copy=copy, direction=direction),
-                checkpoint=False, base=d["base"],
-            )
-        elif direction is not None:
-            self.project._face_edit(
-                bid,
-                lambda s: push_solid_face(s, d["pos"], d["normal"], value, soft=None,
-                                          copy=copy, direction=direction),
-                checkpoint=False, base=d["base"],
+                checkpoint=False, base=d["base"], hung=self._push_hung(d, d["base"]["buildings"][bid], value),
             )
         else:
             self.project.push_pull_face(bid, d["pos"], d["normal"], value, checkpoint=False, base=d["base"],
                                         soft=d.get("soft"), copy=copy, roof_alone=bool(d.get("roof_alone", False)))
         d["t"] = value
-        return self._face_moved(d, value, exactly)
+        return stop or self._face_moved(d, value, exactly)
 
     def _commit_roof_push(self, d, value: float, exactly: str = "") -> str:
         """Commit a parametric free-roof push, falling back to solid push if parametric rebuild would drop cuts."""

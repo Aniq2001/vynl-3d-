@@ -21,6 +21,7 @@ from PySide6.QtCore import Qt
 
 from .. import cad
 from .. import more_editing as me
+from .. import opening_fit
 from .su_keys import has_length_unit, parse_segments
 
 # mode: (label, hint, what it does, steps, keys, icon)
@@ -326,6 +327,7 @@ class MoreEditing:
             self._me_say("Select a building, model, or group to cut first")
             return False
         lb, lm = prj.locked_items()
+        lm |= opening_fit.on_buildings(prj, bids & lb)  # a locked house keeps its doors
         n_locked = len(bids & lb) + len(mids & lm)
         bids, mids = bids - lb, mids - lm
         if not bids and not mids:

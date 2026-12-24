@@ -2,8 +2,6 @@
 flipped, copied and deleted, in the project and with the mouse. Nothing links them: it is where they are that counts."""
 from __future__ import annotations
 
-import time
-
 import numpy as np
 import pytest
 from shapely.affinity import rotate, translate
@@ -15,9 +13,10 @@ from postterra_sketchmapper.loaders import MeshPart
 from postterra_sketchmapper.project import Project, _solid_of
 from postterra_sketchmapper.roofs import RoofSpec, whole
 from postterra_sketchmapper.ui.clipboard_tools import paste_snapshot, snapshot_selection
+from test_click_drags import click, move
+from test_erase_edges import aim, px
 from test_face_editing import win  # noqa: F401 (a fixture)
 from test_more_drawing import made  # noqa: F401 (a fixture)
-from test_window_on_wall import event, look, px
 
 S, E, W = (0.0, -1.0, 0.0), (1.0, 0.0, 0.0), (-1.0, 0.0, 0.0)
 
@@ -133,8 +132,7 @@ def test_the_steps_of_a_drag_do_not_add_up_and_pick_up_nothing_on_the_way(prj):
 
 
 def test_a_deleted_house_leaves_no_doors_behind(prj):
-    b, was = prj.buildings[0], shapes(prj)
-    keep = put(prj, "door_panel", 5.0, k=1)
+    b, keep = prj.buildings[0], put(prj, "door_panel", 5.0, k=1)
     was = shapes(prj)
     prj.remove_items([b.id], [], holes=True)
     assert [g.id for g in prj.groups] == [keep] and len(prj.models) == 1 and len(prj.buildings) == 1
@@ -318,7 +316,7 @@ def test_what_was_let_go_or_never_stuck_stays(prj):
     was = where(prj, door, loose, ground)
     prj.move_items([b.id], [], 5.0, 0.0)
     assert went(was, where(prj, door, loose, ground), np.eye(4))
-    assert went({}, {}, np.eye(4)) and on(prj, *prj.things[1:]) == [[0]] * 3
+    assert on(prj, *prj.things[1:]) == [[0]] * 3
 
 
 # ---------------------------------------------------------------------------------------------- locked, hidden, grouped
@@ -340,6 +338,8 @@ def test_a_locked_house_keeps_its_doors(prj, picked):
     assert went(was, where(prj, *prj.things), np.eye(4)) and went(theirs, where(prj, other), shift(5))
     prj.move_items([b.id, c.id], mids, 1, 1, checkpoint=False, base=prj.item_pose([b.id, c.id], mids))
     assert went(was, where(prj, *prj.things), np.eye(4)) and went(theirs, where(prj, other), shift(6, 1))
+    prj.remove_items([b.id, c.id], mids, holes=True)
+    assert went(was, where(prj, *prj.things), np.eye(4)) and prj.group(other) is None, "nor is it left without them"
     assert len(prj.copy_items([b.id], [], 40, 0)[1]) == 4, "a copy of it is another thing"
 
 
@@ -419,6 +419,56 @@ def test_things_put_in_a_row_or_on_the_ground_keep_their_doors(prj):
     smart_automation.run_align_space(prj, gap_m=2.0, axis="X")
     assert len({round(b.polygon.bounds[1], 6) for b in prj.buildings}) == 1
     assert on(prj, *prj.things, high) == [[0]] * 4 + [[2]] and up.id == prj.buildings[2].id
+
+
+# ---------------------------------------------------------------------------------------------- with the mouse
+def test_moved_with_the_mouse_copied_on_the_way_and_put_back(win, monkeypatch):  # noqa: F811
+    prj = win.project
+    b = prj.add_building(box(0, 0, 10, 6), 3.0, base_z=0.0)
+    things = [put(prj, "door_panel", 2.0), put(prj)]
+    win._after_model_change(select=[])
+    aim(win, (5, -30, 14), (5, 0, 1.5))
+    monkeypatch.setattr(win, "_snap_step", lambda: 0.0)
+    monkeypatch.setattr(win, "osnap_on", False)
+    searches, search = [], opening_fit.on_buildings
+    monkeypatch.setattr(opening_fit, "on_buildings", lambda *a: searches.append(a) or search(*a))
+    all_was, was, steps = shapes(prj), where(prj, *things), len(prj._undo)
+
+    def house(bid):
+        return shift(*(np.array(prj.building(bid).polygon.bounds[:2])))
+
+    win.set_mode("movebld")
+    click(win, px(win, (4.5, 0, 2.6)))
+    move(win, px(win, (4.5, -2, 2.6)))
+    n = len(searches)
+    for y in (-3, -4, -5, -6):
+        move(win, px(win, (4.5, y, 2.6)))
+    assert len(searches) == n, "a step of the drag does not look for the doors again"
+    assert house(b.id)[1, 3] < -4 and went(was, where(prj, *things), house(b.id))
+    win._ctrl_tapped()  # the house goes back, a copy goes on
+    move(win, px(win, (4.5, -9, 2.6)))
+    c, new = prj.buildings[-1].id, [g.id for g in prj.groups if g.id not in things]
+    now = where(prj, *new)
+    assert len(prj.buildings) == 2 and len(new) == 2 and went(was, where(prj, *things), np.eye(4))
+    assert house(c)[1, 3] < -7 and went(was, dict(zip(things, now.values())), house(c))
+    win._ctrl_tapped()  # and the house itself again
+    assert len(prj.buildings) == 1 and len(prj.groups) == 2 and went(was, where(prj, *things), house(b.id))
+    win.escape_pressed()
+    assert shapes(prj) == all_was and len(prj._undo) == steps
+
+
+@pytest.mark.parametrize("way", ["Delete", "Cut"])
+def test_a_locked_house_keeps_its_doors_when_all_is_deleted_or_cut(win, way):  # noqa: F811
+    prj = win.project
+    b, c = (prj.add_building(p, 3.0, base_z=0.0) for p in (box(0, 0, 10, 6), box(0, 20, 10, 26)))
+    door, window = put(prj, "door_panel", 2.0), put(prj, k=1)
+    lock(prj, b.id, locked=True)
+    win._after_model_change(select=[])
+    win._set_selection({b.id, c.id}, {m.id for m in prj.models})
+    (win.delete_selection if way == "Delete" else win.cut_selection)()
+    assert [x.id for x in prj.buildings] == [b.id] and prj.group(door) is not None and prj.group(window) is None
+    said = win.statusBar().currentMessage()
+    assert ("Erased 2 object(s) · 2 locked, kept" if way == "Delete" else "Cut 2 items, 2 locked left") in said
 
 
 def test_a_new_thing_is_not_hidden_because_a_door_that_went_was(win):  # noqa: F811

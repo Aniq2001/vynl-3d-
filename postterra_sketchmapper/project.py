@@ -4208,11 +4208,14 @@ class Project(GroupOps):
     def remove_items(self, bids, mids, holes: bool = False, doors: bool = True):
         """Erase buildings and models together, with their stickers (one undo step). Things on locked layers stay. With
         *holes*, the walls close where doors and windows were set in them (door_holes.py). The doors and windows on the
-        buildings go too; not with *doors* False, when something else takes the place of the buildings."""
+        buildings go too, and those on a locked one among them stay; not with *doors* False, when something else takes
+        the place of the buildings."""
         locked_b, locked_m = self.locked_items()
-        bids = ({int(i) for i in bids} & {b.id for b in self.buildings}) - locked_b
+        bids = {int(i) for i in bids} & {b.id for b in self.buildings}
         mids = ({int(i) for i in mids} & {m.id for m in self.models}) - locked_m
+        still, bids = bids & locked_b, bids - locked_b
         mids = self._with_attached(bids, mids, doors) - locked_m  # what was made on a building goes with it
+        mids -= opening_fit.on_buildings(self, still) if doors else set()
         if not bids and not mids:
             return
         left = door_holes.start(self, self.groups_within(bids, mids), bids) if holes else None

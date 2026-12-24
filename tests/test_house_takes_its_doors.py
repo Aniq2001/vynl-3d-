@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from shapely.affinity import rotate, translate
-from shapely.geometry import Polygon, box
+from shapely.geometry import box
 
 from postterra_sketchmapper import copy_rows, designs as ds, opening_fit, overlap, quick_ops, smart_automation, solid
 from postterra_sketchmapper import solid_ops
@@ -16,7 +16,7 @@ from postterra_sketchmapper.ui.clipboard_tools import paste_snapshot, snapshot_s
 from test_click_drags import click, move
 from test_erase_edges import aim, px
 from test_face_editing import win  # noqa: F401 (a fixture)
-from test_more_drawing import made  # noqa: F401 (a fixture)
+from test_more_drawing import made  # noqa: F401 (the fixture that win is made from)
 
 S, E, W = (0.0, -1.0, 0.0), (1.0, 0.0, 0.0), (-1.0, 0.0, 0.0)
 
@@ -242,7 +242,8 @@ def test_cut_and_pasted_in_another_design(prj):
 # ---------------------------------------------------------------------------------------------- whose door is it?
 def on(prj, *gids):
     """[numbers of the houses that take the thing along] for each of the things"""
-    return [[k for k, b in enumerate(prj.buildings) if model_of(prj, g) in prj._with_attached([b.id], ())] for g in gids]
+    along = [prj._with_attached([b.id], ()) for b in prj.buildings]
+    return [[k for k, mids in enumerate(along) if model_of(prj, g) in mids] for g in gids]
 
 
 def test_houses_wall_to_wall_have_one_each():

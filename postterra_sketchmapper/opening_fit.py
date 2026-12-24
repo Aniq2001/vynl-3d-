@@ -214,13 +214,17 @@ def wall_of(prj, g, reach: float = ON_WALL) -> tuple | None:
     own, mids = prj.group_items(g.id)
     P = prj._items_points(own, mids)
     P = np.vstack([P, p]) if len(P) else p[None]
+    low, top, near = P.min(axis=0), P.max(axis=0), reach + 0.1
     best = None
     for b in prj.buildings:
         if b.id in own:
             continue
+        x0, y0, x1, y1 = b.polygon.bounds
+        if b.roof is None and (top[0] < x0 - near or top[1] < y0 - near or low[0] > x1 + near or low[1] > y1 + near):
+            continue
         s = prj.view_solid(b.id)
         lo, hi = s.bounds
-        if np.any(P.max(axis=0) < lo - reach - 0.1) or np.any(P.min(axis=0) > hi + reach + 0.1):
+        if np.any(top < lo - near) or np.any(low > hi + near):
             continue
         for f in np.flatnonzero(s.normals() @ n > 0.99):
             poly, o, u, v = s.polygon2d(int(f))
@@ -235,15 +239,53 @@ def wall_of(prj, g, reach: float = ON_WALL) -> tuple | None:
     return best
 
 
+def _copies(prj, bids, mids) -> list:
+    """The component copies that the things are, none left over: one door, say, or three windows."""
+    bids, mids = set(bids), set(mids)
+    out, left = [], set(mids)
+    for g in prj.groups:
+        if not g.is_component:
+            continue
+        b, m = (set(items) for items in prj.group_items(g.id))
+        if b == bids and m == mids:
+            return [g]
+        if m and not b and m <= left:
+            out.append(g)
+            left -= m
+    return [] if left or bids else out
+
+
+def _glued(prj, bids, mids) -> tuple:
+    """(component copies that the things are, the normal of the walls or sloping roofs that all of them stick to), or
+    ([], None). (What stands on a flat roof or a floor goes anywhere.)"""
+    copies, normal = _copies(prj, bids, mids), None
+    for g in copies:
+        d = prj.definition(g.definition)
+        out = None if d is None or d.glue == "none" else _out(g)
+        if out is None or (normal is not None and out @ normal < 0.9999):
+            return [], None
+        found = wall_of(prj, g)
+        if found is None or found[1][2] > 0.95 or (normal is not None and found[1] @ normal < 0.9999):
+            return [], None
+        normal = found[1] if normal is None else normal
+    return copies, normal
+
+
 def glued_normal(prj, bids, mids) -> np.ndarray | None:
-    """When the things are one component copy that sticks to the wall or sloping roof it sits on: its normal. (What
-    stands on a flat roof or a floor goes anywhere.)"""
-    g = group_of(prj, bids, mids)
-    d = None if g is None else prj.definition(g.definition)
-    if d is None or d.glue == "none":
-        return None
-    found = wall_of(prj, g)
-    return None if found is None or found[1][2] > 0.95 else found[1]
+    """When the things are component copies (a door, or some windows) that stick to walls facing one way, or to a sloping
+    roof: the normal of those."""
+    return _glued(prj, bids, mids)[1]
+
+
+def on_its_wall(prj, bids, mids, point) -> np.ndarray:
+    """*point* moved square to the wall that the things stick to, to where they sit on it: made bigger or smaller about
+    it, they stay on the wall. As it is when they stick to none."""
+    point = np.asarray(point, float)
+    copies, n = _glued(prj, bids, mids)
+    if n is None or (len(point) < 3 and abs(n[2]) > 1e-3):
+        return point
+    n = n[:len(point)]
+    return point + n * float((copies[0].matrix[:len(point), 3] - point) @ n)
 
 
 def along(delta, normal) -> np.ndarray:

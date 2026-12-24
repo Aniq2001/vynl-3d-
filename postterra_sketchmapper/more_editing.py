@@ -19,6 +19,8 @@ import shapely
 from shapely.geometry import Point, Polygon
 from shapely.geometry.polygon import orient
 
+from . import designs, door_holes
+
 TOUCH = 0.02  # m: things this near each other touch
 SAME = 0.02  # m: shapes that agree this well are the same
 CORNER_TURN = 20.0  # degrees: a footprint that turns less is going round a curve, not a corner
@@ -700,7 +702,7 @@ def own_scale(prj, gid) -> bool:
     g = _check_group(prj, gid)
     if group_scale(g) is None:
         return False
-    unit = _unscaled(g.matrix)
+    unit, scale = _unscaled(g.matrix), group_scale(g)
     back = np.linalg.inv(g.matrix) @ unit  # from the new axes to the old ones
     prj.checkpoint()
     if not g.is_component:
@@ -715,7 +717,8 @@ def own_scale(prj, gid) -> bool:
     out = []
     for d in prj.definitions:
         if d.name == name:
-            d = replace(d, content=content, signature=content_signature(content))
+            d = replace(d, content=content, signature=content_signature(content),
+                        attributes=designs.scaled_hole(d.attributes, scale))
         elif any(r.get("definition") == name for r in d.content.get("groups", [])):  # copies inside other components
             c = dict(d.content, groups=[dict(r, matrix=np.asarray(r["matrix"], float) @ back)
                                         if r.get("definition") == name else r for r in d.content["groups"]])
@@ -775,6 +778,7 @@ def swap_components(prj, gids, name: str, every: bool = False) -> list:
             continue  # it was in a copy of another component that followed an earlier swap
         old = prj.definition(g.definition)
         gone = prj.group_items(gid)[0]
+        holes = door_holes.start(prj, *prj._all_in([gid]))
         prj._clear_group(g)
         for bid in gone:
             prj.geotiff_follow_surfaces.pop(bid, None)
@@ -782,6 +786,7 @@ def swap_components(prj, gids, name: str, every: bool = False) -> list:
             g.glue_axis = prj._glue_axis_of(d)
         g.definition = name
         prj._unpack_into(g, d.content)
+        door_holes.made_again(prj, holes, *prj._all_in([gid]))
         done.append(gid)
         if g.parent is not None:
             _sync_around(prj, gid)

@@ -1437,7 +1437,7 @@ class CadTools:
             self.statusBar().showMessage(("It is locked" if held == 1 else f"These {held} are locked")
                                          + ": right-click > Unlock, then erase")
             return False
-        self.project.remove_items(bids, mids)
+        self.project.remove_items(bids, mids, holes=True)
         self.hidden_models -= set(mids) - locked_m
         self.placed_list.setCurrentRow(-1)
         self._items_after_change([], [], f"Erased {going} object(s)" + (f" · {held} locked, kept" if held else ""))

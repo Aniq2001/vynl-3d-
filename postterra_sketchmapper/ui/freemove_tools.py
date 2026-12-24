@@ -848,6 +848,9 @@ class FreeMoveTools:
                 continue
             candidates.append(a)
             by_addr[a.__this__ if hasattr(a, "__this__") else id(a)] = obj
+        live = getattr(self, "_live", None)
+        if live is not None and live["bid"] not in ex_b:  # the wall of a door that is dragged (smooth_drag._draw_wall)
+            candidates += [a for a in map(self.plotter.actors.get, live["names"]) if a is not None]
         if not candidates or not hasattr(self, "_pick"):
             return None
         hit = self._pick(x, y, candidates)
@@ -1106,7 +1109,7 @@ class FreeMoveTools:
             try:
                 if hasattr(self, "_overlap_colliders"):
                     static = self._overlap_colliders(ignore_buildings=bids, ignore_models=mids)
-                    moving = overlap.colliders_from_pose(prj, prj.item_pose(bids, mids), bids, mids)
+                    moving = overlap.colliders_from_pose(prj, prj.item_pose(bids, mids, holes=False), bids, mids)
                     shifted = [overlap.shift_collider(c, dx, dy, dz) for c in moving]
                     blocker = overlap.first_overlap(shifted, static)
                     if blocker is not None:
@@ -1136,7 +1139,7 @@ class FreeMoveTools:
         z_target = float(z_bottom)
         clamped_note = None
         if hasattr(self, "_overlap_colliders"):
-            base = self.project.item_pose([], mids)
+            base = self.project.item_pose([], mids, holes=False)
             bounds = self.project._pose_bounds(base)
             if bounds is not None:
                 dz = z_target - float(bounds[0][2])

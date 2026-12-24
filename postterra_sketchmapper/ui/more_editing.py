@@ -334,7 +334,7 @@ class MoreEditing:
         snap = snapshot_selection(prj, bids, mids)
         snap["cut_extras"] = me.cut_extras(prj, bids, mids)
         n = snapshot_count(snap)
-        prj.remove_items(bids, mids)
+        prj.remove_items(bids, mids, holes=True)
         me.drop_finishes(prj, snap["cut_extras"])
         self._scene_clipboard = snap
         self._paste_count = -1  # its place is empty now: the first paste puts it back there

@@ -18,6 +18,8 @@ import math
 
 import numpy as np
 
+from . import door_holes
+
 KINDS = {"path": "Copies along a path", "grid": "Array in rows and columns", "polar": "Array in a circle"}
 MOST = 5000  # copies of one row
 
@@ -242,12 +244,16 @@ def change(prj, rid: int, **settings) -> tuple:
         raise ValueError(f"That would be {len(moves):,} copies; {MOST:,} is the most.")
     if not moves:
         raise ValueError("That leaves no copies. Delete them instead.")
-    made = prj._copy_with(bids, mids, moves)  # checks and takes the undo step
+    old_holes = door_holes.start(prj, prj.groups_within(old_b, old_m), old_b)
+    had = {g.id for g in prj.groups}
+    made = prj._copy_with(bids, mids, moves, holes=False)  # checks and takes the undo step
     first = prj._undo[-1]
     stands_in, src = bids <= old_b and mids <= old_m, _members(prj, bids, mids)
     prj.remove_items(old_b, old_m)
     if prj._undo and prj._undo[-1] is not first:
         prj._undo.pop()  # one step for both
+    door_holes.follow(prj, old_holes)  # the walls close first, then the new windows are set in them
+    door_holes.add(prj, [g.id for g in prj.groups if g.id not in had], own=made[0])
     from . import panel_data
 
     new = _row(prj, rid, r["kind"], src, made, len(moves), s)

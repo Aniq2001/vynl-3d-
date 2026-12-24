@@ -13,7 +13,7 @@ import math
 
 import numpy as np
 
-from . import group_tags
+from . import door_holes, group_tags
 
 ALL = ("building", "model")
 
@@ -124,7 +124,9 @@ def flip_z(prj, bids, mids) -> int:
     prj.checkpoint()
     _unique_for(prj, [b.id for b in shaped], [m.id for m in mdls])  # a component copy: the others stay
     if mdls:
-        prj._transform_items([], [m.id for m in mdls], lambda _base: a, checkpoint=False, base=None)
+        base = prj.item_pose([], [m.id for m in mdls], holes=False)
+        base["holes"] = door_holes.start(prj, set(base["groups"]), [b.id for b in shaped])  # (these turn too, below)
+        prj._apply_transform(base, a)
     for b in shaped:
         i = next(k for k, x in enumerate(prj.buildings) if x.id == b.id)
         prj.buildings[i] = _with_solid(b, b.solid.transformed(a))

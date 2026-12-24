@@ -24,7 +24,7 @@ from dataclasses import replace
 import numpy as np
 from PySide6 import QtGui, QtWidgets
 
-from .. import opening_fit, overlap, soft_look
+from .. import door_holes, opening_fit, overlap, soft_look
 from ..project import (
     Layer,
     ModelObject,
@@ -381,6 +381,7 @@ def paste_snapshot(
             cdef = prj.definition(ng.definition)
             if cdef is not None and cdef.cut_opening:
                 has_cutting = True
+    door_holes.add(prj, gmap.values(), own=new_b)
 
     if new_b or (has_cutting and prj.building_mesh is not None):
         prj._rebuild()

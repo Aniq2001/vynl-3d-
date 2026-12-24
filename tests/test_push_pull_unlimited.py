@@ -1,7 +1,11 @@
 """Push/Pull with no limit (SketchUp-style): a face goes as far as it is dragged or typed. Where it would pass
 through other faces, the part it sweeps is cut away (pushing in) or added (pulling out): a block pushed flush
 merges into the roof, pushed further makes a recess, and through the far side a hole."""
+import math
+
+import numpy as np
 import pytest
+from shapely import affinity
 from shapely.geometry import Polygon, box
 
 from postterra_sketchmapper.project import Project
@@ -77,3 +81,39 @@ def test_project_push_through_is_one_undo_step():
     assert b.solid.is_closed() and b.solid.volume() == pytest.approx(186.0)
     prj.undo()
     assert prj.building(1).solid.volume() == pytest.approx(before)
+
+
+# ---------------------------------------------------------------------------------------------- walls that are turned
+def _turned(ground, angle, z=3.0):
+    """(the walls on *ground* turned by *angle* round 0,0, a function that turns a point or a direction along)."""
+    c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    return (Solid.from_prism(affinity.rotate(ground, angle, origin=(0, 0)), 0, z),
+            lambda x, y, h=0.0: np.array([c * x - s * y, s * x + c * y, h]))
+
+
+def _recess(s, at, x0, x1, y, n, depth):
+    f = s.face_at(at((x0 + x1) / 2, y, 1.0) if n[1] else at(y, (x0 + x1) / 2, 1.0), at(*n))
+    ends = [at(x, y, h) if n[1] else at(y, x, h) for x, h in ((x0, .5), (x1, .5), (x1, 2.0), (x0, 2.0))]
+    s = s.draw_on_face(f, ends)
+    return s.push_pull(s.face_at((ends[0] + ends[2]) / 2, at(*n)), -depth)
+
+
+@pytest.mark.parametrize("angle", [0, 17, 45, 80])
+def test_a_recess_in_a_turned_wall_needs_no_boolean(angle, monkeypatch):
+    """Is anything in its way? Looked at along x and y, the wall's own other end was: the boolean it then took leaves
+    slivers round it, a few km from 0,0."""
+    s, at = _turned(box(0, 0, 14, 7), angle)
+    monkeypatch.setattr(Solid, "_swept_push", lambda *_a, **_k: pytest.fail("cut with a boolean"))
+    s = _recess(s, at, 1.0, 2.0, 0.0, (0, -1), 2.0)
+    s = _recess(s, at, 4.0, 6.0, 0.0, (0, -1), 5.0)
+    s = _recess(s, at, 5.0, 6.5, 0.0, (-1, 0), 0.9)
+    assert len(s.faces) == 6 + 3 * 5
+    _ok(s, 14 * 7 * 3 - 1.5 * (1 * 2 + 2 * 5 + 1.5 * .9))
+
+
+@pytest.mark.parametrize("angle", [0, 17, 45, 80])
+def test_recesses_that_meet_in_a_turned_wall_still_open_into_each_other(angle):
+    s, at = _turned(box(0, 0, 14, 7), angle)
+    s = _recess(s, at, 1.0, 3.0, 0.0, (0, -1), 2.0)
+    s = _recess(s, at, 1.0, 3.0, 0.0, (-1, 0), 2.0)
+    _ok(s, 14 * 7 * 3 - 1.5 * (2 * 2 + 2 * 2 - 1 * 1))

@@ -17,7 +17,7 @@ import pyvista as pv
 from PySide6 import QtWidgets
 from PySide6.QtCore import Qt
 
-from .. import overlap
+from .. import opening_fit, overlap
 from .. import rooms as rm
 from .. import stretch as sg
 from .redraw import one_redraw
@@ -127,18 +127,18 @@ class ScaleGrips:
             lo = np.array([*xy.min(axis=0), room.base_z])
             hi = np.array([*xy.max(axis=0), room.base_z + room.height])
             return lo, hi, _Frame(room), room.thickness / 2.0, _ROOM_KEYS
-        pose = self._grip_items_pose(target)
+        pose = self._grip_items_pose(target, holes=False)
         turn = sg.pose_angle(prj, pose)  # along the building's own walls, not the map's north
         bounds = prj._pose_bounds(pose, turn)
         if bounds is None:
             return None
         return np.asarray(bounds[0], float), np.asarray(bounds[1], float), _Frame(turn=turn), 0.0, None
 
-    def _grip_items_pose(self, target) -> dict:
+    def _grip_items_pose(self, target, holes: bool = True) -> dict:
         """What a stretch of *target* ("items" or a free "roof") starts from (Project.item_pose / roof_pose)."""
         if hasattr(self, "_grip_pose"):
-            return self._grip_pose(target)
-        return self.project.item_pose(list(target[1]), list(target[2]))
+            return self._grip_pose(target, holes)
+        return self.project.item_pose(list(target[1]), list(target[2]), holes)
 
     def _grip_refresh(self, x=None, y=None, force=False) -> None:
         """The grips on the selection or what is under the mouse, drawn again when that or the project changed."""
@@ -238,7 +238,9 @@ class ScaleGrips:
         self._grip_last = None
         self._grip = {"key": key, "lo": lo, "hi": hi, "frame": frame, "pad": pad, "base": base, "target": target,
                       "down": (float(x), float(y)), "moved": False, "f": None,
-                      "a": sg.anchor(lo, hi, key), "uniform": sg.default_uniform(key)}
+                      "wall": None if target[0] == "room" else self._grip_wall(target, frame),
+                      "uniform": sg.default_uniform(key)}
+        self._grip["a"] = self._grip_anchor(self._grip)
         self._grip_hot = key
         self._grip_draw()
         self.plotter.render()
@@ -279,12 +281,29 @@ class ScaleGrips:
         # else a click on the grip: it follows the mouse until the next click
         return True
 
+    def _grip_wall(self, target, frame):
+        """(a point, the normal) in the box's axes of the wall that the doors or windows in it sit on, or None."""
+        items = self.project, target[1], target[2]
+        n = None if target[0] == "roof" else opening_fit.glued_normal(*items)
+        if n is None:
+            return None
+        return frame.local([opening_fit.on_its_wall(*items, np.zeros(3)), n])
+
+    @staticmethod
+    def _grip_anchor(st, centre: bool = False) -> np.ndarray:
+        """What stays still in the stretch *st*: for a door or window a point on its wall, so it stays on that."""
+        a = sg.anchor(st["lo"], st["hi"], st["key"], centre=centre)
+        if st["wall"] is None:
+            return a
+        p, n = st["wall"]
+        return a + n * float((p - a) @ n)
+
     def _grip_follow(self, x, y) -> None:
         st = self._grip
         ctrl, shift = self._grip_keys()
         key, lo, hi = st["key"], st["lo"], st["hi"]
         uniform = sg.default_uniform(key) != bool(shift)
-        a = sg.anchor(lo, hi, key, centre=bool(ctrl))
+        a = self._grip_anchor(st, centre=bool(ctrl))
         o, d = st["frame"].ray(*self._grip_ray(x, y))
         p = sg.grip_point(lo, hi, key, a, o, d, uniform)
         if p is None:

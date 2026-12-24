@@ -789,6 +789,50 @@ def opening_shape(key: str, vals) -> np.ndarray:
     return opening_outline(key, vals["width"], vals["height"])
 
 
+def opening_of(attributes) -> tuple | None:
+    """(key, values) of the door, window or traced wall ornament (ornament.py) whose component has these *attributes*:
+    what opening_shape and its depth come from. None for anything else."""
+    a = attributes or {}
+    if a.get("type") == "Traced ornament":  # ornament.KIND: its outline is kept with it
+        if a.get("place") != "wall" or not a.get("outline"):
+            return None
+        from .ornament import outline_from
+
+        key, vals = "ornament", {"outline": outline_from(a["outline"]), "depth": float(a.get("depth", 0.2))}
+    else:
+        key = a.get("design", "") if a.get("type") == KIND else ""
+        if key not in BY_KEY or BY_KEY[key].place != "wall":
+            return None
+        vals = BY_KEY[key].values(values_from(a.get("values", "")))
+    if a.get(HOLE_SCALE):  # it was scaled, and made that size its own
+        x, y, z = _hole_scale(a)
+        vals = {**vals, "outline": opening_shape(key, vals) * (x, z), "depth": vals["depth"] * y}
+        for k, size in (("width", x), ("height", z)):
+            if k in vals:
+                vals[k] *= size
+    return key, vals
+
+
+HOLE_SCALE = "hole_scale"  # ComponentDef.attributes: how much bigger the hole is than the design's sizes say
+
+
+def _hole_scale(a) -> tuple:
+    try:
+        x, y, z = (float(v) for v in str(a.get(HOLE_SCALE) or "1;1;1").split(";"))
+        return x, y, z
+    except ValueError:
+        return 1.0, 1.0, 1.0
+
+
+def scaled_hole(attributes, scale) -> dict:
+    """The *attributes* of a component whose copies are *scale* (red, green, blue) bigger from now on: a door's or
+    window's hole is too (more_editing.own_scale)."""
+    a = dict(attributes or {})
+    if opening_of(a) is not None:
+        a[HOLE_SCALE] = ";".join(f"{was * k:.9g}" for was, k in zip(_hole_scale(a), scale))
+    return a
+
+
 def _frame(m: _Mesh, colour, w, h, d, f=0.06, bottom=True):
     """Jambs, head and (for windows) a bottom rail inside an opening w x h, from y = 0.02 to d."""
     y0, y1 = 0.02, max(0.06, d - 0.01)
@@ -1503,7 +1547,7 @@ def _find_definition(prj, key: str, values, textured: bool = True, variant: Desi
     pid = _preset_id(variant)
     for cd in prj.definitions:
         a = cd.attributes
-        if (a.get("type") == KIND and a.get("design") == key and a.get("values") == text
+        if (a.get("type") == KIND and a.get("design") == key and a.get("values") == text and not a.get(HOLE_SCALE)
                 and a.get("look", "plain") == look and a.get("preset", "") == pid and cd.content.get("models")):
             return cd
     return None
@@ -1941,18 +1985,10 @@ def openings_on(prj, bid: int) -> list:
     out = []
     for g in prj.groups:
         cd = prj.definition(g.definition) if g.definition else None
-        a = cd.attributes if cd is not None else {}
-        if a.get("type") == "Traced ornament":  # ornament.KIND: its outline is kept with it
-            if a.get("place") != "wall" or not a.get("outline"):
-                continue
-            from .ornament import outline_from
-
-            key, vals = "ornament", {"outline": outline_from(a["outline"]), "depth": float(a.get("depth", 0.2))}
-        else:
-            key = a.get("design", "") if a.get("type") == KIND else ""
-            if key not in BY_KEY or BY_KEY[key].place != "wall":
-                continue
-            vals = BY_KEY[key].values(values_from(a.get("values", "")))
+        opening = None if cd is None else opening_of(cd.attributes)
+        if opening is None:
+            continue
+        key, vals = opening
         o = np.asarray(g.matrix, float)[:3, 3]
         near = min(line.distance(shapely.Point(o[0], o[1])) for line in lines)
         top = b.top_z if b.top_z is not None else b.roof_z  # a plain block has no top_z

@@ -2463,7 +2463,8 @@ class Project(GroupOps):
                          lambda b: b.solid.transformed(turn), turn)
 
     def push_pull_wall(self, bid: int, ring: int, edge: int, distance: float, checkpoint: bool = True, base=None):
-        """Push one wall out (distance > 0) or pull it in; stickers, doors and windows on that wall move with it."""
+        """Push one wall out (distance > 0) or pull it in; what hangs on that wall (stickers, doors and windows, on a
+        plain block lamps and balconies too) moves with it."""
         from . import room_ops
 
         base = base or self.building_pose([bid])
@@ -2472,8 +2473,12 @@ class Project(GroupOps):
         follow = ("wall_groups", bid, ring, edge)  # the doors and windows in that wall, where the drag started
         if follow not in base:
             found = room_ops.building_wall_groups(self, b0, p, q, n)
-            base[follow] = ([x[1:] for x in found], room_ops.group_pose(self, [x[0] for x in found]))
-        recesses, group_pose = base[follow]
+            poses = [room_ops.group_pose(self, [x[0] for x in found])]
+            if b0.solid is None:
+                at = (*(np.asarray(p, float) + q)[:2] / 2, (b0.base_z + b0.roof_z) / 2)
+                poses += [side.pose for side in self.hung_at(b0, at, (n[0], n[1], 0.0), base=base)]
+            base[follow] = ([x[1:] for x in found], poses)
+        recesses, poses = base[follow]
         solid_fn = None
         w_fk = f"wall:{ring}:{edge}"
         if b0.solid is not None:  # a shaped building: push the wall face standing on that edge
@@ -2514,7 +2519,8 @@ class Project(GroupOps):
                 c[:2] += n * distance
             return c, nn
 
-        room_ops.move_groups(self, group_pose, (n[0] * distance, n[1] * distance))
+        for pose in poses:
+            room_ops.move_groups(self, pose, (n[0] * distance, n[1] * distance))
         self._apply_pose(base, lambda b: new_poly, move_sticker, solid_fn,
                          follow_roof=follow_roof, roof_fn=roof_fn)
 
@@ -2681,14 +2687,11 @@ class Project(GroupOps):
             nb = hung.done(nb)
         if checkpoint:
             self.checkpoint()
-        self.buildings = [nb if b.id == bid else b for b in self.buildings]
         src_ft = base.get("face_textures", {}).get(bid) if base else None
-        old = self.building_face_textures.get(bid) if src_ft is None else src_ft
-        self._migrate_face_textures(b0, nb, source_textures=src_ft)
-        self._roof_photo_stays(b0, nb, old)
-        self._sync_merged_face_textures(bid)
-        if hung is not None:
-            hung.move(self)
+        if hung is None:
+            self._put_building(b0, nb, src_ft)
+        else:
+            hung.put(self, src_ft)
         self._rebuild()
         if roof_note:
             self.last_roof_note = roof_note
@@ -2727,9 +2730,10 @@ class Project(GroupOps):
             nb = hung.done(nb)
         if checkpoint:
             self.checkpoint()
-        self._put_building(b0, nb, source_textures, faces, walls)
-        if hung is not None:
-            hung.move(self)
+        if hung is None:
+            self._put_building(b0, nb, source_textures, faces, walls)
+        else:
+            hung.put(self, source_textures)
         self._rebuild()
         if note:
             self.last_roof_note = note

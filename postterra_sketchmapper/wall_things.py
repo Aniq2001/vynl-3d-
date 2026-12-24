@@ -22,7 +22,7 @@ from scipy.spatial import cKDTree
 from shapely.geometry import Point, Polygon
 
 from . import opening_fit
-from .door_holes import Door, Walls, _doors, _solids as solids_of
+from .door_holes import Door, Walls, _doors, _same_parts, _solids as solids_of
 from .solid import FaceError, Solid
 from .wall_hole import EDGE, FLUSH, LOOKS, SAME, TOUCH, Hole, _along, _no_openings, _shared_out, tried
 
@@ -106,7 +106,8 @@ class Push:
         if abs(d) > abs(limit) + 1e-6:
             raise FaceError(limit_words(limit, d > 0))
         self.moves = moves(sides, d, direction)
-        self._out, self._backs, self._again = d > 0, [], []
+        self._backs, self._again = [], []
+        self._steps = [(b, None)]  # [(the building, how its faces came from those of the one before)]: see put
         for side, v in self.moves:
             for r in side.recesses:
                 if direction is None and r.walls and r.through:
@@ -115,34 +116,53 @@ class Push:
                     self._backs.append((r.back, v))
                 else:
                     self._again.append((r, v, max(float(v @ side.n), 0.0) if r.through else 0.0))
-        self.start = b
         if self._again:
             key = tuple(id(r) for r, _v, _more in self._again)
             if key not in hung.filled:
                 hung.filled[key] = Walls().without(b, [(r.door, r.door.was) for r, _v, _more in self._again]) or b
-            self.start = hung.filled[key]
-        if self._backs and not self._out:  # (in first: the sides of the recess only ever get longer on the way)
-            self.start = _shifted(self.start, self._backs)
+            self._steps.append((hung.filled[key], _same_parts))
+        if d < 0:  # (in first: the sides of the recess only ever get longer on the way)
+            self._shift_backs()
+        self.start = self._steps[-1][0]
+
+    def _shift_backs(self) -> None:
+        if self._backs:
+            self._steps.append((_shifted(self._steps[-1][0], self._backs), _all_the_same))
+            self._backs = []
 
     def done(self, b):
         """*b*, made of ``start`` with the faces pushed, with the holes where the doors and windows are then."""
-        if self._backs and self._out:
-            b = _shifted(b, self._backs)
+        self._steps.append((b, None))
+        self._shift_backs()
         if self._again:
             rows = []
             for r, v, more in self._again:
                 m = r.door.was.copy()
                 m[:3, 3] += v
                 rows.append((replace(r.door, depth=r.door.depth * (r.deep + more) / r.deep), m))
-            b = Walls().cut(b, rows)[0] or b
-        return b
+            b = self._steps[-1][0]
+            self._steps.append((Walls().cut(b, rows)[0] or b, _same_parts))
+        return self._steps[-1][0]
 
-    def move(self, prj) -> None:
-        """The things themselves, from where they were (inside the caller's undo step, before its _rebuild)."""
+    def put(self, prj, paint: dict | None) -> None:
+        """What :meth:`done` made in the place of the building, and the things where they are then (the caller made the
+        undo step and rebuilds the project). *paint*: the pictures on the faces of the building when the drag began. It
+        goes along step by step: the wall and the back of a recess in it look the same way and are near each other."""
+        b0 = self._steps[0][0]
+        painted = prj.building_face_textures.get(b0.id) if paint is None else paint
+        steps = self._steps if painted else [self._steps[0], (self._steps[-1][0], None)]
+        for (was, _how), (b, how) in zip(steps, steps[1:]):
+            prj._put_building(was, b, paint, **({} if how is None else how(was, b)))
+            paint = None
         for side, v in self.moves:
             a = np.eye(4)
             a[:3, 3] = v
             prj._apply_transform(side.pose, a)
+
+
+def _all_the_same(was, _b) -> dict:
+    """For Project._put_building: every face of the walls is what it was."""
+    return {"walls": {f: f for f in range(len(was.solid.faces))}}
 
 
 def _shifted(b, rows):
@@ -290,8 +310,9 @@ def _whole(s: Solid, idx, n) -> bool:
 
 def _through(on: Hole, near: dict) -> float:
     """How thick the wall is where the hole goes right through it; infinite when it has a back."""
-    return min((deep for deep, _name, p in on._behind(near, -1) if _along(on.outline, p.boundary) > EDGE),
-               default=np.inf)
+    back = next((deep for deep, _name, p in on._behind(near, 1) if p.covers(on.middle)), np.inf)
+    return min((deep for deep, _name, p in on._behind(near, -1)
+                if deep < back - SAME and _along(on.outline, p.boundary) > EDGE), default=np.inf)
 
 
 def _clear(on: Hole, near: dict, o, way, sign: int) -> float:

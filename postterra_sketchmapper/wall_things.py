@@ -142,12 +142,12 @@ class Push:
 
     def _shift_backs(self) -> None:
         if self._backs:
-            self._steps.append((_shifted(self._steps[-1][0], self._backs), _all_the_same))
+            self._steps.append((_shifted(self._steps[-1][0], self._backs), _same_numbers))
             self._backs = []
 
     def done(self, b):
         """*b*, made of ``start`` with the faces pushed, with the holes where the doors and windows are then."""
-        self._steps.append((b, None))
+        self._steps.append((b, _same_numbers))
         self._shift_backs()
         if self._again:
             rows = []
@@ -175,9 +175,14 @@ class Push:
             prj._apply_transform(side.pose, a)
 
 
-def _all_the_same(was, _b) -> dict:
-    """For Project._put_building: every face of the walls is what it was."""
-    return {"walls": {f: f for f in range(len(was.solid.faces))}}
+def _same_numbers(was, b) -> dict:
+    """For Project._put_building: the faces of the walls are the ones with their numbers in *was*, which new ones
+    follow; {} when some are gone (it finds them by where they are then)."""
+    if was.solid is None or b.solid is None:
+        return {}
+    N0, N1 = was.solid.normals(), b.solid.normals()
+    same = len(N1) >= len(N0) and np.allclose(N0, N1[:len(N0)], atol=1e-6)
+    return {"walls": {f: f for f in range(len(N0))}} if same else {}
 
 
 def _shifted(b, rows):

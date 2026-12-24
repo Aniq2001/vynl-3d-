@@ -11,9 +11,13 @@ the mouse moves and the change itself are the same.
 
 A recess goes whole: its back moves as far as the wall, and the faces keep their numbers and their paint. Where that
 can't be (Ctrl's new sides, an angled push, a window that reaches into the roof, a door over the line between two parts
-of a wall), the hole is filled before the push and cut again in the wall where the door is then (wall_hole.py)."""
+of a wall), the hole is filled before the push and cut again in the wall where the door is then (wall_hole.py).
+
+A narrow band drawn round a door is its surround: pulled out of the wall it leaves the door, and then the two go with
+the wall."""
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -26,11 +30,13 @@ from .door_holes import Door, Walls, _doors, _same_parts, _solids as solids_of
 from .solid import FaceError, Solid
 from .wall_hole import EDGE, FLUSH, LOOKS, SAME, TOUCH, Hole, _along, _no_openings, _shared_out, tried
 
+BAND = 0.35  # m: a band no wider than this round a door is a surround, not a part of the wall
+
 
 @dataclass
 class Recess:
     """The hole of one door or window in a wall."""
-    door: Door  # as deep as its hole is
+    door: Door | None  # as deep as its hole is; None: it is in a surround, which can only move with it
     on: Hole  # on the wall (near the origin: wall_hole.moved_near)
     deep: float  # from the wall's face to its back, or to the wall's other side
     through: bool  # right through the wall
@@ -43,6 +49,7 @@ class Recess:
 class Side:
     """What hangs on one face of a building."""
     n: np.ndarray  # the way the face looks
+    moves_only: bool  # doors in a surround: not for Ctrl's new sides or an angled push
     near: dict  # the solids of the building, near the origin
     recesses: list = field(default_factory=list)
     pose: dict = field(default_factory=dict)  # Project.item_pose of the things, where they were
@@ -75,11 +82,13 @@ class Side:
 @dataclass
 class Hung:
     """What hangs on the faces of a building."""
-    sides: dict = field(default_factory=dict)  # {(which solid, face): Side}
+    sides: dict = field(default_factory=dict)  # {({(which solid, face)}: all to be pushed, moves_only): Side}
     filled: dict = field(default_factory=dict)  # {the doors: the building without their holes}
 
     def on(self, faces) -> list:
-        return [self.sides[f] for f in faces if f in self.sides]
+        """The sides that go when *faces* are pushed."""
+        faces = set(faces)
+        return [side for (needs, _only), side in self.sides.items() if needs <= faces]
 
     def backs(self, faces) -> set:
         """The faces that are the backs of the recesses in *faces*."""
@@ -92,11 +101,12 @@ def _unit(way):
     return None if way is None else np.asarray(way, float) / np.linalg.norm(way)
 
 
-def moves(sides, distance: float, direction=None) -> list:
+def moves(sides, distance: float, copy: bool = False, direction=None) -> list:
     """[(Side, the vector it goes by)] when their faces are pushed *distance*, each along its normal or all along
-    *direction*."""
+    *direction*; *copy*: as in Push."""
     way = _unit(direction)
-    return [(s, (s.n if way is None else way) * float(distance)) for s in sides]
+    anew = way is not None or (copy and distance > 0)
+    return [(s, (s.n if way is None else way) * float(distance)) for s in sides if not (anew and s.moves_only)]
 
 
 def reach(sides, direction=None) -> tuple:
@@ -120,7 +130,7 @@ class Push:
         limit = reach(sides, direction)[int(d > 0)]
         if abs(d) > abs(limit) + 1e-6:
             raise FaceError(limit_words(limit, d > 0))
-        self.moves = moves(sides, d, direction)
+        self.moves = moves(sides, d, copy, direction)
         self._backs, self._again = [], []
         self._steps = [(b, None)]  # [(the building, how its faces came from those of the one before)]: see put
         for side, v in self.moves:
@@ -219,7 +229,8 @@ def _found(prj, b) -> Hung:
     out, items = {}, {}
 
     def side(home) -> Side:
-        return out.setdefault(home, Side(near[home[0]].normal(home[1]), near))
+        name, f = min(home[0])  # (a surround and the wall round it look the same way)
+        return out.setdefault(home, Side(near[name].normal(f), home[1], near))
 
     at = np.array([g.matrix[:3, 3] for g in prj.groups], float).reshape(-1, 3)
     close = [g for g, ok in zip(prj.groups, np.all((at >= lo) & (at <= hi), axis=1)) if ok and g.definition]
@@ -235,7 +246,7 @@ def _found(prj, b) -> Hung:
             home, recess = _door_at(doors[g.id], near, shift)
         else:
             n, recess = _looks(prj, g), None
-            home = None if n is None else _face_at(near, _middle(prj, g, bids, mids) - shift, n)
+            home = None if n is None else _on(_face_at(near, _middle(prj, g, bids, mids) - shift, n))
         if home is None:
             continue
         if recess is not None:
@@ -247,7 +258,7 @@ def _found(prj, b) -> Hung:
         side(home).pose = prj.item_pose(bids, mids, holes=False)
     for i, st in enumerate(prj.stickers):
         if st.building_id == b.id:
-            home = _face_at(near, np.asarray(st.center, float) - shift, np.asarray(st.normal, float))
+            home = _on(_face_at(near, np.asarray(st.center, float) - shift, np.asarray(st.normal, float)))
             if home is not None:
                 pose = side(home).pose
                 pose.setdefault("stickers", {})[i] = (np.array(st.center, float), np.array(st.normal, float))
@@ -281,12 +292,20 @@ def _face_at(near: dict, p, n) -> tuple | None:
     return None
 
 
+def _on(*faces, moves_only: bool = False) -> tuple | None:
+    """The key in Hung.sides of what goes when all of *faces* are pushed; None when a face is None."""
+    return None if None in faces else (frozenset(faces), moves_only)
+
+
 def _door_at(d: Door, near: dict, shift) -> tuple:
-    """((which solid, face) door *d* is on, its Recess or None): (None, None) when it is in no wall of *near*."""
-    on = tried(Hole(d.shape, d.depth, d.was, shift).on_wall, near)
+    """(the key in Hung.sides of what door *d* is on, its Recess or None): (None, None) when it is in no wall."""
+    hole = Hole(d.shape, d.depth, d.was, shift)
+    on = tried(hole.on_wall, near)
     if on is None:
-        return None, None
-    home = _home(on)
+        return tried(_in_a_surround, hole, near) or (None, None)
+    face = _home(on)
+    band = _band(on, face, near)
+    home = _on(face) if band is None else _on(face, band)
     blocks = tried(on.blocks, near) or []
     room = _through(on, near)
     s, idx, walls = near["walls"], np.zeros(0, int), all(name == "walls" for name, _f, _p in on.wall)
@@ -302,8 +321,47 @@ def _door_at(d: Door, near: dict, shift) -> tuple:
                                                        if len(idx) else []))
     door = replace(d, depth=d.depth * deepest / usual)  # (one made deeper by hand stays that deep)
     back = s.vertices[idx] + shift if len(idx) and _whole(s, idx, on.n) else None
-    crosses = any((name, f) != home for name, f, _p in on.wall)
+    crosses = any((name, f) != face for name, f, _p in on.wall)
     return home, Recess(door, on, deepest, bool(np.isfinite(room)), walls, back, crosses)
+
+
+def _band(on: Hole, face: tuple, near: dict) -> tuple | None:
+    """(which solid, face) of the wall round *face* when that is only a surround, a narrow band drawn on the wall round
+    the hole."""
+    name, f = face
+    s = near[name]
+    band = Polygon(on._face(s, f).exterior)
+    if not on.outline.buffer(BAND, join_style="mitre").covers(band):
+        return None
+    for g in np.flatnonzero(s.normals() @ on.n > LOOKS):
+        if g != f and abs(float((s.vertices[s.faces[g][0][0]] - on.o) @ on.n)) < SAME:
+            if _along(band, on._face(s, int(g)).boundary) > 0.5 * band.length:
+                return name, int(g)
+    return None
+
+
+def _in_a_surround(on: Hole, near: dict) -> tuple | None:
+    """As _door_at for a door whose surround was pulled out of the wall (or pushed in): all there is in that opening of
+    the wall goes along."""
+    s = near["walls"]
+    for f in np.flatnonzero(s.normals() @ on.n > LOOKS):
+        if abs(float((s.vertices[s.faces[f][0][0]] - on.o) @ on.n)) > FLUSH:
+            continue
+        for ring in s.faces[f][1:]:
+            out = copy(on)
+            out._lay(s.normal(f), s.vertices[ring[0]], s.vertices[ring])
+            if not out.outline.covers(Polygon(out.flat(on.points))):
+                continue
+            back, front = (_clear(out, near, out.o, out.n, way) for way in (-1, 1))
+            at, deep = shapely.points(out.flat(s.vertices)), (out.o - s.vertices) @ out.n
+            idx = np.flatnonzero(shapely.covers(out.outline.buffer(SAME), at) & (deep < back - SAME)
+                                 & (deep > SAME - front)  # (and not the edge of the opening: that is the wall's)
+                                 & ((np.abs(deep) > SAME) | shapely.contains(out.outline.buffer(-SAME), at)))
+            if len(idx) and _whole(s, idx, out.n):
+                return (_on(("walls", int(f)), moves_only=True),
+                        Recess(None, out, max(float(deep[idx].max()), 0.0), False, True, s.vertices[idx] + on.shift,
+                               False))
+    return None
 
 
 def _home(on: Hole) -> tuple:

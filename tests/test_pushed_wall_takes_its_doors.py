@@ -178,6 +178,25 @@ def _inside(s, p) -> bool:
     return hits % 2 == 1
 
 
+@pytest.mark.parametrize("roof", [None, "gable"])
+def test_a_surround_is_pulled_out_without_its_window_and_goes_with_the_wall(roof):
+    prj = house(roof)
+    window, bid = put(prj, WINDOW, (3, 0, 1.6)), prj.buildings[0].id
+    was = {window: at(prj, window)}
+    ring = [(2.25, 0, .75), (3.75, 0, .75), (3.75, 0, 2.45), (2.25, 0, 2.45)]  # 15 cm round the window
+    prj.draw_on_face(bid, (2.3, 0, 1.5), S, ring)
+    prj.push_pull_face(bid, (2.3, 0, 1.5), S, .08)
+    assert went(prj, was) == [(0, 0, 0)]
+    s0 = prj.buildings[0].solid
+    for d in (1.0, .05, -.05, -1.0):
+        prj.push_pull_face(bid, AT, S, d)
+        s = prj.buildings[0].solid
+        assert went(prj, was) == [(0, -d, 0)]
+        assert s.is_closed() and s.volume() == pytest.approx(s0.volume() + 12 * 3.2 * d)
+        assert s.face_at((2.3, -.08 - d, 1.5), S) is not None and s.face_at((3, .2 - d, 1.6), S) is not None
+        prj.undo()
+
+
 # ---------------------------------------------------------------------------------------------- how far
 @pytest.mark.parametrize("roof", [None, "gable"])
 def test_pushed_in_only_until_the_door_would_come_out_behind(roof):

@@ -28,6 +28,10 @@ class PushThings:
             kept = d["_push_sides"] = ((roof, slant), sides)
         return kept[1]
 
+    def _push_ways(self, d, t: float) -> list:
+        """[(Side, the vector its things go by)] when drag *d* is at *t*."""
+        return wall_things.moves(self._push_sides(d), t, bool(d.get("pushcopy")), d.get("push_dir"))
+
     def _push_models(self, d) -> set:
         """The numbers of the models that go along with the face, or a plain block's wall, that drag *d* moves."""
         poses = [side.pose for side in self._push_sides(d)]
@@ -57,8 +61,8 @@ class PushThings:
             return t, None
 
         def there(v):
-            ways = [v for _side, v in wall_things.moves(sides, v, d.get("push_dir"))]
-            return [overlap.shift_collider(c, *ways[i]) for i, c in rows]
+            ways = {id(side): way for side, way in self._push_ways(d, v)}
+            return [overlap.shift_collider(c, *ways.get(id(sides[i]), (0, 0, 0))) for i, c in rows]
 
         t, _stopped, name = overlap.clamp_param(there, t, free)
         return t, name
@@ -70,7 +74,7 @@ class PushThings:
         d = getattr(self, "_drag", None)
         if not isinstance(d, dict) or not d.get("t") or live["bid"] not in d.get("ids", ()):
             return
-        moves = wall_things.moves(self._push_sides(d), d["t"], d.get("push_dir"))
+        moves = self._push_ways(d, d["t"])
         if not moves:
             return
         if live.get("bodies_drawn") != live["drawn"]:  # {number of a model: its actors}, as long as they are the same

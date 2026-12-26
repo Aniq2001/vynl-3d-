@@ -693,6 +693,24 @@ def test_two_chosen_walls_with_the_back_of_a_hole(win, roof):
         assert result(win, was) == ([(0, 0, 0)] * 3, True)
 
 
+@pytest.mark.parametrize("roof", [None, "gable"])
+def test_two_chosen_walls_with_doors_opposite_each_other_do_not_meet(win, roof):
+    build(win, roof)
+    put(win.project, DOOR, (3, 8, 1.6), (0.0, 1.0, 0.0))
+    win._after_model_change(select=[])
+    s, part, s0 = win.project.buildings[0].solid, ("b", win.project.buildings[0].id, "walls"), whole(win.project)
+    faces = {(part, s.face_at(p, n)) for p, n in ((UP, S), ((6, 8, 3.4), (0.0, 1.0, 0.0)))}
+    for d in (-3.85, -3.95):  # (3.8 m each, and the two recesses are one)
+        win._fs_set(faces)
+        with pytest.raises(ValueError, match="needs the wall behind it"):
+            win._fs_push_by(d)
+        assert same(whole(win.project), s0)
+    win._fs_set(faces)
+    win._fs_push_by(-3.75)
+    assert whole(win.project).is_closed()
+    assert np.allclose(win.project.buildings[0].polygon.bounds, (0, 3.75, 12, 4.25))
+
+
 @pytest.mark.parametrize("block", [False, True])
 def test_a_balcony_stops_at_the_house_next_door(win, block):
     was = build(win)

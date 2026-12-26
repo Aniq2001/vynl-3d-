@@ -436,6 +436,30 @@ def test_a_locked_door_stays_and_a_hidden_one_goes(prj):
     assert went({1: was[door]}, {1: now[door]}, np.eye(4)) and went({1: was[window]}, {1: now[window]}, shift(5))
 
 
+@pytest.mark.parametrize("how", ["layer", "model", "copy", "made on it"])
+def test_a_locked_door_is_not_copied_with_its_house(prj, how):
+    b, (door, *others) = prj.buildings[0], prj.things
+    mid = model_of(prj, door)
+    if how in ("layer", "made on it"):
+        lock(prj, [mid], locked=True)
+    elif how == "model":
+        prj.set_model_locked([mid])
+    else:
+        prj.group(door).locked = True
+    if how == "made on it":
+        prj.attached[mid] = b.id
+    was, n = where(prj, door), len(prj.models)
+    snap = snapshot_selection(prj, [b.id], [])
+    assert len(snap["models"]) == len(others) and len(snap["groups"]) == len(others)
+    new = prj.copy_items([b.id], [], 0.0, 0.0)  # (as the Move tool does it: a copy in place, which is then moved)
+    prj.move_items(new[0], [], 0.0, -12.0)
+    assert len(new[1]) == len(others) and len(prj.models) == n + len(others)
+    assert all(prj.model(m).bounds()[1][1] < -4 for m in new[1]) and went(was, where(prj, door), np.eye(4))
+    prj.undo(), prj.undo()
+    prj.remove_items([b.id], [], holes=True)
+    assert [m.id for m in prj.models] == [mid]
+
+
 def test_doors_in_a_group_and_a_house_in_a_component(prj):
     b, c = prj.buildings
     door, window, *_ = prj.things

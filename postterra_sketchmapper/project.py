@@ -1800,10 +1800,19 @@ class Project(GroupOps):
 
     def _with_attached(self, bids, mids, doors: bool = True) -> set:
         """*mids* and the models that go with the buildings *bids*: those made on them and, with *doors*, the doors,
-        windows and lamps on their walls (opening_fit.on_buildings)."""
-        bids = set(bids)
-        out = set(mids) | {m for m, b in self.attached.items() if b in bids and self.model(m) is not None}
-        return out | opening_fit.on_buildings(self, bids) if doors and bids else out
+        windows and lamps on their walls (opening_fit.on_buildings). A locked one stays, unless its building is locked
+        too: a copy of that has it."""
+        def on(bids) -> set:
+            made = {m for m, b in self.attached.items() if b in bids and self.model(m) is not None}
+            return made | opening_fit.on_buildings(self, bids) if doors else made
+
+        bids, mids = set(bids), set(mids)
+        along = on(bids) - mids
+        if along:
+            locked_b, locked_m = self.locked_items()
+            if stays := along & locked_m:
+                along -= stays - on(bids & locked_b)
+        return mids | along
 
     def _prune_links(self, buildings_replaced: bool = False):
         """Links (attached models, owned dimensions) to things no longer in the design go: ids come back for new
@@ -4280,7 +4289,7 @@ class Project(GroupOps):
         bids = {int(i) for i in bids} & {b.id for b in self.buildings}
         mids = ({int(i) for i in mids} & {m.id for m in self.models}) - locked_m
         still, bids = bids & locked_b, bids - locked_b
-        mids = self._with_attached(bids, mids, doors) - locked_m  # what was made on a building goes with it
+        mids = self._with_attached(bids, mids, doors)  # what was made on a building goes with it
         mids -= opening_fit.on_buildings(self, still) if doors else set()
         if not bids and not mids:
             return

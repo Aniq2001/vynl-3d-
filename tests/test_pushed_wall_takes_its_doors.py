@@ -265,6 +265,25 @@ def test_pulled_out_only_until_the_wall_opposite_covers_the_door(roof):
     assert went(prj, was) == [(1, 0, 0), (0, -2, 0)]
 
 
+LINED_UP = {  # [(what, where, the wall)]: an edge of the first is in line with one of the other's hole
+    "opposite": [(WINDOW, (12, 2.85, 1.6), E), (WINDOW, (0, 4.05, 1.6), W)],
+    "next to the door round the corner": [(WINDOW, (12, 7.2, 1.6), E), (DOOR, (10.45, 8, 1.6), N)],
+    "next to the window nearer the corner": [(DOOR, (12, 7.3, 1.6), E), (WINDOW, (11.3, 8, 1.6), N)],
+    "over each other": [(WINDOW, (12, 3, 1.0), E), (WINDOW, (0, 3, 2.4), W)]}
+
+
+@pytest.mark.parametrize("roof", [None, "gable"])
+@pytest.mark.parametrize("name", LINED_UP)
+def test_a_window_exactly_in_line_with_another_keeps_its_own_hole(name, roof):
+    for d, kw in ((1.0, {}), (0.05, {}), (-0.3, {}), (1.0, {"copy": True})):
+        prj = house(roof, h=3.6)
+        gids = [put(prj, key, p, n) for key, p, n in LINED_UP[name]]
+        was, walls = {g: at(prj, g) for g in gids}, prj.buildings[0].solid.volume()
+        push(prj, d, (12, 1, .5), E, **kw)
+        assert went(prj, was) == [(d, 0, 0), (0, 0, 0)]
+        assert prj.buildings[0].solid.volume() == pytest.approx(walls + 8 * 3.6 * d)
+
+
 def test_a_hole_right_through_a_thin_wall_stays_one():
     prj = house(shape=box(0, 0, 6, .2))
     door = put(prj, DOOR, (3, 0, 1.6))

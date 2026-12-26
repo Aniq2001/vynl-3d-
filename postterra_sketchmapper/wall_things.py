@@ -311,10 +311,7 @@ def _door_at(d: Door, near: dict, shift) -> tuple:
     room = _through(on, near)
     s, idx, walls = near["walls"], np.zeros(0, int), all(name == "walls" for name, _f, _p in on.wall)
     if walls:
-        deep = (on.o - s.vertices) @ on.n
-        first = min(room, _clear(on, near, on.o, on.n, -1))
-        idx = np.flatnonzero((deep > SAME) & (deep < first - SAME)
-                             & shapely.covers(on.outline.buffer(SAME), shapely.points(on.flat(s.vertices))))
+        idx = np.flatnonzero(_corners(on, s, 0.0, min(room, _clear(on, near, on.o, on.n, -1))))
     if not blocks and not len(idx):
         return home, None  # nothing behind the frame but the wall
     usual = d.depth * float(np.linalg.norm(d.was[:3, 1]))
@@ -355,14 +352,29 @@ def _in_a_surround(on: Hole, near: dict) -> tuple | None:
                 continue
             back, front = (_clear(out, near, out.o, out.n, way) for way in (-1, 1))
             at, deep = shapely.points(out.flat(s.vertices)), (out.o - s.vertices) @ out.n
-            idx = np.flatnonzero(shapely.covers(out.outline.buffer(SAME), at) & (deep < back - SAME)
-                                 & (deep > SAME - front)  # (and not the edge of the opening: that is the wall's)
+            idx = np.flatnonzero(_corners(out, s, -front, back)  # (and not the edge of the opening: that is the wall's)
                                  & ((np.abs(deep) > SAME) | shapely.contains(out.outline.buffer(-SAME), at)))
             if len(idx) and _whole(s, idx, out.n):
                 return (_on(("walls", int(f)), moves_only=True),
                         Recess(None, out, max(float(deep[idx].max()), 0.0), False, True, s.vertices[idx] + on.shift,
                                False))
     return None
+
+
+def _corners(on: Hole, s: Solid, first: float, last: float) -> np.ndarray:
+    """Which corners of *s* are those of the hole: between *first* and *last* deep behind its outline, and no further than
+    the faces there that look out of the wall. (Another hole may touch its edge: a door exactly in line with it in the
+    opposite wall, or round the corner.)"""
+    lo, hi = on._boxes(s)
+    (x0, y0, x1, y1), inside = on.outline.bounds, on.outline.buffer(-SAME)
+    looks = (s.normals() @ on.n > LOOKS) & (lo[:, 2] > first + SAME) & (hi[:, 2] < last - SAME)
+    looks &= np.all((lo[:, :2] < [x1, y1]) & (hi[:, :2] > [x0, y0]), axis=1)
+    backs = [lo[f, 2] for f in np.flatnonzero(looks) if on._face(s, int(f)).intersects(inside)]
+    if backs:
+        first, last = max(first, min(backs) - 2 * SAME), min(last, max(backs) + 2 * SAME)
+    deep = (on.o - s.vertices) @ on.n
+    return ((deep > first + SAME) & (deep < last - SAME)
+            & shapely.covers(on.outline.buffer(SAME), shapely.points(on.flat(s.vertices))))
 
 
 def _home(on: Hole) -> tuple:

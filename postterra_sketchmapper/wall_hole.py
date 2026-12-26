@@ -133,12 +133,12 @@ class Hole:
     def _without_eaves(self, rows) -> list:
         """*rows*, as in ``wall``, without what lies over the solid that the hole is in: the edge of a roof that the wall
         was pushed up to is no part of the wall. (A gable's triangle stands on its wall.)"""
-        solids = {name: shapely.union_all([p for k, _f, p in rows if k == name], grid_size=GRID) for name, _f, _p in rows}
-        if len(solids) < 2:
+        own = {name: shapely.union_all([p for k, _f, p in rows if k == name], grid_size=GRID) for name, _f, _p in rows}
+        if len(own) < 2:
             return rows
-        mine = max(solids, key=lambda k: (round(_along(self.outline, solids[k].boundary), 3),
-                                          _no_openings(solids[k]).buffer(TOUCH).covers(self.middle)))
-        return [row for row in rows if row[0] == mine or _no_openings(solids[mine]).intersection(row[2]).area < SAME]
+        mine = max(own, key=lambda k: (round(_along(self.outline, own[k].boundary), 3),
+                                       _no_openings(own[k]).buffer(TOUCH).covers(self.middle)))
+        return [row for row in rows if row[0] == mine or _no_openings(own[mine]).intersection(row[2]).area < SAME]
 
     def _line_up(self, shapes) -> None:
         """An edge of the hole that runs along a line of the *shapes* on its plane, or goes on from it, less than SAME

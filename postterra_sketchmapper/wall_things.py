@@ -401,9 +401,10 @@ def _whole(s: Solid, idx, n) -> bool:
 
 def _through(on: Hole, near: dict) -> float:
     """How thick the wall is where the hole goes right through it; infinite when it has a back."""
-    back = next((deep for deep, _name, p in on._behind(near, 1) if p.covers(on.middle)), np.inf)
+    back, own = next(((deep, _along(on.outline, p.boundary)) for deep, _name, p in on._behind(near, 1)
+                      if p.covers(on.middle)), (np.inf, 0.0))  # (own: how much of the hole's edge ends there)
     return min((deep for deep, _name, p in on._behind(near, -1)
-                if deep < back - SAME and _along(on.outline, p.boundary) > EDGE), default=np.inf)
+                if deep < back - SAME and _along(on.outline, p.boundary) > max(EDGE, own)), default=np.inf)
 
 
 def _clear(on: Hole, near: dict, o, way, sign: int) -> float:

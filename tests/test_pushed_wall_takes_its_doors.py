@@ -275,7 +275,8 @@ LINED_UP = {  # [(what, where, the wall)]: an edge of the first is in line with 
 @pytest.mark.parametrize("roof", [None, "gable"])
 @pytest.mark.parametrize("name", LINED_UP)
 def test_a_window_exactly_in_line_with_another_keeps_its_own_hole(name, roof):
-    for d, kw in ((1.0, {}), (0.05, {}), (-0.3, {}), (1.0, {"copy": True})):
+    into = -0.05 if "nearer" in name else -0.3  # (not past that window)
+    for d, kw in ((1.0, {}), (0.05, {}), (into, {}), (1.0, {"copy": True})):
         prj = house(roof, h=3.6)
         gids = [put(prj, key, p, n) for key, p, n in LINED_UP[name]]
         was, walls = {g: at(prj, g) for g in gids}, prj.buildings[0].solid.volume()

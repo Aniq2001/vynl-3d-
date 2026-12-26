@@ -207,7 +207,9 @@ class Hole:
             for p in _polygons(rest, 0.0):
                 left += [] if back is None else _minus(p, back)
                 for g in [p] if back is None else _solid_parts(p.intersection(back, grid_size=GRID)):
-                    through = [(d, k) for d, k, q in rooms if d < deep - SAME and _along(g, q.boundary) > EDGE]
+                    own = EDGE if back is None else max(EDGE, _along(g, back.boundary))  # (a hole with a back of its own
+                    # may run along the hole of the next door round the corner: the wall is not thin there)
+                    through = [(d, k) for d, k, q in rooms if d < deep - SAME and _along(g, q.boundary) > own]
                     if not through and back is None:
                         return []  # no telling how thick the wall is there
                     d, k = min(through) if through else (deep, name)

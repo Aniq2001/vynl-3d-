@@ -1253,6 +1253,7 @@ class SketchUpExtras(GuideLook):
                                 return [c] if c is not None else []
 
                             t, _cl, _blk = overlap.clamp_param(_wc, t, static, zero=0.0)
+                        t = self._things_clamp(d, t, static)[0]
                 prj.push_pull_wall(bid, d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
             else:
                 t, stop = self._things_stop(d, t)

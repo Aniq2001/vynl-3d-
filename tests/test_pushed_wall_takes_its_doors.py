@@ -665,15 +665,32 @@ def test_two_chosen_walls_with_the_back_of_a_hole(win, roof):
         assert result(win, was) == ([(0, 0, 0)] * 3, True)
 
 
-def test_a_balcony_stops_at_the_house_next_door(win):
-    was, prj = build(win), win.project
+@pytest.mark.parametrize("block", [False, True])
+def test_a_balcony_stops_at_the_house_next_door(win, block):
+    was = build(win)
+    if block:  # (a house without doors: the drag moves the line of its plan)
+        was, win.project = {}, house(h=4.0)
+    prj = win.project
     balcony = ds.place_on_wall(prj, "balcony_glass", prj.buildings[0].id, (6, 0, 2.8), S)[0].id  # 1.2 m deep
     prj.add_building(box(0, -4, 12, -3), 3.0, base_z=0.0)
     was[balcony] = at(prj, balcony)
     win._after_model_change(select=[])
-    hold(win, -.5, -2.9, start=(11, 0, 3.7))
+    hold(win, -.5, -2.6, -2.9, start=(11, 0, 3.7))  # (twice past the stop: over the wall itself)
+    assert win._drag["kind"] == ("wall" if block else "face")
     assert win._drag["t"] == pytest.approx(1.8, abs=.01) and "Stopped at" in win.statusBar().currentMessage()
     send(win, "_on_left_release", (11, -2.9, 3.7))
+    assert went(prj, was)[-1] == pytest.approx((0, -1.8, 0), abs=.01)
+    for text, d in (("1", 1), ("2.5", 1), ("1.5", 1.5), ("-2", -2)):  # (2.5: refused)
+        win._cmd_submit(text)
+        assert went(prj, was)[-1] == (0, -d, 0)
+        assert ("cannot overlap" in win.statusBar().currentMessage()) == (text == "2.5")
+    win._cmd_submit("2")
+    win._cmd_submit("0")
+    win._pushpull_last = 2.5
+    for k in (0, 1):  # the double click
+        send(win, "_on_mouse_move", (11, 0, 3.7))
+        send(win, "_on_left_press", (11, 0, 3.7), again=k)
+        send(win, "_on_left_release", (11, 0, 3.7))
     assert went(prj, was)[-1] == pytest.approx((0, -1.8, 0), abs=.01)
 
 

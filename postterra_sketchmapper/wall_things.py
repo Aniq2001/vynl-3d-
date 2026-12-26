@@ -368,9 +368,9 @@ def _in_a_surround(on: Hole, near: dict) -> tuple | None:
 
 
 def _corners(on: Hole, s: Solid, first: float, last: float) -> np.ndarray:
-    """Which corners of *s* are those of the hole: between *first* and *last* deep behind its outline, and no further than
-    the faces there that look out of the wall. (Another hole may touch its edge: a door exactly in line with it in the
-    opposite wall, or round the corner.)"""
+    """Which corners of *s* are those of the hole: between *first* and *last* deep behind its outline, and no further
+    than the faces there that look out of the wall. (Another hole may touch its edge: a door exactly in line with it in
+    the opposite wall, or round the corner.)"""
     lo, hi = on._boxes(s)
     (x0, y0, x1, y1), inside = on.outline.bounds, on.outline.buffer(-SAME)
     looks = (s.normals() @ on.n > LOOKS) & (lo[:, 2] > first + SAME) & (hi[:, 2] < last - SAME)

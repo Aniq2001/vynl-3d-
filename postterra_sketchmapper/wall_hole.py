@@ -186,9 +186,9 @@ class Hole:
         return sorted(out, key=lambda r: r[0])
 
     def ends_at(self, back, p) -> float:
-        """How much of the edge of *p*, a part of the hole, is that of its own *back*, a face behind it (EDGE when that is
-        none of its own). A face that looks into the wall before it runs along more of it where the hole goes right through
-        a thin wall; the hole of the next door, round the corner, only touches one side of it."""
+        """How much of the edge of *p*, a part of the hole, is that of its own *back*, a face behind it (EDGE when that
+        is none of its own). A face that looks into the wall before it runs along more of it where the hole goes right
+        through a thin wall; the hole of the next door, round the corner, only touches one side of it."""
         mine = back is not None and self.outline.buffer(SAME).covers(back)
         return max(EDGE, _along(p, back.boundary)) if mine else EDGE
 

@@ -286,7 +286,7 @@ class Hole:
                 rest = shapely.union_all(_minus(rest, back))
         blocks += [(p, self.depth) for p in _solid_parts(rest)]
         out = _inside_out(_with_blocks(_inside_out(s), self, blocks)) if blocks else None
-        if out is None or not _holds(out, s, -sum(p.area * d for p, d in blocks)):
+        if out is None or not _holds(out, s, blocks, -1):
             return None
         rings = [np.asarray(orient(p, 1.0).exterior.coords)[:-1] for p in fronts]
         return out, [self.o + ring @ np.array([self.u, self.v]) for ring in rings]
@@ -369,14 +369,19 @@ def _filled(solids: dict, hole: Hole, blocks: list) -> dict:
     for name in {k for k, _p, _d in blocks}:
         mine = [(p, d) for k, p, d in blocks if k == name]
         new = tried(_with_blocks, solids[name], hole, mine)
-        if new is not None and _holds(new, solids[name], sum(p.area * d for p, d in mine)):
+        if new is not None and _holds(new, solids[name], mine):
             out[name] = new
     return out
 
 
-def _holds(new: Solid, s: Solid, more: float) -> bool:
-    """Is *new* closed like *s*, and does it hold just that much *more*?"""
-    return not s.is_closed() or (new.is_closed() and abs(_room(new) - _room(s) - more) < 1e-5)
+def _holds(new: Solid, s: Solid, blocks: list, sign: int = 1) -> bool:
+    """Is *new* closed like *s*, and does it hold just as much more (*sign* -1: less) as the *blocks* [(polygon,
+    depth)] do? (The corners in a file are rounded: the bigger the blocks, the more that makes.)"""
+    if not s.is_closed():
+        return True
+    more = sign * sum(p.area * d for p, d in blocks)
+    slack = 1e-5 + TOUCH * sum(p.area + p.length * d for p, d in blocks)
+    return new.is_closed() and abs(_room(new) - _room(s) - more) < slack
 
 
 def _room(s: Solid) -> float:
@@ -414,7 +419,7 @@ def _closed_up(now: dict, rows: list) -> list:
         at = np.full(len(s.vertices), -1)
         at[used] = np.arange(len(used))
         new = Solid(s.vertices[used], [[[int(i) for i in at[r]] for r in face] for face in faces])
-        if _holds(new, s, sum(p.area * d for _h, blocks, *_pocket in mine for _k, p, d in blocks)):
+        if _holds(new, s, [(p, d) for _h, blocks, *_pocket in mine for _k, p, d in blocks]):
             now[name] = new
         else:
             left += [row[:2] for row in mine]
@@ -524,8 +529,9 @@ def _no_openings(geom):
 
 
 def _solid_parts(geom) -> list:
-    """The polygons of *geom*, without those only a rounding error wide."""
-    return [p for p in _polygons(geom, 1e-9) if not p.buffer(-TOUCH).is_empty]
+    """The polygons of *geom*, without those only a rounding error wide, and without slits in them as narrow as that."""
+    return [Polygon(p.exterior, [r for r in p.interiors if not Polygon(r).buffer(-TOUCH).is_empty])
+            for p in _polygons(geom, 1e-9) if not p.buffer(-TOUCH).is_empty]
 
 
 def _minus(a, b) -> list:

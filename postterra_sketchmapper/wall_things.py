@@ -30,6 +30,7 @@ from .solid import FaceError, Solid, face_axes
 from .wall_hole import EDGE, FLUSH, LOOKS, SAME, TOUCH, Hole, _along, _no_openings, _shared_out, tried
 
 BAND = 0.35  # m: a band no wider than this round a door is a surround, not a part of the wall
+SQUARE = 1e-4  # cosine: the side of a recess is square to the wall (a file has corners to 1e-6 m, a recess is not deep)
 
 
 @dataclass
@@ -433,7 +434,7 @@ def _whole(s: Solid, idx, n) -> bool:
     N = s.normals()
     for f, face in enumerate(s.faces):
         ids = {i for ring in face for i in ring}
-        if mine & ids and not ids <= mine and abs(float(N[f] @ n)) > 1e-6:
+        if mine & ids and not ids <= mine and abs(float(N[f] @ n)) > SQUARE:
             return False
     return True
 

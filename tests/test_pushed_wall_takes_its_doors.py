@@ -457,6 +457,45 @@ def test_a_turned_house_far_away(angle, x, y):
 
 
 # ---------------------------------------------------------------------------------------------- what else is on it
+@pytest.mark.parametrize("key, angle", [("window_arched", 12.0), ("window_arched", 27.3), ("door_arched", 27.3),
+                                        ("door_arched", 61.0)])
+def test_a_turned_house_saved_and_opened(tmp_path, key, angle):
+    """A file has its corners to a millionth of a metre: the backs of the holes still go along as they are, and holes
+    that are filled and cut again leave no slit as wide as that."""
+    prj = house(shape=box(0, 0, 40, 8), h=5)
+    gids = [put(prj, key, (x, 0, 2.0)) for x in range(3, 38, 4)]
+    prj.rotate_items([prj.buildings[0].id], [m.id for m in prj.models], angle, origin=(0, 0))
+    prj.save(tmp_path / "turned.ptsm")
+    prj = Project.open(tmp_path / "turned.ptsm")
+    b, a = prj.buildings[0], np.radians(angle)
+    n, point = np.array([np.sin(a), -np.cos(a), 0.0]), (np.cos(a), np.sin(a), 4.8)
+    sides = prj.hung_at(b, point, n)
+    assert len(sides[0].recesses) == len(gids) and all(r.back is not None for r in sides[0].recesses)
+    was = {g: at(prj, g) for g in gids}
+    for d, copy, faces in ((0.5, False, 0), (-0.1, False, 0), (0.5, True, 4)):
+        push(prj, d, point, n, copy=copy)
+        assert went(prj, was) == [pytest.approx(tuple(n * d), abs=1e-5)] * len(gids)
+        assert len(whole(prj).faces) == len(b.solid.faces) + faces
+        assert whole(prj).volume() == pytest.approx(b.solid.volume() + 40 * 5 * d, abs=1e-3)
+        prj.undo()
+
+
+@pytest.mark.parametrize("angle", [31.0, 122.0, 290.0])
+def test_a_turned_house_with_holes_that_meet_at_the_corner_saved_and_opened(tmp_path, angle):
+    """The window's hole can't simply be closed there, and what fills it is as much too small as the file rounds."""
+    prj = house(shape=box(0, 0, 20, 8), h=5)
+    gid = put(prj, "window_arched", (19.3, 0, 2.0))
+    put(prj, "window_arched", (20, 0.7, 2.0), E)
+    prj.rotate_items([prj.buildings[0].id], [m.id for m in prj.models], angle, origin=(0, 0))
+    prj.save(tmp_path / "turned.ptsm")
+    prj = Project.open(tmp_path / "turned.ptsm")
+    b, a = prj.buildings[0], np.radians(angle)
+    n, was = np.array([np.sin(a), -np.cos(a), 0.0]), {gid: at(prj, gid)}
+    push(prj, 0.5, (np.cos(a), np.sin(a), 4.8), n, copy=True)
+    assert went(prj, was) == [pytest.approx(tuple(n * 0.5), abs=1e-5)]
+    assert whole(prj).volume() == pytest.approx(b.solid.volume() + 20 * 5 * 0.5, abs=1e-3)
+
+
 @pytest.mark.parametrize("copy", [False, True])
 def test_paint_and_lines_stay_on_their_faces(copy):
     prj = house()

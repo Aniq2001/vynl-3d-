@@ -16,7 +16,7 @@ import numpy as np
 import shapely
 from shapely.geometry import Polygon
 
-from . import wall_hole
+from . import opening_fit, wall_hole
 from .solid import face_axes
 from .wall_hole import FLUSH, SAME, Hole, tried
 
@@ -145,9 +145,7 @@ def start(prj, gids, going) -> Holes | None:
     out, locked = Holes([], frozenset(int(i) for i in going), _hidden(prj)), prj.locked_items()[0]
     at = {b.id: b for b in prj.buildings}
     others = np.array([g.matrix for g in prj.groups if g.definition and g.id not in gids], float).reshape(-1, 4, 4)
-    for d in doors:
-        if _held(prj, out, d, at):
-            continue  # its wall moves with it
+    for d in _loose(prj, out, doors, at):  # (the wall of the others moves with them)
         hosts = {i: blocks for i in _near(prj, out, d, d.was) if (blocks := out.walls.blocks(at[i], d, d.was))}
         if hosts and len(hosts) > np.all(np.abs(others - d.was) <= SAME, axis=(1, 2)).sum():
             d.host = next((i for i in hosts if i not in locked), None)  # (not a copy still on its original)
@@ -159,9 +157,11 @@ def start(prj, gids, going) -> Holes | None:
     return out if out.doors else None
 
 
-def _held(prj, holes: Holes, d: Door, at: dict) -> bool:
-    """Is the door in a wall of one of the buildings (*at*: {id: Building}) that go where it goes?"""
-    return any(holes.walls.host(at[i], d, d.was) for i in _near(prj, holes, d, d.was, going=True))
+def _loose(prj, holes: Holes, doors, at: dict) -> list:
+    """Those of *doors* that are in no wall of the buildings (*at*: {id: Building}) that go where they go."""
+    on, own = opening_fit.on_buildings(prj, holes.going), {g.id: set(g.models) for g in prj.groups}
+    return [d for d in doors if not (own[d.gid] and own[d.gid] <= on) and not any(
+        holes.walls.host(at[i], d, d.was) for i in _near(prj, holes, d, d.was, going=True))]
 
 
 def _others(prj, holes: Holes, d: Door) -> list:
@@ -286,8 +286,8 @@ def add(prj, gids, own=()) -> None:
 
 
 def _make(prj, doors, own) -> None:
-    at, held = {b.id: b for b in prj.buildings}, Holes([], frozenset(int(i) for i in own))
-    doors = [replace(d, was=None) for d in doors if not _held(prj, held, d, at)]
+    at = {b.id: b for b in prj.buildings}
+    doors = [replace(d, was=None) for d in _loose(prj, Holes([], frozenset(int(i) for i in own)), doors, at)]
     if doors:
         follow(prj, Holes(doors, frozenset(), _hidden(prj)))
 

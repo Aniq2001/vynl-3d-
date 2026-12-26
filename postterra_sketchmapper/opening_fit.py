@@ -20,6 +20,9 @@ ON_WALL = 0.02  # m: this near a face a thing sits on it
 ON_IT = 0.1  # m: what stands out of a wall no more than this is a part of it (a pipe, a frame)
 IN_WALL = 0.5  # m: what is seen this little behind a wall is the back of an opening in it
 GAP = 1.5  # m: a gap in a wall up to twice this wide or high (a doorway, a window) is an opening in it
+LEVEL = 0.9999  # cosine: a face that looks up more than this is a level floor, not a sloping roof
+FLAT = 0.95  # cosine: on a slope that looks up more than this things stand upright (Project.glue_matrix)
+MANY = 100_000  # triangles: a bigger part of a 3D model is not looked through for a face
 
 
 @dataclass
@@ -120,11 +123,8 @@ def place_under(prj, eye, way, bid=None, pos=None, normal=None, hidden=()) -> Pl
 def _frame(prj, bids, mids, group, place: Place) -> np.ndarray:
     """The thing's own axes: columns right, up, out and its origin."""
     a = np.eye(4)
-    axis = None if group is None else np.asarray(group.glue_axis, float)
-    if group is not None and np.linalg.norm(axis) > 1e-9:
-        m = group.matrix[:3, :3]
-        out = m @ axis
-        out = out / np.linalg.norm(out)
+    out = None if group is None else _out(group)
+    if out is not None:
         axes = wall_axes(out)
         if axes is not None:
             a[:3, 0], a[:3, 1], a[:3, 2], a[:3, 3] = axes[0], axes[1], out, group.matrix[:3, 3]
@@ -202,10 +202,21 @@ def group_of(prj, bids, mids):
     return None
 
 
+def _ways(groups) -> np.ndarray:
+    """The way each of the copies *groups* looks with the side its glue_axis names: square to the face that side is on,
+    also when the copy was stretched along one axis only. NaN for one that was let go."""
+    m = np.array([g.matrix[:3, :3] for g in groups], float).reshape(-1, 3, 3).transpose(0, 2, 1)
+    axis = np.array([g.glue_axis for g in groups], float).reshape(-1, 3, 1)
+    flat = np.linalg.det(m) == 0
+    m[flat], axis[flat] = np.eye(3), 0.0
+    n = np.linalg.solve(m, axis)[:, :, 0]
+    size = np.linalg.norm(n, axis=1, keepdims=True)
+    return n / np.where(size > 0, size, np.nan)
+
+
 def _out(g) -> np.ndarray | None:
-    n = g.matrix[:3, :3] @ np.asarray(g.glue_axis, float)
-    size = float(np.linalg.norm(n))
-    return None if size < 1e-9 else n / size
+    n = _ways([g])[0]
+    return None if np.isnan(n[0]) else n
 
 
 def wall_of(prj, g, reach: float = ON_WALL) -> tuple | None:
@@ -317,7 +328,7 @@ class Walls:
         self.held = np.asarray(held, float)
         self.arm, self.body = self.held - self.at, prj._items_points(*prj.group_items(g.id))
         self.buildings, self.faces = [b for b in prj.buildings if b.id not in skip], {}
-        self.boxes = np.array([self._box(b) for b in self.buildings]).reshape(-1, 2, 3)
+        self.boxes = _boxes(self.buildings)
         side = np.cross(self.n, Z)
         self.ways = np.array([side / max(float(np.linalg.norm(side)), 1e-12), Z, self.n]).T
         self.hang, self.others = set(), []
@@ -327,13 +338,6 @@ class Walls:
             if n is not None and n @ self.n > 0.99:
                 self.hang |= set(prj.group_items(c.id)[1])
                 self.others += [c.id] if c.id != g.id else []
-
-    @staticmethod
-    def _box(b) -> tuple:
-        x0, y0, x1, y1 = b.polygon.bounds
-        parts = [((x0, y0, b.base_z), (x1, y1, b.roof_z))]
-        parts += [s.bounds for s in (b.solid, getattr(getattr(b, "roof", None), "solid", None)) if s is not None]
-        return np.min([lo for lo, _ in parts], axis=0), np.max([hi for _, hi in parts], axis=0)
 
     def _under(self, o, ray) -> list:
         """The buildings the ray may meet."""
@@ -460,129 +464,327 @@ def on_walls(prj) -> dict:
 def sits_on(s, p, n, points) -> bool:
     """Does what sticks at *p*, looking the way *n*, sit on a face of solid *s*, or a little in or before it? *points*:
     of its body, some of which is on that face."""
-    looks = np.flatnonzero(s.normals() @ n > 0.99)
-    first = np.array([s.vertices[s.faces[f][0][0]] for f in looks]).reshape(-1, 3)
-    for f in looks[np.abs(np.einsum("ij,ij->i", p - first, s.normals()[looks])) <= IN_WALL]:
-        poly, o, u, v = s.polygon2d(int(f))
-        flat = np.column_stack([(points - o) @ u, (points - o) @ v])
-        if Polygon(poly.exterior).buffer(0.01).intersects(box(*flat.min(axis=0), *flat.max(axis=0))):
-            return True
-    return False
+    axes, first, low, high = s.kept("rims", lambda: _rims(s))
+    N = s.normals()
+    f = np.flatnonzero((N @ n > 0.99) & (np.abs(np.einsum("ij,ij->i", p - first, N)) <= IN_WALL))
+    flat = np.asarray(points, float) @ axes[f]
+    lo, hi = flat.min(axis=1), flat.max(axis=1)
+    by = np.flatnonzero(np.all((lo <= high[f] + 0.01) & (hi >= low[f] - 0.01), axis=1))
+    return any(Polygon(s.loop_points(f[k]) @ axes[f[k]]).buffer(0.01).intersects(box(*lo[k], *hi[k])) for k in by)
+
+
+def _rims(s) -> tuple:
+    """(the axes of each face of solid *s*, its first corner, its lowest and its highest corner in those axes)."""
+    axes = np.array([np.column_stack(face_axes(n)) for n in s.normals()]).reshape(-1, 3, 2)
+    rims = [s.loop_points(f) for f in range(len(s.faces))]
+    ends = [((rim @ a).min(axis=0), (rim @ a).max(axis=0)) for rim, a in zip(rims, axes)]
+    low, high = np.array(ends).reshape(-1, 2, 2).transpose(1, 0, 2)
+    return axes, np.array([rim[0] for rim in rims]).reshape(-1, 3), low, high
 
 
 # ---------------------------------------------------------------------------------------------- what is on a building
-def on_buildings(prj, bids, mids=()) -> set:
+def on_buildings(prj, bids) -> set:
     """The models of the doors, windows, lamps, balconies ... on the walls and sloping roofs of the buildings *bids*,
-    which go where those go. (*mids*: models that go anyway; these are not looked at.) Worked out from where things are:
-    links would be missing in designs saved long ago, and wrong once a door is dragged to another house. A copy is on
-    one building only; one that was let go (glue_axis 0, 0, 0) is on none."""
-    sticky = {d.name for d in prj.definitions if d.glue != "none"}
-    glued = [g for g in prj.groups if g.definition in sticky and any(g.glue_axis)]
-    homes = [b for b in prj.buildings if b.id in bids]
-    if not glued or not homes:
+    which go where those go. Worked out from where things are: links would be missing in designs saved long ago, and
+    wrong once a door is dragged to another house. A copy is on one building only; one that was let go (glue_axis
+    0, 0, 0) is on none, and neither is one that is on the wall of a room or on a 3D model."""
+    bids, glued = set(bids), _sticky(prj)
+    if not glued or not any(b.id in bids for b in prj.buildings):
         return set()
-    at, going, models = np.array([g.matrix for g in glued], float), set(mids), {m.id: m for m in prj.models}
-    out = np.einsum("ijk,ik->ij", at[:, :3, :3], np.array([g.glue_axis for g in glued], float))
-    size = np.linalg.norm(out, axis=1)
-    around, inside = {g.id: g for g in prj.groups}, {}
-    for g in prj.groups:
-        inside.setdefault(g.parent, []).append(g)
-
-    def items(g) -> tuple:
-        b, m = set(g.buildings), set(g.models)
-        for c in inside.get(g.id, ()):
-            more = items(c)
-            b, m = b | more[0], m | more[1]
-        return b, m
-
-    rows, starts, ends = [], [], []
-    for i in np.flatnonzero((size > 1e-9) & (out[:, 2] <= 0.95 * size)):
-        b, m = items(glued[i])
-        if not b and not m <= going and m <= models.keys():
-            rows.append((i, m))
-            starts.append(len(ends))
-            ends += [models[k].bounds() for k in m]
-    if not rows:
-        return set()
-    ends = np.array(ends)
-    lo = np.minimum.reduceat(ends[:, 0], starts)[:, None] - IN_WALL
-    hi = np.maximum.reduceat(ends[:, 1], starts)[:, None] + IN_WALL
-
-    def near(buildings) -> np.ndarray:  # [thing, building]: do their boxes touch?
-        boxes = np.array([Walls._box(b) for b in buildings])
-        return np.all((lo <= boxes[:, 1]) & (hi >= boxes[:, 0]), axis=2)
-
-    maybe, along = np.flatnonzero(near(homes).any(axis=1)), set()
-    beside = near(prj.buildings) if len(maybe) else None
-    for k in maybe:
-        i, m = rows[k]
-        g, n = glued[i], out[i] / size[i]
-        body = np.vstack([prj._items_points((), m), at[i, :3, 3]])
-        same = np.flatnonzero(np.abs(at - at[i]).max(axis=(1, 2)) < 1e-6)  # copies still on their original, it is one
-        order = sorted(glued[j].id for j in same if glued[j].definition == g.definition).index(g.id)
-        home = _home([prj.buildings[j] for j in np.flatnonzero(beside[k])], at[i, :3, 3], n, body, order)
-        if home not in bids:
-            continue
-        a = around.get(g.parent)
-        while a is not None and not (a.definition and home not in items(a)[0]):
-            a = around.get(a.parent)
-        if a is None:  # (else it is a part of another component, which goes as a whole)
-            along |= m
-    return along
+    now, kept = _as_it_is(prj), prj._things_kept
+    if kept is None or kept[0] != now:
+        kept = prj._things_kept = now, _Things(prj, glued, {} if kept is None else kept[1].sizes)
+    return kept[1].on(prj, bids)
 
 
-def _home(buildings, p, n, body, order: int) -> int | None:
-    """The one of *buildings* that a thing sits on (see _seat): not one that has only the edge of it, the nearest, of
-    those the one its hole is in, and then the one that has most of it. Of buildings on the same spot (a house copied in
-    place, its doors with it) the thing that is number *order* of those on its own spot is on number *order*."""
-    from . import roofs
-
-    rows = [(b.id, *seat) for b in buildings if (seat := _seat(roofs.whole(b), p, n, body)) is not None]
-    if not rows:
-        return None
-    best = max(r[1] for r in rows)
-    rows = [r for r in rows if r[1] >= best / 2]
-    rows = [r for r in rows if r[2] <= min(q[2] for q in rows) + ON_WALL]
-    rows = [r for r in rows if r[3] <= min(q[3] for q in rows) + 0.05]
-    rows = [r for r in rows if r[1] >= max(q[1] for q in rows) - 0.01]
-    ids = sorted(r[0] for r in rows)
-    return ids[min(order, len(ids) - 1)]
+def _as_it_is(prj) -> tuple:
+    """All of the design that on_buildings looks at: while this is the same, so is what it finds. By value, for matrices
+    are changed in place too. (Polygons, solids and the arrays of a model are only ever replaced, and _Things keeps
+    those arrays: no other one gets the number of one that went.)"""
+    return ([(b.id, b.base_z, b.roof_z, b.polygon, b.solid, b.roof and b.roof.solid) for b in prj.buildings],
+            [(g.id, g.definition, g.parent, g.glue_axis, tuple(g.buildings), tuple(g.models)) for g in prj.groups],
+            [(m.id, tuple(id(a) for p in m.parts for a in (p.vertices, p.faces))) for m in prj.models],
+            np.array([x.matrix for x in (*prj.groups, *prj.models)], float).tobytes(),
+            [(d.name, d.glue, tuple(d.attributes.items())) for d in prj.definitions], tuple(prj.rooms),
+            dict(prj.attached))
 
 
-def _seat(s, p, n, body) -> tuple | None:
-    """How a thing that sticks at *p*, looking the way *n*, sits on solid *s*: (how much of its *body*, seen from the
-    front, has faces of *s* behind it, how far off the nearest of those is, how much of that part has the nearest one
-    right behind it: next to nothing where its hole is), or None when it does not."""
-    N = s.normals()
-    looks = np.flatnonzero(N @ n > 0.99)
-    first = s.vertices[[s.faces[f][0][0] for f in looks]]
-    off = np.abs(np.einsum("ij,ij->i", p - first, N[looks]))
-    close = off <= IN_WALL
-    if not close.any():
-        return None
-    axes = np.array(face_axes(n)).T
-    flat = (body - p) @ axes
-    lo, hi = flat.min(axis=0) - 0.01, flat.max(axis=0) + 0.01
-    dist, whole, wall = [], [], []
-    for f, d in zip(looks[close], off[close]):
-        rings = [(s.vertices[ring] - p) @ axes for ring in s.faces[f]]
-        if np.all(rings[0].min(axis=0) < hi) and np.all(rings[0].max(axis=0) > lo):
-            dist.append(d)
-            whole.append(Polygon(rings[0]))
-            wall.append(Polygon(rings[0], rings[1:]))
-    if not dist:
-        return None
-    dist, outlines, spot = np.array(dist), np.array(whole + wall), box(*lo, *hi)
-    bad = ~shapely.is_valid(outlines)
-    outlines[bad] = shapely.buffer(outlines[bad], 0)
-    parts = shapely.intersection(outlines, spot)
-    area = shapely.area(parts).reshape(2, -1)  # of the whole faces, and without their holes
-    on = area[0] > 0
-    covered = shapely.union_all(parts[:len(dist)][on]).area
-    if covered <= 0.02 * spot.area:
-        return None
-    nearest = float(dist[on].min())
-    return covered / spot.area, nearest, float(area[1][on & (dist <= nearest + ON_WALL)].sum()) / covered
+@dataclass
+class _Seat:
+    """How a thing sits on building *bid*."""
+
+    bid: int
+    part: float  # how much of it, seen from the front, has faces of the building behind it
+    off: float  # m: how far off the nearest of those is
+    wall: float  # how much of that part has the nearest one right behind it: next to nothing where its hole is
+    hole: float  # how much of it is over a hole in one of those
+    inside: bool  # one of those covers it: a roof that was made thicker, say
+
+
+class _Things:
+    """The doors, windows, lamps ... of a design as it is now, and the building each is on, looked up when it is asked
+    for. *sizes*: {arrays of a model: the box round it} of the design as it was before."""
+
+    def __init__(self, prj, glued, sizes: dict):
+        models, inside = {m.id: m for m in prj.models}, {}
+        for g in prj.groups:
+            inside.setdefault(g.parent, []).append(g)
+
+        def items(g) -> tuple:
+            b, m = set(g.buildings), set(g.models)
+            for c in inside.get(g.id, ()):
+                more = items(c)
+                b, m = b | more[0], m | more[1]
+            return b, m
+
+        self.items, self.around, self.rooms = items, {g.id: g for g in prj.groups}, tuple(prj.rooms)
+        self.held = [a for m in prj.models for p in m.parts for a in (p.vertices, p.faces)]
+        self.boxes, self.home, self.sizes, self.others, rows = _boxes(prj.buildings), {}, {}, None, []
+        self.stuck = set()  # the models of all that sticks to something
+        for g, n in zip(glued, _ways(glued)):
+            b, m = items(g)
+            self.stuck |= m
+            if not np.isnan(n[0]) and m and not b and m <= models.keys():
+                rows.append((g, n, m))
+        self.groups, self.models = [g for g, _n, _m in rows], [m for _g, _n, m in rows]
+        if rows:
+            self.at, self.n = np.array([g.matrix for g in self.groups], float), np.array([n for _g, n, _m in rows])
+            axes = {n.tobytes(): n for n in self.n}
+            axes = {key: np.array(face_axes(n)) for key, n in axes.items()}
+            self.axes = np.array([axes[n.tobytes()] for n in self.n])  # [thing, (right, up)]
+            self._measure([[models[i] for i in m] for m in self.models], sizes)
+
+    def _measure(self, models, sizes) -> None:
+        """What each thing covers of its wall, from its own place on (``spot``: lowest, highest), and the box (``lo``,
+        ``hi``) round all that is IN_WALL before and behind that."""
+        of, models, keys = np.repeat(np.arange(len(models)), [len(row) for row in models]), sum(models, []), []
+        for m in models:
+            keys.append(tuple(id(p.vertices) for p in m.parts))
+            if keys[-1] not in self.sizes:
+                self.sizes[keys[-1]] = sizes.get(keys[-1]) or _size_of(m)
+        ends, m = np.array([self.sizes[key] for key in keys]), np.array([m.matrix for m in models], float)
+        turn = self.axes[of] @ m[:, :3, :3]
+        mid = np.einsum("ijk,ik->ij", turn, ends.mean(axis=1))
+        mid += np.einsum("ijk,ik->ij", self.axes[of], m[:, :3, 3] - self.at[of, :3, 3])
+        half, first = np.einsum("ijk,ik->ij", abs(turn), np.ptp(ends, axis=1) / 2), np.unique(of, return_index=True)[1]
+        self.spot = np.stack([np.minimum(np.minimum.reduceat(mid - half, first), 0.0) - 0.01,
+                              np.maximum(np.maximum.reduceat(mid + half, first), 0.0) + 0.01], axis=1)
+        turn = np.abs(turn)
+        self.rough = set(of[((turn > 1e-9 * turn.max(axis=(1, 2), keepdims=True)).sum(axis=2) > 1).any(axis=1)])
+        mid = self.at[:, :3, 3] + np.einsum("ij,ijk->ik", self.spot.mean(axis=1), self.axes)
+        half = np.einsum("ij,ijk->ik", np.ptp(self.spot, axis=1) / 2, np.abs(self.axes)) + IN_WALL * np.abs(self.n)
+        self.lo, self.hi = mid - half, mid + half
+
+    @cached_property
+    def walls(self) -> np.ndarray:
+        """The walls of the rooms (room_ops.wall_rows)."""
+        from . import room_ops
+
+        return room_ops.wall_rows(self.rooms)
+
+    def on(self, prj, bids) -> set:
+        """The models of the things on the buildings *bids* of *prj*, the design as it was given."""
+        if not self.groups:
+            return set()
+        near = np.unique(_touching(self.lo, self.hi, self.boxes[[b.id in bids for b in prj.buildings]])[0]).tolist()
+        new = [k for k in near if k not in self.home]
+        if new:
+            seats = self._seats(prj, new)
+            self.home.update((k, self._home(prj, k, seats.get(i, []))) for i, k in enumerate(new))
+        return {m for k in near if self.home[k] in bids for m in self.models[k]}
+
+    def _home(self, prj, k: int, seats) -> int | None:
+        """The building thing *k* is on, one of *seats*: not one that has only the edge of it, the nearest, of those the
+        one its hole is in, and then the one that has most of it. Of buildings on the same spot (a house copied in
+        place, its doors with it) the thing that is number n of those on its own spot is on number n."""
+        from . import designs, room_ops
+
+        rows = [s for s in seats if s.off <= ON_WALL or s.hole > 0.5 or s.inside]  # (the others are only near it)
+        if not rows:
+            return None
+        rows = [s for s in rows if s.part >= max(r.part for r in rows) / 2]
+        rows = [s for s in rows if s.off <= min(r.off for r in rows) + ON_WALL]
+        rows = [s for s in rows if s.wall <= min(r.wall for r in rows) + 0.05]
+        rows = sorted((s for s in rows if s.part >= max(r.part for r in rows) - 0.01), key=lambda s: s.bid)
+        g, number = self.groups[k], 0
+        if len(rows) > 1:
+            same = [self.groups[i] for i in np.flatnonzero(np.abs(self.at - self.at[k]).max(axis=(1, 2)) < 1e-6)]
+            number = sorted(c.id for c in same if c.definition == g.definition).index(g.id)
+        home = rows[min(number, len(rows) - 1)]
+        if home.off > ON_WALL or (home.wall > 0.9 and designs.opening_of(prj.definition(g.definition).attributes)):
+            # it is on no face there, or a door without a hole
+            if room_ops.in_walls(self.walls, self.at[k, :3, 3], self.n[k]).any():
+                return None
+            if home.off > ON_WALL and self._on_a_model(prj, k, home.hole <= 0.5):
+                return None
+        a = self.around.get(g.parent)
+        while a is not None and not (a.definition and home.bid not in self.items(a)[0]):
+            a = self.around.get(a.parent)
+        return home.bid if a is None else None  # (else it is a part of another component, which goes as a whole)
+
+    def _on_a_model(self, prj, k: int, big: bool) -> bool:
+        """Is a face of a 3D model right behind the middle of thing *k*? (Not one of the things: what hangs on a door
+        goes with the house as the door does. Parts of more than MANY triangles are not looked at: *big* it is then.)"""
+        if self.others is None:
+            rows = [m for m in prj.models if m.id not in self.stuck and m.id not in prj.attached]
+            self.others = rows, np.array([m.bounds() for m in rows]).reshape(-1, 2, 3)
+        models, boxes = self.others
+        q = self.at[k, :3, 3] + self.spot[k].mean(axis=0) @ self.axes[k]
+        by = np.all((boxes[:, 0] - ON_WALL <= q) & (q <= boxes[:, 1] + ON_WALL), axis=1)
+        for m in (models[i] for i in np.flatnonzero(by)):
+            for p in m.parts:
+                if len(p.faces) > MANY:
+                    if big:
+                        return True
+                    continue
+                V, F = m._to_world(p.vertices) - q, np.asarray(p.faces)
+                T = (V @ self.axes[k].T)[F[(np.abs(V @ self.n[k]) <= ON_WALL)[F].all(axis=1)]]
+                N = np.roll(T, -1, axis=1)
+                side = T[..., 0] * N[..., 1] - T[..., 1] * N[..., 0]
+                if np.any((np.all(side >= 0, axis=1) | np.all(side <= 0, axis=1)) & np.any(side != 0, axis=1)):
+                    return True
+        return False
+
+    def _seats(self, prj, ks) -> dict:
+        """{number in *ks*: [_Seat]} of the things *ks* on the buildings they may be on."""
+        from . import roofs
+
+        for k in self.rough.intersection(ks):  # turned in its own axes: the box round it is too big
+            flat = (prj._items_points((), self.models[k]) - self.at[k, :3, 3]) @ self.axes[k].T
+            self.spot[k] = np.minimum(flat.min(axis=0), 0.0) - 0.01, np.maximum(flat.max(axis=0), 0.0) + 0.01
+        self.rough.difference_update(ks)
+        p, n, spot, lo, hi = self.at[ks, :3, 3], self.n[ks], self.spot[ks], self.lo[ks], self.hi[ks]
+        i, j = _touching(lo, hi, self.boxes)
+        order, rows, n_faces = np.argsort(j, kind="stable"), [], 0
+        found, first = np.unique(j[order], return_index=True)
+        for b, near in zip(found, np.split(i[order], first[1:])):
+            s = roofs.whole(prj.buildings[b])
+            at, start, size, first, many, low, high = s.kept("rings", lambda s=s: _rings(s))
+            N = s.normals()
+            off = np.einsum("ij,ij->i", N, s.vertices[at[start[first]]])[:, None] - N @ p[near].T
+            to = (N @ n[near].T > 0.99) | (N[:, 2:] > FLAT) & (n[near, 2] > FLAT)
+            f, t = np.nonzero(to & (N[:, 2:] <= LEVEL) & (abs(off) <= IN_WALL))
+            off, t = off[f, t], near[t]
+            face, ring = np.repeat(np.arange(len(f)), many[f]), _runs(first[f], many[f])  # all outlines of those faces
+            by = np.all((low[ring] <= hi[t[face]]) & (high[ring] >= lo[t[face]]), axis=1)
+            face, ring = face[by], ring[by]
+            rows.append((t, np.full(len(f), b), off, face + n_faces, ring == first[f][face], size[ring],
+                         s.vertices[at[_runs(start[ring], size[ring])]]))
+            n_faces += len(f)
+        if not n_faces:
+            return {}
+        t, b, off, face, outer, size, P = (np.concatenate(row) for row in zip(*rows))
+        thing = np.repeat(t[face], size)
+        flat = np.einsum("ij,ikj->ik", P - p[thing], self.axes[ks][thing]) - spot[thing, 0]
+        flat /= np.ptp(spot, axis=1)[thing]  # (from here on what a thing covers is 0..1 by 0..1)
+        first = np.cumsum(size) - size
+        over, parts = _in_unit_box(flat, first, size)
+        front = np.bincount(face[outer], over[outer], n_faces)  # of each face: how much of it is behind the thing
+        holes = np.bincount(face[~outer], over[~outer], n_faces)  # and how much of that is holes
+        pair, seat = np.unique(t * len(self.boxes) + b, return_inverse=True)
+        t, b = np.divmod(pair, len(self.boxes))
+        seen, part, hole, nearest = front > 0, *np.zeros((2, len(pair))), np.full(len(pair), np.inf)
+        np.maximum.at(part, seat, front)
+        np.maximum.at(hole, seat, holes)
+        np.minimum.at(nearest, seat[seen], abs(off[seen]))
+        by = seen & (abs(off) <= nearest[seat] + ON_WALL)
+        wall = np.bincount(seat, np.maximum(front - holes, 0) * by, len(pair))
+        most = np.minimum(np.bincount(seat, front, len(pair)), 1.0)
+        part = np.where(np.bincount(t)[t] == 1, most, part)  # (near enough where there is one building only)
+        for k in np.flatnonzero(part < 0.999999 * most):  # it has several faces behind it
+            part[k] = shapely.union_all(parts[outer & (over > 0) & (seat[face] == k)]).area
+        for k in np.flatnonzero((part > 0) & (nearest > ON_WALL) & (hole <= 0.5)).tolist():
+            mine = np.flatnonzero(seat[face] == k)
+            hole[k] = _gap([flat[i:i + n] for i, n in zip(first[mine], size[mine])], outer[mine], off[face[mine]])
+        inside = np.bincount(seat, (front - holes > 0.5) & (off > ON_WALL), len(pair)) > 0
+        out = {}
+        for k in np.flatnonzero(part > 0.02).tolist():
+            out.setdefault(int(t[k]), []).append(
+                _Seat(prj.buildings[b[k]].id, part[k], nearest[k], wall[k] / part[k], hole[k], inside[k]))
+        return out
+
+
+def _sticky(prj) -> list:
+    """The component copies that stick to a face (and weren't let go)."""
+    names = {d.name for d in prj.definitions if d.glue != "none"}
+    return [g for g in prj.groups if g.definition in names and any(g.glue_axis)]
+
+
+def _size_of(m) -> tuple:
+    """(lowest, highest corner) of model *m* in its own axes."""
+    V = [np.asarray(p.vertices, float) for p in m.parts if len(p.vertices)] or [np.zeros((1, 3))]
+    return np.min([v.min(axis=0) for v in V], axis=0), np.max([v.max(axis=0) for v in V], axis=0)
+
+
+def _boxes(buildings) -> np.ndarray:
+    """(lowest, highest corner) of each building with its roof."""
+    xy = shapely.bounds([b.polygon for b in buildings]).reshape(-1, 4)
+    lo = np.column_stack([xy[:, :2], [b.base_z for b in buildings]])
+    hi = np.column_stack([xy[:, 2:], [b.roof_z for b in buildings]])
+    for k, b in enumerate(buildings):
+        for s in (b.solid, b.roof and b.roof.solid):
+            if s is not None:
+                low, high = s.bounds
+                lo[k], hi[k] = np.minimum(lo[k], low), np.maximum(hi[k], high)
+    return np.stack([lo, hi], axis=1)
+
+
+def _touching(lo, hi, boxes) -> tuple:
+    """(which of the boxes *lo* to *hi*, which of *boxes*) of all that touch."""
+    tree = shapely.STRtree(shapely.box(*boxes[:, 0, :2].T, *boxes[:, 1, :2].T))
+    i, j = tree.query(shapely.box(*lo[:, :2].T, *hi[:, :2].T))
+    level = (lo[i, 2] <= boxes[j, 1, 2]) & (hi[i, 2] >= boxes[j, 0, 2])
+    return i[level], j[level]
+
+
+def _runs(first, count) -> np.ndarray:
+    """first[0], first[0] + 1, ... (count[0] numbers), then first[1], ..., and so on."""
+    return np.arange(count.sum()) + np.repeat(first - np.cumsum(count) + count, count)
+
+
+def _rings(s) -> tuple:
+    """The outlines of the faces of solid *s*, each face's own and then its holes: (the numbers of their corners one
+    after another, where each begins in those, how many corners it has, the first one of each face, how many that has,
+    the lowest and the highest corner of each)."""
+    rings = [r for face in s.faces for r in face]
+    at, size, many = np.concatenate(rings), np.array([len(r) for r in rings]), np.array([len(face) for face in s.faces])
+    start = np.cumsum(size) - size
+    P = s.vertices[at]
+    return (at, start, size, np.cumsum(many) - many, many, np.minimum.reduceat(P, start), np.maximum.reduceat(P, start))
+
+
+def _in_unit_box(xy, first, size) -> tuple:
+    """(how big, the shape) of the part within 0..1 by 0..1 of each of the outlines that have the corners *xy*: *size*
+    of them from *first* on."""
+    lo, hi = np.minimum.reduceat(xy, first), np.maximum.reduceat(xy, first)
+    to = np.arange(1, len(xy) + 1)
+    to[first + size - 1] = first
+    area = np.abs(np.add.reduceat(xy[:, 0] * xy[to, 1] - xy[to, 0] * xy[:, 1], first)) / 2
+    a, b = np.maximum(lo, 0.0), np.minimum(hi, 1.0)
+    out, parts = np.clip(b - a, 0, None).prod(axis=1), shapely.box(*a.T, *b.T)
+    odd = np.flatnonzero((out > 0) & (area < 0.999999 * (hi - lo).prod(axis=1)))  # (else it is the box round it)
+    if len(odd):
+        shapes = shapely.polygons(shapely.linearrings(xy[_runs(first[odd], size[odd])],
+                                                      indices=np.repeat(np.arange(len(odd)), size[odd])))
+        bad = ~shapely.is_valid(shapes)
+        shapes[bad] = shapely.buffer(shapes[bad], 0)
+        parts[odd] = shapely.clip_by_rect(shapes, 0.0, 0.0, 1.0, 1.0)
+        out[odd] = shapely.area(parts[odd])
+    return out, parts
+
+
+def _gap(rings, outer, off) -> float:
+    """How much of 0..1 by 0..1 is an opening in a wall which :class:`_Seat` ``hole`` misses: one at the foot of the
+    wall, or in a wall made of pieces. *rings*: the outlines of faces (*outer*) and of holes in them, *off*: how far
+    off each is."""
+    best, planes = 0.0, np.round(off, 4)
+    for at in np.unique(planes):
+        faces, holes = ([Polygon(r).buffer(0) for r, o, z in zip(rings, outer, planes) if z == at and o == kind]
+                        for kind in (True, False))
+        wall = shapely.union_all(faces).difference(shapely.union_all(holes))
+        shut = wall.buffer(0.7, join_style="mitre").buffer(-0.7, join_style="mitre")  # (a gap as wide as the thing)
+        best = max(best, shut.difference(wall).intersection(box(0, 0, 1, 1)).area)
+    return best
 
 
 def hung(prj, bids, mids) -> list:

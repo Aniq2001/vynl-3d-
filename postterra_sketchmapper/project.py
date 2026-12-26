@@ -983,6 +983,8 @@ class Project(GroupOps):
         self.building_mesh: BuildingMesh | None = None
         self.models: list[ModelObject] = []  # imported 3D models
         self.groups: list[Group] = []  # groups and component copies (groups.py)
+        self._things_kept = None  # the doors, lamps ... found on the buildings (opening_fit.on_buildings)
+        self.view_hidden_models = frozenset()  # the models hidden in the window, as it was drawn last
         self.definitions: list[ComponentDef] = []  # components: what their copies share
         self.layers: list[Layer] = [Layer(DEFAULT_LAYER)]  # always includes "0"
         self.current_layer: str = DEFAULT_LAYER  # where new buildings and models go
@@ -1105,6 +1107,7 @@ class Project(GroupOps):
             "measurements": [{"a": list(m["a"]), "b": list(m["b"])} for m in self.measurements],
             "guides": _copy_guides(self.guides), "guide_points": [np.array(q, float) for q in self.guide_points],
             "attached": dict(self.attached),
+            "view_hidden_models": self.view_hidden_models,
             "groups": [g.copy() for g in self.groups],
             "definitions": [replace(d) for d in self.definitions],
             "compact": self.compact,
@@ -1157,6 +1160,7 @@ class Project(GroupOps):
         self.guides = _copy_guides(s.get("guides", []))
         self.guide_points = [np.array(q, float) for q in s.get("guide_points", [])]
         self.attached = dict(s.get("attached", {}))
+        self.view_hidden_models = s.get("view_hidden_models", frozenset())
         self.groups = [g.copy() for g in s.get("groups", [])]
         self.definitions = [replace(d) for d in s.get("definitions", [])]
         self.compact = s.get("compact")
@@ -1336,6 +1340,7 @@ class Project(GroupOps):
         self.compact = None
         self.models = []
         self.groups = []
+        self._things_kept = None
         self.definitions = []
         self.layers = [Layer(DEFAULT_LAYER)]
         self.current_layer = DEFAULT_LAYER
@@ -1798,10 +1803,19 @@ class Project(GroupOps):
 
     def _with_attached(self, bids, mids, doors: bool = True) -> set:
         """*mids* and the models that go with the buildings *bids*: those made on them and, with *doors*, the doors,
-        windows and lamps on their walls (opening_fit.on_buildings)."""
-        bids = set(bids)
-        out = set(mids) | {m for m, b in self.attached.items() if b in bids and self.model(m) is not None}
-        return out | opening_fit.on_buildings(self, bids, out) if doors and bids else out
+        windows and lamps on their walls (opening_fit.on_buildings). A locked one stays, unless its building is locked
+        too: a copy of that has it."""
+        def on(bids) -> set:
+            made = {m for m, b in self.attached.items() if b in bids and self.model(m) is not None}
+            return made | opening_fit.on_buildings(self, bids) if doors else made
+
+        bids, mids = set(bids), set(mids)
+        along = on(bids) - mids
+        if along:
+            locked_b, locked_m = self.locked_items()
+            if stays := along & locked_m:
+                along -= stays - on(bids & locked_b)
+        return mids | along
 
     def _prune_links(self, buildings_replaced: bool = False):
         """Links (attached models, owned dimensions) to things no longer in the design go: ids come back for new
@@ -4280,7 +4294,7 @@ class Project(GroupOps):
         bids = {int(i) for i in bids} & {b.id for b in self.buildings}
         mids = ({int(i) for i in mids} & {m.id for m in self.models}) - locked_m
         still, bids = bids & locked_b, bids - locked_b
-        mids = self._with_attached(bids, mids, doors) - locked_m  # what was made on a building goes with it
+        mids = self._with_attached(bids, mids, doors)  # what was made on a building goes with it
         mids -= opening_fit.on_buildings(self, still) if doors else set()
         if not bids and not mids:
             return
@@ -4616,7 +4630,7 @@ class Project(GroupOps):
         mine = [i for i, st in enumerate(self.stickers)
                 if (st.building_id is not None and st.building_id in bids)
                 or (st.model_id is not None and st.model_id in mids)]
-        gids = self.groups_within(bids, mids)
+        gids = self.groups_within(bids, mids, picked)
         return {"buildings": {b.id: replace(b) for b in self.buildings if b.id in bids},
                 "models": {m.id: np.array(m.matrix, float) for m in self.models if m.id in mids},
                 "along": along,  # those of them that only go with a building: sizes and middles are without them
@@ -4815,8 +4829,8 @@ class Project(GroupOps):
     def _copy_with(self, bids, mids, transforms, holes: bool = True) -> tuple:
         """One copy of the items (with stickers and building materials) per transform, in one undo step. With *holes*,
         copies of doors and windows in a wall get holes of their own (door_holes.py)."""
-        bids, mids = self._selection(bids, mids)
-        mids = self._with_attached(bids, mids)  # copies of a building get copies of what was made on it
+        bids, picked = self._selection(bids, mids)
+        mids = self._with_attached(bids, picked)  # copies of a building get copies of what was made on it
         if not transforms:
             return [], []
         src_b = [b for b in self.buildings if b.id in bids]
@@ -4824,7 +4838,7 @@ class Project(GroupOps):
         src_st = [st for st in self.stickers
                   if (st.building_id is not None and st.building_id in bids)
                   or (st.model_id is not None and st.model_id in mids)]
-        full, owners = self.groups_within(bids, mids), self._owner_maps()
+        full, owners = self.groups_within(bids, mids, picked), self._owner_maps()
         had = {g.id for g in self.groups}
         self.checkpoint()
         next_b = max((b.id for b in self.buildings), default=0) + 1

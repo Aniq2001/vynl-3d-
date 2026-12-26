@@ -80,22 +80,45 @@ def _seg_normal(seg) -> np.ndarray:
     return np.array([d[1], -d[0]]) if d is not None else np.zeros(2)
 
 
-def _in_room_wall(matrix, seg, thickness: float, base_z: float, height: float) -> bool:
+def _wall_rows(walls) -> np.ndarray:
+    """[x, y, x, y of its ends, thickness, base_z, height] of each of *walls* (:func:`room_walls`)."""
+    return np.array([(*a, *b, *more) for (a, b), *more in walls], float).reshape(-1, 7)
+
+
+def wall_rows(rooms) -> np.ndarray:
+    """The walls of all the *rooms*, for :func:`in_walls`."""
+    return _wall_rows([w for r in rooms for w in room_walls(r)])
+
+
+def in_walls(rows, p, n) -> np.ndarray:
+    """In which of the walls *rows* (:func:`wall_rows`) does a thing at *p* stand that looks the way *n*, or away from
+    it?"""
+    across, a, way = _unit_xy(n), rows[:, :2], rows[:, 2:4] - rows[:, :2]
+    if across is None:
+        return np.zeros(len(rows), bool)
+    size = np.maximum(np.hypot(*way.T), 1e-12)
+    way, d = way / size[:, None], np.asarray(p, float)[:2] - a
+    along = np.clip(np.einsum("ij,ij->i", d, way), 0.0, size)
+    square = np.abs(across[0] * way[:, 1] - across[1] * way[:, 0]) >= SQUARE
+    level = (rows[:, 5] - NEAR <= p[2]) & (p[2] <= rows[:, 5] + rows[:, 6])
+    return square & level & (np.hypot(*(d - along[:, None] * way).T) <= rows[:, 4] / 2.0 + NEAR)
+
+
+def _in_room_wall(matrix, *wall) -> bool:
     m = np.asarray(matrix, float)
-    o = m[:3, 3]
-    across = _unit_xy(m[:3, 1])
-    if across is None or abs(float(across @ _seg_normal(seg))) < SQUARE:
-        return False
-    if not base_z - NEAR <= o[2] <= base_z + height:
-        return False
-    return LineString(seg).distance(Point(o[0], o[1])) <= thickness / 2.0 + NEAR
+    return bool(in_walls(_wall_rows([wall]), m[:3, 3], m[:3, 1])[0])
+
+
+def stands_in_a_room(prj, g) -> bool:
+    """Does the door or window *g* stand in a wall of a room?"""
+    return bool(prj.rooms) and bool(in_walls(wall_rows(prj.rooms), g.matrix[:3, 3], g.matrix[:3, 1]).any())
 
 
 def groups_in_segments(prj, walls, designs=None) -> list:
     """Ids of the door and window groups standing in any of *walls* [(world segment, thickness, base_z, height)], each
     once, in the order of prj.groups."""
-    designs = wall_designs(prj) if designs is None else designs
-    return [g.id for g, _k, _v in designs if any(_in_room_wall(g.matrix, *w) for w in walls)]
+    designs, rows = wall_designs(prj) if designs is None else designs, _wall_rows(walls)
+    return [g.id for g, _k, _v in designs if in_walls(rows, g.matrix[:3, 3], g.matrix[:3, 1]).any()]
 
 
 def room_walls(room: rm.Room) -> list:

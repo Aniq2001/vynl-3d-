@@ -116,9 +116,9 @@ def snapshot_selection(prj, bids, mids) -> dict:
     speed instancing (`id(p.vertices)`, `id(p.faces)`) when cloned back into the scene.
     """
     bid_set = {int(i) for i in (bids or ())} & {b.id for b in prj.buildings}
-    mid_set = {int(i) for i in (mids or ())} & {m.id for m in prj.models}
+    picked = mid_set = {int(i) for i in (mids or ())} & {m.id for m in prj.models}
     if hasattr(prj, "_with_attached"):
-        mid_set = prj._with_attached(bid_set, mid_set)
+        mid_set = prj._with_attached(bid_set, picked)
 
     if not bid_set and not mid_set:
         return {
@@ -188,7 +188,7 @@ def snapshot_selection(prj, bids, mids) -> dict:
         if lay.name in used_layers
     }
 
-    full_gids = prj.groups_within(bid_set, mid_set) if getattr(prj, "groups", None) else []
+    full_gids = prj.groups_within(bid_set, mid_set, picked) if getattr(prj, "groups", None) else []
     groups = [prj.group(gid).copy() for gid in full_gids]
 
     definitions = {}

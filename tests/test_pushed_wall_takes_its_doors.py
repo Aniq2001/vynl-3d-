@@ -7,7 +7,7 @@ import pytest
 from shapely import affinity
 from shapely.geometry import Point, Polygon, box
 
-from postterra_sketchmapper import designs as ds, gui
+from postterra_sketchmapper import designs as ds, gui, wall_things
 from postterra_sketchmapper.door_holes import Door, Walls
 from postterra_sketchmapper.project import Project, _solid_of
 from postterra_sketchmapper.roofs import RoofSpec
@@ -326,6 +326,39 @@ def test_a_typed_distance_starts_where_the_drag_did():
     assert went(prj, was) == [(0, 0, 0)] and same(whole(prj), s0)
 
 
+@pytest.mark.parametrize("roof", [None, "gable", "hip"])
+def test_pushed_back_to_nothing_all_stands_where_it_was(roof):
+    prj = house(roof)
+    bid, picture = prj.buildings[0].id, np.full((8, 8, 3), 200, np.uint8)
+    was = {g: at(prj, g) for g in (put(prj, DOOR, (2, 0, 1.6)), put(prj, WINDOW, (9, 0, 1.6)),
+                                   ds.place_on_wall(prj, "ac_unit", bid, (6, 0, 1.8), S)[0].id)}
+    prj.add_sticker(picture, (4, 0, 1.2), S, .8, .8)
+    base, s0 = prj.building_pose([bid]), whole(prj)
+    for d in (1.0, 0.0, -0.5, 0.0, 0.5):
+        prj.push_pull_face(bid, AT, S, d, checkpoint=False, base=base)
+        assert went(prj, was) == [(0, 0.0 - d, 0)] * 3 and np.allclose(prj.stickers[0].center, (4, -d, 1.2))
+        assert all(hole(prj, g) for g in list(was)[:2]) and len(prj.stickers[0].decal.faces)
+        assert d or same(whole(prj), s0)
+
+
+@pytest.mark.parametrize("locked", [True, False])
+def test_what_does_not_go_at_an_angle_stands_where_it_was_before_the_drag(locked):
+    """An angled push moves the wall's face alone, not the gable's triangle with its window."""
+    prj = house("gable", locked=locked)
+    bid, spot = prj.buildings[0].id, (12, 1.5, 1.0)
+    was = {g: at(prj, g) for g in (put(prj, WINDOW, (12, 4, 1.6), E), put(prj, "window_round", (12, 4, 4.3), E))}
+    base, way = prj.building_pose([bid]), push_direction_for_angle(E, 60)
+    b0 = base["buildings"][bid]
+    for back in (spot, None):  # (None: a push that takes nothing along)
+        prj.push_pull_face(bid, spot, E, 1.0, checkpoint=False, base=base)
+        assert went(prj, was) == [(1, 0, 0)] * 2
+        sides = [] if back is None else wall_things.hung(prj, b0, base).on([("walls", b0.solid.face_at(back, E))])
+        hung = prj.hung_push(b0, sides, 1.0, direction=way, base=base)
+        prj._face_edit(bid, lambda s: push_solid_face(s, spot, E, 1.0, direction=way), checkpoint=False, base=base,
+                       hung=hung)
+        assert went(prj, was) == [(0, 0, 0) if back is None else tuple(np.round(way, 5).tolist()), (0, 0, 0)]
+
+
 @pytest.mark.parametrize("roof", [None, "gable"])
 def test_with_ctrl_the_door_is_in_the_new_wall(roof):
     prj = house(roof)
@@ -528,7 +561,7 @@ def test_typed_after_the_drag_and_undone(win, roof):
     was, steps = build(win, roof), len(win.project._undo)
     hold(win, -.5, -1.4)
     send(win, "_on_left_release", (6, -1.4, 3.4))
-    for text, d in (("1", 1), ("2.5", 2.5), ("-1", -1), ("-9", -7.79), ("1", 1)):  # (a minus turns it round)
+    for text, d in (("1", 1), ("2.5", 2.5), ("0", 0), ("-1", -1), ("-9", -7.79), ("1", 1)):  # (minus: turned round)
         win._cmd_submit(text)
         assert went(win.project, was) == [(0, -d, 0), (0, -d, 0), (0, 0, 0)]
         assert len(win.project._undo) == steps + 1 and whole(win.project).is_closed()

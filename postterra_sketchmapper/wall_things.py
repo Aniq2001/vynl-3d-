@@ -44,7 +44,7 @@ class Recess:
     crosses: bool  # over a line: some of it is in another part of the wall
 
 
-@dataclass
+@dataclass(eq=False)
 class Side:
     """What hangs on one face of a building."""
     n: np.ndarray  # the way the face looks
@@ -83,6 +83,7 @@ class Hung:
     """What hangs on the faces of a building."""
     sides: dict = field(default_factory=dict)  # {({(which solid, face)}: all to be pushed, moves_only): Side}
     filled: dict = field(default_factory=dict)  # {the doors: the building without their holes}
+    went: list = field(default_factory=list)  # the sides whose things the last push from here took along
 
     def on(self, faces) -> list:
         """The sides that go when *faces* are pushed."""
@@ -130,7 +131,7 @@ class Push:
         if abs(d) > abs(limit) + 1e-6:
             raise FaceError(limit_words(limit, d > 0))
         self.moves = moves(sides, d, copy, direction)
-        self._backs, self._again = [], []
+        self._hung, self._backs, self._again = hung, [], []
         self._steps = [(b, None)]  # [(the building, how its faces came from those of the one before)]: see put
         for side, v in self.moves:
             for r in side.recesses:
@@ -178,10 +179,12 @@ class Push:
         for (was, _how), (b, how) in zip(steps, steps[1:]):
             prj._put_building(was, b, paint, **({} if how is None else how(was, b)))
             paint = None
-        for side, v in self.moves:
+        going = [side for side, _v in self.moves]  # (the others that went with the push before stand where they were)
+        for side, v in [(side, 0.0) for side in self._hung.went if side not in going] + self.moves:
             a = np.eye(4)
             a[:3, 3] = v
             prj._apply_transform(side.pose, a)
+        self._hung.went = going
 
 
 def _same_numbers(was, b) -> dict:

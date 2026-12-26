@@ -120,7 +120,7 @@ class Hole:
             out = copy.copy(self)
             out._lay(n, n * float(n @ a), self.points)  # (one origin for all the holes in this plane)
             polys = [(name, f, out._face(solids[name], f)) for _d, name, f, _n in mine]
-            out.wall = [row for row in polys if row[2].distance(out.outline) < SAME]
+            out.wall = out._without_eaves([row for row in polys if row[2].distance(out.outline) < SAME])
             if not out.wall:
                 continue
             front = out._front()
@@ -129,6 +129,16 @@ class Hole:
                 out._line_up([p for _n, _f, p in out.wall])
                 return out
         return None
+
+    def _without_eaves(self, rows) -> list:
+        """*rows*, as in ``wall``, without what lies over the solid that the hole is in: the edge of a roof that the wall
+        was pushed up to is no part of the wall. (A gable's triangle stands on its wall.)"""
+        solids = {name: shapely.union_all([p for k, _f, p in rows if k == name], grid_size=GRID) for name, _f, _p in rows}
+        if len(solids) < 2:
+            return rows
+        mine = max(solids, key=lambda k: (round(_along(self.outline, solids[k].boundary), 3),
+                                          _no_openings(solids[k]).buffer(TOUCH).covers(self.middle)))
+        return [row for row in rows if row[0] == mine or _no_openings(solids[mine]).intersection(row[2]).area < SAME]
 
     def _line_up(self, shapes) -> None:
         """An edge of the hole that runs along a line of the *shapes* on its plane, or goes on from it, less than SAME
@@ -180,6 +190,7 @@ class Hole:
         """[(which solid, polygon on the wall, depth)] of the space the hole takes: none when the wall has no hole there,
         or one that isn't this door's (smaller, or part of a bigger one). For a hole :meth:`on_wall`."""
         wall = self._front()
+        solids = {name: solids[name] for name, _f, _p in self.wall}  # (the eaves of a free roof can be in front of it)
         backs, rooms = (self._behind(solids, sign) for sign in (1, -1))
         self._line_up([p for _d, _n, p in backs + rooms])
         backs = [r for r in backs if r[2].intersects(self.outline)]

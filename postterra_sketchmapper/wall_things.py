@@ -396,14 +396,15 @@ def _through(on: Hole, near: dict) -> float:
 
 def _clear(on: Hole, near: dict, o, way, sign: int) -> float:
     """How far the outline of the hole, put at *o*, can go along *way* (*sign* 1) or back along it (-1) before it meets
-    a face that looks against *way*: a wall in front of it, or the end of the wall behind it."""
+    a face that looks against *way*: a wall in front of it, or the end of the wall behind it. The roof counts only for a
+    hole that is in it: its eaves go with the wall under them, or the wall goes through them."""
     shape, best = on.outline.buffer(-SAME), np.inf
     if shape.is_empty:
         return best
     straight, into = way @ on.n > 1 - 1e-9, float(way @ on.n)
     x0, y0, x1, y1 = shape.bounds
     at = on.flat(np.asarray(o)[None])[0]
-    for s in near.values():
+    for s in [near[name] for name in {"walls", *(row[0] for row in on.wall)}]:
         looks = s.normals() @ way < -1e-6
         if straight:
             lo, hi = on._boxes(s)

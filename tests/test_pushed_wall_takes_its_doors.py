@@ -90,13 +90,18 @@ def test_the_doors_of_a_pushed_wall_go_with_it(d):
     assert went(prj, was)[0] == (0, -d, 0) and np.array_equal(prj.buildings[0].solid.vertices, s.vertices)
 
 
+def roofed(roof, locked=True, **kw):
+    prj = house("gable" if roof == "made by hand" else roof, locked=locked, **kw)
+    if roof == "made by hand":
+        prj.roof_face_edit(prj.buildings[0].id, lambda s: s)
+    return prj
+
+
 @pytest.mark.parametrize("roof, locked", [("gable", True), ("gable", False), ("hip", True), ("flat", False),
                                           ("made by hand", True), ("made by hand", False)])
 def test_under_every_roof(roof, locked):
     """The gable's wall goes with the triangle on it and the window there, which is in the roof."""
-    prj = house("gable" if roof == "made by hand" else roof, locked=locked)
-    if roof == "made by hand":
-        prj.roof_face_edit(prj.buildings[0].id, lambda s: s)
+    prj = roofed(roof, locked)
     south, east = put(prj, DOOR, (3, 0, 1.6)), [put(prj, WINDOW, (12, 4, 1.6), E)]
     if roof not in ("hip", "flat"):
         east.append(put(prj, "window_round", (12, 4, 4.3), E))
@@ -113,6 +118,42 @@ def test_under_every_roof(roof, locked):
             push(prj, d, (12, 2.6, 3.5), E)  # pressed on the triangle
             assert went(prj, was) == [(0, 0, 0)] + [(d, 0, 0)] * 2
             prj.undo()
+
+
+@pytest.mark.parametrize("copy", [False, True])
+@pytest.mark.parametrize("roof, locked", [("gable", True), ("gable", False), ("hip", True), ("hip", False),
+                                          ("pyramid", True), ("made by hand", True), ("made by hand", False)])
+def test_the_eaves_do_not_stop_a_window_close_under_them(roof, locked, copy):
+    prj = roofed(roof, locked)
+    was = {g: at(prj, g) for g in (put(prj, WINDOW, (3, 0, 2.4)), put(prj, DOOR, (9, 0, 1.6)))}  # 10 cm of wall over it
+    walls, eaves = prj.buildings[0].solid.volume(), prj.buildings[0].roof.solid.bounds[0][1]
+    push(prj, 2.0, (6, 0, 1), copy=copy)
+    b = prj.buildings[0]
+    assert went(prj, was) == [(0, -2, 0)] * 2 and b.solid.volume() == pytest.approx(walls + 2 * 12 * 3.2)
+    assert b.roof.solid.bounds[0][1] == pytest.approx(eaves - 2 if locked and roof != "made by hand" else eaves)
+    push(prj, -2.0, (6, -2, 1))
+    assert went(prj, was) == [(0, 0, 0)] * 2 and prj.buildings[0].solid.volume() == pytest.approx(walls)
+
+
+@pytest.mark.parametrize("up", [0.0, 0.1])  # (up to the wall's top)
+@pytest.mark.parametrize("roof", ["gable", "flat"])
+def test_a_wall_pushed_up_to_the_edge_of_a_roof_that_stays(roof, up):
+    """The edge of the roof lies over the window then: it is no part of the wall, and not in its hole."""
+    for first in (0.4, 0.45):
+        prj = house(roof, locked=False)
+        eaves = -prj.buildings[0].roof.solid.bounds[0][1]
+        window = put(prj, WINDOW, (3, 0, 2.4))
+        prj.move_items(*prj.group_items(window), 0.0, 0.0, up)
+        was, walls = {window: at(prj, window)}, prj.buildings[0].solid.volume()
+        first = eaves + first - 0.4
+        push(prj, first, (6, 0, 1))
+        for d, copy in ((1.0, False), (1.0, True), (-0.7, False)):
+            push(prj, d, (6, -first, 1), copy=copy)
+            assert went(prj, was) == [(0, round(-first - d, 5), 0)]
+            assert prj.buildings[0].solid.volume() == pytest.approx(walls + 12 * 3.2 * (first + d))
+            prj.undo()
+        prj.move_items(*prj.group_items(window), 3.0, 0.0, -1.0)
+        assert hole(prj, window) and prj.buildings[0].solid.volume() == pytest.approx(walls + 12 * 3.2 * first)
 
 
 def test_a_window_over_the_eaves_goes_with_its_wall():
@@ -212,14 +253,15 @@ def test_pushed_in_only_until_the_door_would_come_out_behind(roof):
     assert went(prj, was) == [(0, 7.59, 0)] and hole(prj, opposite)
 
 
-def test_pulled_out_only_until_the_wall_opposite_covers_the_door():
+@pytest.mark.parametrize("roof", [None, "hip", "flat"])
+def test_pulled_out_only_until_the_wall_opposite_covers_the_door(roof):
     yard = box(0, 0, 12, 8).difference(box(4, 0, 8, 5))
-    prj = house(shape=yard)
-    was = {g: at(prj, g) for g in (put(prj, DOOR, (4, 2, 1.6), E), put(prj, WINDOW, (6, 5, 1.6), S))}
+    prj = house(roof, shape=yard)
+    was = {g: at(prj, g) for g in (put(prj, DOOR, (4, 2, 1.6), E), put(prj, WINDOW, (6, 5, 2.4), S))}
     with pytest.raises(FaceError, match=r"Offset limited to 3\.99 m .*in front"):
-        prj.push_pull_face(prj.buildings[0].id, (4, 4, 2.9), E, 4.5)
-    push(prj, 1.0, (4, 4, 2.9), E)
-    push(prj, 2.0, (6, 5, 2.9), S)
+        prj.push_pull_face(prj.buildings[0].id, (4, 4, 1), E, 4.5)
+    push(prj, 1.0, (4, 4, 1), E)
+    push(prj, 2.0, (6, 5, 1), S)
     assert went(prj, was) == [(1, 0, 0), (0, -2, 0)]
 
 

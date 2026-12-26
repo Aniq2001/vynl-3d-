@@ -466,14 +466,22 @@ def on_walls(prj) -> dict:
 def sits_on(s, p, n, points) -> bool:
     """Does what sticks at *p*, looking the way *n*, sit on a face of solid *s*, or a little in or before it? *points*:
     of its body, some of which is on that face."""
-    looks = np.flatnonzero(s.normals() @ n > 0.99)
-    first = np.array([s.vertices[s.faces[f][0][0]] for f in looks]).reshape(-1, 3)
-    for f in looks[np.abs(np.einsum("ij,ij->i", p - first, s.normals()[looks])) <= IN_WALL]:
-        poly, o, u, v = s.polygon2d(int(f))
-        flat = np.column_stack([(points - o) @ u, (points - o) @ v])
-        if Polygon(poly.exterior).buffer(0.01).intersects(box(*flat.min(axis=0), *flat.max(axis=0))):
-            return True
-    return False
+    axes, first, low, high = s.kept("rims", lambda: _rims(s))
+    N = s.normals()
+    f = np.flatnonzero((N @ n > 0.99) & (np.abs(np.einsum("ij,ij->i", p - first, N)) <= IN_WALL))
+    flat = np.asarray(points, float) @ axes[f]
+    lo, hi = flat.min(axis=1), flat.max(axis=1)
+    by = np.flatnonzero(np.all((lo <= high[f] + 0.01) & (hi >= low[f] - 0.01), axis=1))
+    return any(Polygon(s.loop_points(f[k]) @ axes[f[k]]).buffer(0.01).intersects(box(*lo[k], *hi[k])) for k in by)
+
+
+def _rims(s) -> tuple:
+    """(the axes of each face of solid *s*, its first corner, its lowest and its highest corner in those axes)."""
+    axes = np.array([np.column_stack(face_axes(n)) for n in s.normals()]).reshape(-1, 3, 2)
+    rims = [s.loop_points(f) for f in range(len(s.faces))]
+    ends = [((rim @ a).min(axis=0), (rim @ a).max(axis=0)) for rim, a in zip(rims, axes)]
+    low, high = np.array(ends).reshape(-1, 2, 2).transpose(1, 0, 2)
+    return axes, np.array([rim[0] for rim in rims]).reshape(-1, 3), low, high
 
 
 # ---------------------------------------------------------------------------------------------- what is on a building
@@ -511,7 +519,7 @@ class _Seat:
     part: float  # how much of it, seen from the front, has faces of the building behind it
     off: float  # m: how far off the nearest of those is
     wall: float  # how much of that part has the nearest one right behind it: next to nothing where its hole is
-    hole: float  # how much of that part is over a hole
+    hole: float  # how much of it is over a hole in one of those
 
 
 class _Things:
@@ -592,7 +600,7 @@ class _Things:
         place, its doors with it) the thing that is number n of those on its own spot is on number n."""
         from . import designs, room_ops
 
-        rows = [s for s in seats if s.off <= ON_WALL or s.hole > 0.25]  # (the others are only near it)
+        rows = [s for s in seats if s.off <= ON_WALL or s.hole > 0.5]  # (the others are only near it)
         if not rows:
             return None
         rows = [s for s in rows if s.part >= max(r.part for r in rows) / 2]
@@ -651,8 +659,8 @@ class _Things:
             s = roofs.whole(prj.buildings[b])
             at, start, size, first, many, low, high = s.kept("rings", lambda s=s: _rings(s))
             N = s.normals()
-            off = np.abs(np.einsum("ij,ij->i", N, s.vertices[at[start[first]]])[:, None] - N @ p[near].T)
-            f, t = np.nonzero((N @ n[near].T > 0.99) & (off <= IN_WALL) & (N[:, 2:] <= LEVEL))
+            off = np.einsum("ij,ij->i", N, s.vertices[at[start[first]]])[:, None] - N @ p[near].T
+            f, t = np.nonzero((N @ n[near].T > 0.99) & (abs(off) <= IN_WALL) & (N[:, 2:] <= LEVEL))
             off, t = off[f, t], near[t]
             face, ring = np.repeat(np.arange(len(f)), many[f]), _runs(first[f], many[f])  # all outlines of those faces
             by = np.all((low[ring] <= hi[t[face]]) & (high[ring] >= lo[t[face]]), axis=1)
@@ -664,25 +672,31 @@ class _Things:
             return {}
         t, b, off, face, outer, size, P = (np.concatenate(row) for row in zip(*rows))
         thing = np.repeat(t[face], size)
-        over, parts = _parts_in(np.einsum("ij,ikj->ik", P - p[thing], self.axes[ks][thing]), size, spot[t[face]])
+        flat = np.einsum("ij,ikj->ik", P - p[thing], self.axes[ks][thing]) - spot[thing, 0]
+        flat /= np.ptp(spot, axis=1)[thing]  # (from here on what a thing covers is 0..1 by 0..1)
+        first = np.cumsum(size) - size
+        over, parts = _in_unit_box(flat, first, size)
         front = np.bincount(face[outer], over[outer], n_faces)  # of each face: how much of it is behind the thing
         holes = np.bincount(face[~outer], over[~outer], n_faces)  # and how much of that is holes
-        pair, seat = np.unique(np.column_stack([t, b]), axis=0, return_inverse=True)
-        seat, seen, most = seat.reshape(-1), front > 0, np.zeros((3, len(pair)))
-        most[2] = np.inf
-        for out, row in zip(most, (front, holes)):
-            np.maximum.at(out, seat, row)
-        np.minimum.at(most[2], seat[seen], off[seen])
-        part, hole, nearest = most
-        behind = np.bincount(seat, np.maximum(front - holes, 0) * (seen & (off <= nearest[seat] + ON_WALL)), len(pair))
-        whole = np.ptp(spot, axis=1).prod(axis=1)[pair[:, 0]]
-        for k in np.flatnonzero((part > 0) & (part < 0.999999 * whole) & (np.bincount(seat, seen, len(pair)) > 1)):
+        pair, seat = np.unique(t * len(self.boxes) + b, return_inverse=True)
+        t, b = np.divmod(pair, len(self.boxes))
+        seen, part, hole, nearest = front > 0, *np.zeros((2, len(pair))), np.full(len(pair), np.inf)
+        np.maximum.at(part, seat, front)
+        np.maximum.at(hole, seat, holes)
+        np.minimum.at(nearest, seat[seen], abs(off[seen]))
+        by = seen & (abs(off) <= nearest[seat] + ON_WALL)
+        wall = np.bincount(seat, np.maximum(front - holes, 0) * by, len(pair))
+        most = np.minimum(np.bincount(seat, front, len(pair)), 1.0)
+        part = np.where(np.bincount(t)[t] == 1, most, part)  # (near enough where there is one building only)
+        for k in np.flatnonzero(part < 0.999999 * most):  # it has several faces behind it
             part[k] = shapely.union_all(parts[outer & (over > 0) & (seat[face] == k)]).area
+        for k in np.flatnonzero((part > 0) & (nearest > ON_WALL) & (hole <= 0.5)).tolist():
+            mine = np.flatnonzero(seat[face] == k)
+            hole[k] = _gap([flat[i:i + n] for i, n in zip(first[mine], size[mine])], outer[mine], off[face[mine]])
         out = {}
-        for k in np.flatnonzero(part > 0.02 * whole).tolist():
-            i, b = pair[k].tolist()
-            out.setdefault(i, []).append(_Seat(prj.buildings[b].id, part[k] / whole[k], nearest[k], behind[k] / part[k],
-                                               hole[k] / part[k]))
+        for k in np.flatnonzero(part > 0.02).tolist():
+            out.setdefault(int(t[k]), []).append(
+                _Seat(prj.buildings[b[k]].id, part[k], nearest[k], wall[k] / part[k], hole[k]))
         return out
 
 
@@ -735,15 +749,14 @@ def _rings(s) -> tuple:
     return (at, start, size, np.cumsum(many) - many, many, np.minimum.reduceat(P, start), np.maximum.reduceat(P, start))
 
 
-def _parts_in(xy, size, spots) -> tuple:
-    """(how big, the shape) of the part of each outline within its own one of *spots* (lowest, highest corner). *xy*:
-    the corners of the outlines one after another, *size* of each."""
-    first = np.cumsum(size) - size
+def _in_unit_box(xy, first, size) -> tuple:
+    """(how big, the shape) of the part within 0..1 by 0..1 of each of the outlines that have the corners *xy*: *size*
+    of them from *first* on."""
     lo, hi = np.minimum.reduceat(xy, first), np.maximum.reduceat(xy, first)
     to = np.arange(1, len(xy) + 1)
     to[first + size - 1] = first
     area = np.abs(np.add.reduceat(xy[:, 0] * xy[to, 1] - xy[to, 0] * xy[:, 1], first)) / 2
-    a, b = np.maximum(lo, spots[:, 0]), np.minimum(hi, spots[:, 1])
+    a, b = np.maximum(lo, 0.0), np.minimum(hi, 1.0)
     out, parts = np.clip(b - a, 0, None).prod(axis=1), shapely.box(*a.T, *b.T)
     odd = np.flatnonzero((out > 0) & (area < 0.999999 * (hi - lo).prod(axis=1)))  # (else it is the box round it)
     if len(odd):
@@ -751,9 +764,23 @@ def _parts_in(xy, size, spots) -> tuple:
                                                       indices=np.repeat(np.arange(len(odd)), size[odd])))
         bad = ~shapely.is_valid(shapes)
         shapes[bad] = shapely.buffer(shapes[bad], 0)
-        parts[odd] = shapely.intersection(shapes, parts[odd])
+        parts[odd] = shapely.clip_by_rect(shapes, 0.0, 0.0, 1.0, 1.0)
         out[odd] = shapely.area(parts[odd])
     return out, parts
+
+
+def _gap(rings, outer, off) -> float:
+    """How much of 0..1 by 0..1 is an opening in a wall which :class:`_Seat` ``hole`` misses: one at the foot of the
+    wall, or in a wall made of pieces. *rings*: the outlines of faces (*outer*) and of holes in them, *off*: how far
+    off each is."""
+    best, planes = 0.0, np.round(off, 4)
+    for at in np.unique(planes):
+        faces, holes = ([Polygon(r).buffer(0) for r, o, z in zip(rings, outer, planes) if z == at and o == kind]
+                        for kind in (True, False))
+        wall = shapely.union_all(faces).difference(shapely.union_all(holes))
+        shut = wall.buffer(0.7, join_style="mitre").buffer(-0.7, join_style="mitre")  # (a gap as wide as the thing)
+        best = max(best, shut.difference(wall).intersection(box(0, 0, 1, 1)).area)
+    return best
 
 
 def hung(prj, bids, mids) -> list:

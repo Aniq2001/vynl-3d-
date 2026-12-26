@@ -391,6 +391,17 @@ def test_a_lamp_on_a_3d_model_before_the_window_of_a_house():
     assert on(prj, window, light) == [[0], []], "now it is on the model"
 
 
+@pytest.mark.parametrize("down", [0.0, 0.02])  # (0.02: its hole is open at the foot of the wall)
+def test_a_door_deep_in_its_hole_goes_with_the_house(prj, down):
+    b, door = prj.buildings[0], prj.things[0]
+    prj.move_items([], [model_of(prj, door)], 0, 0, -down)
+    for m in (prj.group(door), prj.model(model_of(prj, door))):
+        m.matrix = shift(0, 0.1) @ m.matrix  # (set back by hand)
+    was = where(prj, door)
+    prj.move_items([b.id], [], 0, -5.0)
+    assert went(was, where(prj, door), shift(0, -5))
+
+
 def test_a_window_deep_in_its_hole_goes_with_the_house_and_so_does_what_hangs_on_it(prj):
     b, window = prj.buildings[0], prj.things[1]
     for m in (prj.group(window), prj.model(model_of(prj, window))):
@@ -400,6 +411,67 @@ def test_a_window_deep_in_its_hole_goes_with_the_house_and_so_does_what_hangs_on
     was = where(prj, window, wreath)
     prj.move_items([b.id], [], 0, -5.0)
     assert went(was, where(prj, window, wreath), shift(0, -5))
+
+
+# ---------------------------------------------------------------------------------------------- found once
+def in_place(prj, gid, *d):
+    """A drag: the matrices themselves change."""
+    prj.group(gid).matrix[:3, 3] += d
+    prj.model(model_of(prj, gid)).matrix[:3, 3] += d
+
+
+def test_what_was_found_is_never_out_of_date(prj):
+    b, c = (x.id for x in prj.buildings)
+    door, window, side, light = prj.things
+    changes = [
+        lambda: in_place(prj, light, 0, 20, 0),
+        lambda: in_place(prj, light, 0, -20.3, 0),
+        lambda: in_place(prj, light, 0, .3, 0),
+        lambda: prj.move_items([c], [], 0, -14.05),
+        lambda: prj.undo(),
+        lambda: prj.redo(),
+        lambda: prj.undo(),
+        lambda: prj.move_items([], [model_of(prj, door)], 0, 20),
+        lambda: opening_fit.unglue(prj, [], [model_of(prj, window)]),
+        lambda: prj.undo(),
+        lambda: setattr(prj.group(side), "glue_axis", (0.0, 0.0, 0.0)),
+        lambda: setattr(prj.definition(prj.group(light).definition), "glue", "none"),
+        lambda: setattr(prj.definition(prj.group(light).definition), "glue", "any"),
+        lambda: prj.add_room((0.0, 0.0), (10.0, 6.0)),
+        lambda: prj.undo(),
+        lambda: prj.make_group([], [model_of(prj, window), model_of(prj, light)]),
+        lambda: prj.make_component([], [model_of(prj, window), model_of(prj, light)], "Set"),
+        lambda: prj.undo(),
+        lambda: prj.push_pull_face(b, (5.0, 6.0, 1.5), (0.0, 1.0, 0.0), 1.0),
+        lambda: prj.push_pull_face(b, (0.5, 0.0, 1.5), S, 0.3),
+        lambda: prj.set_roof(b, RoofSpec("gable", pitch=30.0)),
+        lambda: prj.scale_items([b], [], 1.2),
+        lambda: prj.remove_items([], [model_of(prj, window)], holes=True),
+        lambda: prj.remove_items([b], []),
+        lambda: prj.undo(),
+        lambda: prj.new_scene(),
+    ]
+    seen = set()
+    for k, change in enumerate(changes):
+        change()
+        ids = [x.id for x in prj.buildings]
+        kept = [opening_fit.on_buildings(prj, [i]) for i in ids]
+        prj._things_kept = None
+        assert kept == [opening_fit.on_buildings(prj, [i]) for i in ids], f"change {k}"
+        seen.add(str(kept))
+    assert len(seen) > 6
+
+
+def test_one_search_is_enough_for_one_action(prj, monkeypatch):
+    b, done = prj.buildings[0], []
+    seats = opening_fit._Things._seats
+    monkeypatch.setattr(opening_fit._Things, "_seats", lambda *a: done.append(1) or seats(*a))
+    snapshot_selection(prj, [b.id], [])
+    prj.item_pose([b.id], [])
+    prj.move_items([b.id], [], 5.0, 0.0)
+    assert len(done) == 1
+    prj.item_pose([b.id], [])
+    assert len(done) == 2, "the design changed"
 
 
 # ---------------------------------------------------------------------------------------------- locked, hidden, grouped

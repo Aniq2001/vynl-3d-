@@ -4628,7 +4628,7 @@ class Project(GroupOps):
         mine = [i for i, st in enumerate(self.stickers)
                 if (st.building_id is not None and st.building_id in bids)
                 or (st.model_id is not None and st.model_id in mids)]
-        gids = self.groups_within(bids, mids)
+        gids = self.groups_within(bids, mids, picked)
         return {"buildings": {b.id: replace(b) for b in self.buildings if b.id in bids},
                 "models": {m.id: np.array(m.matrix, float) for m in self.models if m.id in mids},
                 "along": along,  # those of them that only go with a building: sizes and middles are without them
@@ -4827,8 +4827,8 @@ class Project(GroupOps):
     def _copy_with(self, bids, mids, transforms, holes: bool = True) -> tuple:
         """One copy of the items (with stickers and building materials) per transform, in one undo step. With *holes*,
         copies of doors and windows in a wall get holes of their own (door_holes.py)."""
-        bids, mids = self._selection(bids, mids)
-        mids = self._with_attached(bids, mids)  # copies of a building get copies of what was made on it
+        bids, picked = self._selection(bids, mids)
+        mids = self._with_attached(bids, picked)  # copies of a building get copies of what was made on it
         if not transforms:
             return [], []
         src_b = [b for b in self.buildings if b.id in bids]
@@ -4836,7 +4836,7 @@ class Project(GroupOps):
         src_st = [st for st in self.stickers
                   if (st.building_id is not None and st.building_id in bids)
                   or (st.model_id is not None and st.model_id in mids)]
-        full, owners = self.groups_within(bids, mids), self._owner_maps()
+        full, owners = self.groups_within(bids, mids, picked), self._owner_maps()
         had = {g.id for g in self.groups}
         self.checkpoint()
         next_b = max((b.id for b in self.buildings), default=0) + 1

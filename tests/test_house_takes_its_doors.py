@@ -664,6 +664,47 @@ def test_doors_in_a_group_and_a_house_in_a_component(prj):
     assert np.allclose(prj.building(b.id).polygon.bounds, (5, 0, 15, 6))
 
 
+def test_a_house_alone_with_its_doors_in_an_open_group_is_not_the_whole_group(prj):
+    b, things = prj.buildings[0].id, prj.things
+    mids = [model_of(prj, g) for g in things]
+    group = prj.make_group([b], mids, "All")
+    was, all_was = where(prj, *things), group.matrix.copy()
+    prj.move_items([b], [], 5.0, 0.0)  # (as in the open group: only the house is picked)
+    assert went(was, where(prj, *things), shift(5)) and np.allclose(prj.group(group.id).matrix, all_was)
+    new_b, new_m = prj.copy_items([b], [], 0.0, 40.0)
+    assert len(new_m) == 4 and new_b[0] in prj.group(group.id).buildings
+    prj.undo()
+    assert [g.definition != "" for g in snapshot_selection(prj, [b], [])["groups"]] == [True] * 4
+    prj.copy_items([b], mids, 0.0, 80.0)  # (the group itself is picked)
+    assert len([g for g in prj.groups if not g.is_component]) == 2
+    prj.move_items([b], mids, 5.0, 0.0)
+    assert np.allclose(prj.group(group.id).matrix, shift(5) @ all_was)
+
+
+@pytest.mark.parametrize("do", ["moved", "copied"])
+def test_the_other_copy_of_a_component_follows_the_house_in_the_open_one(win, do):  # noqa: F811
+    prj = win.project
+    b = prj.add_building(box(0, 0, 10, 6), 3.0, base_z=0.0).id
+    door = put(prj, "door_panel", 2.0, k=len(prj.buildings) - 1)
+    prj.make_component([b], [model_of(prj, door)], "House")
+    (c,), new = prj.copy_items([b], [m.id for m in prj.models], 0.0, 40.0)
+    group = next(g for g in prj.groups if g.definition == "House" and b in g.buildings)
+    win._after_model_change(select=[])
+    assert win.open_group(group.id)
+    win._set_selection({b}, set())
+    n = len(prj.buildings)
+    if do == "moved":
+        prj.move_items([b], [], 3.0, 0.0)
+    else:
+        prj.copy_items([b], [], 12.0, 0.0)
+    win._after_model_change()
+    copies = [g for g in prj.groups if g.definition == "House"]
+    assert len(copies) == 2 and len(prj.buildings) == (n if do == "moved" else n + 2)
+    x = [sorted(prj.building(i).polygon.bounds[0] for i in prj.group_items(g.id)[0]) for g in copies]
+    assert np.allclose(x, [[3.0]] * 2 if do == "moved" else [[0.0, 12.0]] * 2)
+    assert [len(prj.group_items(g.id)[1]) for g in copies] == ([1, 1] if do == "moved" else [2, 2])
+
+
 def test_a_part_of_another_component_is_not_torn_out_of_it(prj):
     b, window = prj.buildings[0], prj.things[1]
     chair = lamp(prj, (3.0, -4.0, 0.0), glue="none")

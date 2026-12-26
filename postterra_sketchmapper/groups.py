@@ -225,13 +225,16 @@ class GroupOps:
         k = chain.index(int(context))
         return chain[k - 1] if k > 0 else None
 
-    def groups_within(self, bids, mids) -> list:
-        """Ids of the groups all of whose (non-empty) contents are among the items, outer ones first."""
+    def groups_within(self, bids, mids, picked=None) -> list:
+        """Ids of the groups all of whose (non-empty) contents are among the items, outer ones first. *picked*: those of
+        *mids* that were chosen themselves. The others only go along: a group with something chosen in it is not chosen
+        as a whole because of them (a house alone with its doors in an open group)."""
         bids, mids = set(bids or ()), set(mids or ())
         out = []
         for g in self.groups:
             gb, gm = self.group_items(g.id)
-            if (gb or gm) and gb <= bids and gm <= mids:
+            if (gb or gm) and gb <= bids and gm <= mids and (
+                    picked is None or gm <= picked or not (gb or gm & picked)):
                 out.append(g.id)
         depth = {gid: len(self.group_chain(gid)) for gid in out}
         return sorted(out, key=lambda gid: depth[gid])

@@ -266,8 +266,7 @@ def _found(prj, b) -> Hung:
         held[0].update(bids - locked[0])
         held[1].update(mids - locked[1])
     if loose:  # what goes with the building because it sits on it goes with the face it sits on
-        others = {m.id for m in prj.models}.difference(*(mids for *_g, mids in loose))
-        here = opening_fit.on_buildings(prj, {b.id}, others)
+        here = opening_fit.on_buildings(prj, {b.id})
         for g, n, bids, mids in loose:
             if mids and mids <= here:
                 home = _on(_sits_on(near, g.matrix[:3, 3] - shift, n, prj._items_points(bids, mids) - shift))

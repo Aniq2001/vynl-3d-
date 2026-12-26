@@ -983,6 +983,7 @@ class Project(GroupOps):
         self.building_mesh: BuildingMesh | None = None
         self.models: list[ModelObject] = []  # imported 3D models
         self.groups: list[Group] = []  # groups and component copies (groups.py)
+        self._things_kept = None  # the doors, lamps ... found on the buildings (opening_fit.on_buildings)
         self.definitions: list[ComponentDef] = []  # components: what their copies share
         self.layers: list[Layer] = [Layer(DEFAULT_LAYER)]  # always includes "0"
         self.current_layer: str = DEFAULT_LAYER  # where new buildings and models go
@@ -1336,6 +1337,7 @@ class Project(GroupOps):
         self.compact = None
         self.models = []
         self.groups = []
+        self._things_kept = None
         self.definitions = []
         self.layers = [Layer(DEFAULT_LAYER)]
         self.current_layer = DEFAULT_LAYER
@@ -1801,7 +1803,7 @@ class Project(GroupOps):
         windows and lamps on their walls (opening_fit.on_buildings)."""
         bids = set(bids)
         out = set(mids) | {m for m, b in self.attached.items() if b in bids and self.model(m) is not None}
-        return out | opening_fit.on_buildings(self, bids, out) if doors and bids else out
+        return out | opening_fit.on_buildings(self, bids) if doors and bids else out
 
     def _prune_links(self, buildings_replaced: bool = False):
         """Links (attached models, owned dimensions) to things no longer in the design go: ids come back for new

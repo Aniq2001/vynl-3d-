@@ -7,8 +7,8 @@ import pytest
 from shapely.affinity import rotate, translate
 from shapely.geometry import box
 
-from postterra_sketchmapper import copy_rows, designs as ds, opening_fit, overlap, quick_ops, smart_automation, solid
-from postterra_sketchmapper import solid_ops
+from postterra_sketchmapper import copy_rows, designs as ds, opening_fit, overlap, quick_ops, room_ops
+from postterra_sketchmapper import smart_automation, solid, solid_ops
 from postterra_sketchmapper.loaders import MeshPart
 from postterra_sketchmapper.project import Project, _solid_of
 from postterra_sketchmapper.roofs import RoofSpec, whole
@@ -318,6 +318,88 @@ def test_what_was_let_go_or_never_stuck_stays(prj):
     prj.move_items([b.id], [], 5.0, 0.0)
     assert went(was, where(prj, door, loose, ground), np.eye(4))
     assert on(prj, *prj.things[1:]) == [[0]] * 3
+
+
+# ---------------------------------------------------------------------------------------------- not on a building
+def room(prj, a=(0, 0), b=(10, 6)):
+    """A room with a door and a window of its own in its walls."""
+    rid = prj.add_room(a, b)[0].id
+    return [room_ops.place_in_room_wall(prj, key, rid, k, 2.0)[0].id
+            for key, k in (("door_panel", 0), ("window_casement", 1))]
+
+
+def block_model(prj, p, height=3.0):
+    """A block that is an imported 3D model."""
+    v, f, _ = solid.Solid.from_prism(p, 0, height).triangles()
+    return prj._add_geo_model("House", [MeshPart(vertices=v, faces=f, color=(9, 9, 9), name="House")], "x").id
+
+
+def stay_when_it_goes(prj, bid, *gids):
+    """Do the things stay where they are when the building is moved, copied, cut and deleted?"""
+    was, n = where(prj, *gids), len(prj.models)
+    prj.move_items([bid], [], 20.0, 0.0)
+    ok = went(was, where(prj, *gids), np.eye(4))
+    prj.undo()
+    ok &= not prj.copy_items([bid], [], 40.0, 0.0)[1] and not snapshot_selection(prj, [bid], [])["models"]
+    prj.undo()
+    prj.remove_items([bid], [], holes=True)
+    ok &= len(prj.models) == n and went(was, where(prj, *gids), np.eye(4))
+    prj.undo()
+    return bool(ok)
+
+
+@pytest.mark.parametrize("cupboard", [box(2.4, 0.075, 3.6, 0.675), box(1.4, 0.075, 2.6, 0.675), box(2.4, 0.3, 3.6, 0.9),
+                                      box(0, 0, 10, 6), box(-.075, -.075, 10.075, 6.075), box(-.3, -.3, 10.3, 6.3)])
+def test_the_doors_of_a_room_are_not_those_of_a_block_by_its_wall(cupboard):
+    prj = scene(cupboard, height=2.6)
+    things = room(prj)
+    if cupboard.bounds[1] != -0.075:  # (else the lamp is on the block just as much)
+        things.append(lamp(prj, (5.0, -0.075, 2.0)))
+    assert on(prj, *things) == [[]] * len(things)
+    assert stay_when_it_goes(prj, prj.buildings[0].id, *things)
+
+
+@pytest.mark.parametrize("inside", [0.0, 0.075, 0.2])  # (0.075: flush with the walls of the house)
+def test_a_house_with_a_room_in_it_has_its_doors(prj, inside):
+    prj.add_room((inside, inside), (10 - inside, 6 - inside))
+    assert on(prj, *prj.things) == [[0]] * 4
+
+
+def test_the_wall_of_a_block_round_a_room_is_pushed_without_the_doors_of_the_room():
+    prj = scene(box(-.075, -.075, 10.075, 6.075))
+    door, _window = room(prj)
+    was, bid = where(prj, door), prj.buildings[0].id
+    prj.push_pull_face(bid, (8.0, -.075, 1.5), S, 1.0)
+    assert prj.building(bid).polygon.bounds[1] == pytest.approx(-1.075)
+    assert went(was, where(prj, door), np.eye(4)) and len(room_ops.room_openings(prj, prj.rooms[0])) == 2
+
+
+def test_a_lamp_on_a_3d_model_is_not_on_the_block_behind_it():
+    prj = scene(box(.3, .3, 9.7, 5.7))
+    block_model(prj, box(0, 0, 10, 6))
+    light = lamp(prj, (5.0, 0.0, 2.0), size=.4)
+    assert on(prj, light) == [[]]
+    assert stay_when_it_goes(prj, prj.buildings[0].id, light)
+
+
+def test_a_lamp_on_a_3d_model_before_the_window_of_a_house():
+    prj = scene(box(0, .2, 10, 6))
+    window = put(prj, x=5.0)
+    light = lamp(prj, (5.0, 0.0, 1.6))  # in the air, where the house has a hole
+    assert on(prj, window, light) == [[0], [0]]
+    block_model(prj, box(3, 0, 7, .15))
+    assert on(prj, window, light) == [[0], []], "now it is on the model"
+
+
+def test_a_window_deep_in_its_hole_goes_with_the_house_and_so_does_what_hangs_on_it(prj):
+    b, window = prj.buildings[0], prj.things[1]
+    for m in (prj.group(window), prj.model(model_of(prj, window))):
+        m.matrix = shift(0, 0.05) @ m.matrix  # (set back in its hole by hand)
+    wreath, bare = lamp(prj, (7.0, 0.06, 1.8)), lamp(prj, (5.0, -0.06, 1.8))
+    assert on(prj, window, wreath, bare) == [[0], [0], []], "nothing holds the last one"
+    was = where(prj, window, wreath)
+    prj.move_items([b.id], [], 0, -5.0)
+    assert went(was, where(prj, window, wreath), shift(0, -5))
 
 
 # ---------------------------------------------------------------------------------------------- locked, hidden, grouped

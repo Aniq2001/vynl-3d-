@@ -24,7 +24,7 @@ import numpy as np
 import shapely
 from shapely.geometry import Point, Polygon
 
-from . import opening_fit
+from . import opening_fit, room_ops
 from .door_holes import Door, Walls, _doors, _same_parts
 from .solid import FaceError, Solid
 from .wall_hole import EDGE, FLUSH, LOOKS, SAME, TOUCH, Hole, _along, _no_openings, _shared_out, tried
@@ -245,6 +245,8 @@ def _found(prj, b) -> Hung:
             continue
         if g.id in doors:
             home, recess = _door_at(doors[g.id], near, shift)
+            if recess is None and room_ops.stands_in_a_room(prj, g):
+                continue  # its hole is in the wall of a room that stands by this one
         else:
             n, recess = _looks(prj, g), None
             home = None if n is None else _on(_face_at(near, _middle(prj, g, bids, mids) - shift, n))

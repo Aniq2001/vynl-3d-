@@ -389,6 +389,36 @@ def test_a_skylight_on_a_flat_slope_goes_with_the_house(kind, pitch):
     assert prj.group(light) is None
 
 
+@pytest.mark.parametrize("windows", [0, 1])  # (0: its walls are a plain block)
+def test_flipped_upside_down_the_roof_turns_with_what_sits_on_it(windows):
+    prj = scene()
+    b = prj.buildings[0].id
+    prj.set_roof(b, RoofSpec("gable", pitch=30.0, overhang=0.3))
+    things = [lamp(prj, *slope(prj, b), size=.6)] + [put(prj) for _ in range(windows)]
+    was, before = where(prj, *things), whole(prj.building(b))
+    lo, hi = before.bounds
+    over = np.diag([1.0, 1.0, -1.0, 1.0])
+    over[2, 3] = lo[2] + hi[2]  # about its middle
+    assert quick_ops.flip_z(prj, [b], []) == 1
+    now = whole(prj.building(b))
+    assert went(was, where(prj, *things), over) and now.is_closed()
+    assert np.allclose(now.bounds, before.bounds) and now.volume() == pytest.approx(before.volume(), abs=1e-6)
+    assert on(prj, *things) == [[0]] * len(things)
+    quick_ops.flip_z(prj, [b], [])
+    again = prj.building(b)
+    assert went(was, where(prj, *things), np.eye(4)) and np.allclose(whole(again).vertices, before.vertices)
+    assert (again.base_z, again.roof_z, again.top_z) == pytest.approx((0.0, 3.0, hi[2]))
+
+
+def test_a_skylight_that_is_deep_in_the_roof_goes_with_the_house_too():
+    prj = scene()
+    b = prj.buildings[0].id
+    prj.set_roof(b, RoofSpec("gable", pitch=35.0, overhang=0.3))
+    p, n = slope(prj, b)
+    sunk, above = (lamp(prj, p + d * n, n, size=.6) for d in (-0.2, 0.2))
+    assert on(prj, sunk, above) == [[0], []], "a roof is made thicker; the other one is in the air"
+
+
 def test_what_stands_on_a_level_floor_does_not():
     prj = scene(box(0, 0, 10, 6), box(20, 0, 30, 6))
     b, c = (x.id for x in prj.buildings)
@@ -454,8 +484,12 @@ def test_the_wall_of_a_block_round_a_room_is_pushed_without_the_doors_of_the_roo
     assert went(was, where(prj, door), np.eye(4)) and len(room_ops.room_openings(prj, prj.rooms[0])) == 2
 
 
-def test_a_lamp_on_a_3d_model_is_not_on_the_block_behind_it():
-    prj = scene(box(.3, .3, 9.7, 5.7))
+@pytest.mark.parametrize("big", [False, True])  # (True: the model has too many triangles to look at them all)
+@pytest.mark.parametrize("block", [box(.3, .3, 9.7, 5.7), box(-.3, -.3, 10.3, 6.3)])
+def test_a_lamp_on_a_3d_model_is_not_on_the_block_behind_it_or_round_it(block, big, monkeypatch):
+    prj = scene(block)
+    if big:
+        monkeypatch.setattr(opening_fit, "MANY", 5)
     block_model(prj, box(0, 0, 10, 6))
     light = lamp(prj, (5.0, 0.0, 2.0), size=.4)
     assert on(prj, light) == [[]]

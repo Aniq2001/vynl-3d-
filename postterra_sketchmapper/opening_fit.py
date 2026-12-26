@@ -518,6 +518,7 @@ class _Seat:
     off: float  # m: how far off the nearest of those is
     wall: float  # how much of that part has the nearest one right behind it: next to nothing where its hole is
     hole: float  # how much of it is over a hole in one of those
+    inside: bool  # one of those covers it: a roof that was made thicker, say
 
 
 class _Things:
@@ -598,7 +599,7 @@ class _Things:
         place, its doors with it) the thing that is number n of those on its own spot is on number n."""
         from . import designs, room_ops
 
-        rows = [s for s in seats if s.off <= ON_WALL or s.hole > 0.5]  # (the others are only near it)
+        rows = [s for s in seats if s.off <= ON_WALL or s.hole > 0.5 or s.inside]  # (the others are only near it)
         if not rows:
             return None
         rows = [s for s in rows if s.part >= max(r.part for r in rows) / 2]
@@ -611,19 +612,19 @@ class _Things:
             number = sorted(c.id for c in same if c.definition == g.definition).index(g.id)
         home = rows[min(number, len(rows) - 1)]
         if home.off > ON_WALL or (home.wall > 0.9 and designs.opening_of(prj.definition(g.definition).attributes)):
-            # it is in the air there, or a door without a hole
+            # it is on no face there, or a door without a hole
             if room_ops.in_walls(self.walls, self.at[k, :3, 3], self.n[k]).any():
                 return None
-            if home.off > ON_WALL and self._on_a_model(prj, k):
+            if home.off > ON_WALL and self._on_a_model(prj, k, home.hole <= 0.5):
                 return None
         a = self.around.get(g.parent)
         while a is not None and not (a.definition and home.bid not in self.items(a)[0]):
             a = self.around.get(a.parent)
         return home.bid if a is None else None  # (else it is a part of another component, which goes as a whole)
 
-    def _on_a_model(self, prj, k: int) -> bool:
+    def _on_a_model(self, prj, k: int, big: bool) -> bool:
         """Is a face of a 3D model right behind the middle of thing *k*? (Not one of the things: what hangs on a door
-        goes with the house as the door does. Parts of more than MANY triangles are not looked at.)"""
+        goes with the house as the door does. Parts of more than MANY triangles are not looked at: *big* it is then.)"""
         if self.others is None:
             rows = [m for m in prj.models if m.id not in self.stuck and m.id not in prj.attached]
             self.others = rows, np.array([m.bounds() for m in rows]).reshape(-1, 2, 3)
@@ -632,13 +633,16 @@ class _Things:
         by = np.all((boxes[:, 0] - ON_WALL <= q) & (q <= boxes[:, 1] + ON_WALL), axis=1)
         for m in (models[i] for i in np.flatnonzero(by)):
             for p in m.parts:
-                if len(p.faces) <= MANY:
-                    V, F = m._to_world(p.vertices) - q, np.asarray(p.faces)
-                    T = (V @ self.axes[k].T)[F[(np.abs(V @ self.n[k]) <= ON_WALL)[F].all(axis=1)]]
-                    N = np.roll(T, -1, axis=1)
-                    side = T[..., 0] * N[..., 1] - T[..., 1] * N[..., 0]
-                    if np.any((np.all(side >= 0, axis=1) | np.all(side <= 0, axis=1)) & np.any(side != 0, axis=1)):
+                if len(p.faces) > MANY:
+                    if big:
                         return True
+                    continue
+                V, F = m._to_world(p.vertices) - q, np.asarray(p.faces)
+                T = (V @ self.axes[k].T)[F[(np.abs(V @ self.n[k]) <= ON_WALL)[F].all(axis=1)]]
+                N = np.roll(T, -1, axis=1)
+                side = T[..., 0] * N[..., 1] - T[..., 1] * N[..., 0]
+                if np.any((np.all(side >= 0, axis=1) | np.all(side <= 0, axis=1)) & np.any(side != 0, axis=1)):
+                    return True
         return False
 
     def _seats(self, prj, ks) -> dict:
@@ -692,10 +696,11 @@ class _Things:
         for k in np.flatnonzero((part > 0) & (nearest > ON_WALL) & (hole <= 0.5)).tolist():
             mine = np.flatnonzero(seat[face] == k)
             hole[k] = _gap([flat[i:i + n] for i, n in zip(first[mine], size[mine])], outer[mine], off[face[mine]])
+        inside = np.bincount(seat, (front - holes > 0.5) & (off > ON_WALL), len(pair)) > 0
         out = {}
         for k in np.flatnonzero(part > 0.02).tolist():
             out.setdefault(int(t[k]), []).append(
-                _Seat(prj.buildings[b[k]].id, part[k], nearest[k], wall[k] / part[k], hole[k]))
+                _Seat(prj.buildings[b[k]].id, part[k], nearest[k], wall[k] / part[k], hole[k], inside[k]))
         return out
 
 

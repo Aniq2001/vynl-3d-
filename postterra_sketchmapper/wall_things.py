@@ -22,11 +22,11 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 import shapely
-from shapely.geometry import Point, Polygon
+from shapely.geometry import Point, Polygon, box
 
 from . import opening_fit
 from .door_holes import Door, Walls, _doors, _same_parts
-from .solid import FaceError, Solid
+from .solid import FaceError, Solid, face_axes
 from .wall_hole import EDGE, FLUSH, LOOKS, SAME, TOUCH, Hole, _along, _no_openings, _shared_out, tried
 
 BAND = 0.35  # m: a band no wider than this round a door is a surround, not a part of the wall
@@ -232,8 +232,8 @@ def _found(prj, b) -> Hung:
     walls = Walls()
     shift, near = walls.of(b)
     lo, hi = (np.array([f(s.vertices, axis=0) for s in near.values()]) for f in (np.min, np.max))
-    lo, hi = lo.min(axis=0) + shift - FLUSH, hi.max(axis=0) + shift + FLUSH
-    out, items = {}, {}
+    lo, hi = lo.min(axis=0) + shift - opening_fit.IN_WALL, hi.max(axis=0) + shift + opening_fit.IN_WALL
+    out, items, loose = {}, {}, []
 
     def side(home) -> Side:
         name, f = min(home[0])  # (a surround and the wall round it look the same way)
@@ -254,6 +254,8 @@ def _found(prj, b) -> Hung:
         else:
             n, recess = _looks(prj, g), None
             home = None if n is None else _on(_face_at(near, _middle(prj, g, bids, mids) - shift, n))
+            if home is None and n is not None:
+                loose.append((g, n, bids, mids))
         if home is None:
             continue
         if recess is not None:
@@ -261,6 +263,15 @@ def _found(prj, b) -> Hung:
         held = items.setdefault(home, (set(), set()))
         held[0].update(bids - locked[0])
         held[1].update(mids - locked[1])
+    if loose:  # what goes with the building because it sits on it goes with the face it sits on
+        others = {m.id for m in prj.models}.difference(*(mids for *_g, mids in loose))
+        here = opening_fit.on_buildings(prj, {b.id}, others)
+        for g, n, bids, mids in loose:
+            if mids and mids <= here:
+                home = _on(_sits_on(near, g.matrix[:3, 3] - shift, n, prj._items_points(bids, mids) - shift))
+                if home is not None:
+                    held = items.setdefault(home, (set(), set()))
+                    held[1].update(mids - locked[1])
     for home, (bids, mids) in items.items():
         side(home).pose = prj.item_pose(bids, mids, holes=False)
     for i, st in enumerate(prj.stickers):
@@ -297,6 +308,27 @@ def _face_at(near: dict, p, n) -> tuple | None:
                 if Polygon(poly.exterior).buffer(SAME).covers(Point(float((p - o) @ u), float((p - o) @ v))):
                     return name, int(f)
     return None
+
+
+def _sits_on(near: dict, p, n, body) -> tuple | None:
+    """(which solid, face) that a thing at *p* that looks the way *n* sits on when its middle is on none, at the top of
+    a wall or over its corner: the nearest that some of its *body* is in front of, and then the one with most of it."""
+    axes = np.array(face_axes(n)).T
+    flat = np.vstack([body - p, np.zeros(3)]) @ axes
+    lo, hi = flat.min(axis=0), flat.max(axis=0)
+    spot, rows = box(*lo, *hi), []
+    for name, s in near.items():
+        N = s.normals()
+        for f in np.flatnonzero(N @ n > 0.99):
+            ring = s.vertices[s.faces[f][0]] - p
+            off, q = abs(float(ring[0] @ N[f])), ring @ axes
+            if off <= opening_fit.IN_WALL and np.all((q.min(axis=0) < hi) & (q.max(axis=0) > lo)):
+                rows.append((off, Polygon(q).buffer(0).intersection(spot).area, name, int(f)))
+    rows = [r for r in rows if r[1] > 0.02 * spot.area]
+    if not rows:
+        return None
+    least = min(r[0] for r in rows) + opening_fit.ON_WALL
+    return max((r for r in rows if r[0] <= least), key=lambda r: r[1])[2:]
 
 
 def _on(*faces, moves_only: bool = False) -> tuple | None:

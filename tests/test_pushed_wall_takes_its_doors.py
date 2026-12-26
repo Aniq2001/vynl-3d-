@@ -508,6 +508,34 @@ def test_stickers_and_balconies_go_and_locked_doors_stay():
         assert went(prj, was) == [(0, 0, 0)] * 4
 
 
+@pytest.mark.parametrize("roof", [None, "gable", "hip"])
+def test_what_belongs_at_the_top_of_a_wall_goes_with_it(roof):
+    """A parapet, a cornice, a sign: its middle is over the wall, or past the corner, and it goes with the house."""
+    prj = house(roof, h=4.0)
+    bid, keys = prj.buildings[0].id, ["cn_art_deco_parapet", "cn_pediment", "ac_unit"]
+    if roof is None:
+        keys = [d.key for d in ds.DESIGNS if d.place == "facade"]
+    top = [ds.place_on_wall(prj, key, bid, (6, 0, 3.8), S)[0].id for key in keys]
+    side = [ds.place_on_wall(prj, "ac_unit", bid, p, S)[0].id for p in ((12, 0, 2), (0, 0, 2))]
+    other = ds.place_on_wall(prj, "cn_pediment", bid, (12, 4, 3.8), E)[0].id
+    was = {g: at(prj, g) for g in (*top, *side, other)}
+    for d in (1.0, -1.0):
+        prj.push_pull_face(bid, AT, S, d)
+        assert [key for key, way in zip([*keys, "right", "left"], went(prj, was)) if way != (0, -d, 0)] == []
+        assert went(prj, was)[-1] == (0, 0, 0) and whole(prj).is_closed()
+        prj.undo()
+
+
+def test_what_is_mostly_on_the_higher_house_next_door_stays_there():
+    prj = house(h=4.0)
+    bid, next_door = prj.buildings[0].id, prj.add_building(box(12, 0, 20, 8), 7.0, base_z=0.0).id
+    signs = [ds.place_on_wall(prj, "cn_pediment", home, p, S)[0].id  # (3 m wide)
+             for home, p in ((next_door, (12.4, 0, 3.8)), (next_door, (12.6, 0, 5)), (bid, (2, 0, 3.8)))]
+    was = {g: at(prj, g) for g in signs}
+    prj.push_pull_face(bid, AT, S, 1.0)
+    assert went(prj, was) == [(0, 0, 0), (0, 0, 0), (0, -1, 0)]
+
+
 # ---------------------------------------------------------------------------------------------- with the mouse
 UP = (6.0, 0.0, 3.4)  # on the south wall, above its doors
 

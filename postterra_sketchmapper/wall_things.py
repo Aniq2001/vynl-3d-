@@ -42,6 +42,7 @@ class Recess:
     walls: bool  # all of it in the walls, none in the roof piece
     back: np.ndarray | None  # its corners behind the wall's face, which can simply move; None: they can't
     crosses: bool  # over a line: some of it is in another part of the wall
+    front: float = 0.0  # how far its surround stands out of the wall
 
 
 @dataclass(eq=False)
@@ -49,6 +50,7 @@ class Side:
     """What hangs on one face of a building."""
     n: np.ndarray  # the way the face looks
     moves_only: bool  # doors in a surround: not for Ctrl's new sides or an angled push
+    solid: str  # the one that the face is of: "walls" or "roof"
     near: dict  # the solids of the building, near the origin
     recesses: list = field(default_factory=list)
     pose: dict = field(default_factory=dict)  # Project.item_pose of the things, where they were
@@ -56,15 +58,16 @@ class Side:
 
     def reach(self, way=None) -> tuple:
         """(how far in, below 0; how far out) the face can go along *way* (its normal when None): until the hole of a
-        door in it would come out on the other side of the wall, or a wall in front would cover it."""
+        door in it would come out on the other side of the wall, or a wall in front would cover it. (An angled push
+        moves that face alone, into or out of the roof on the wall.)"""
         key = None if way is None else tuple(way)
         if key not in self.room:
+            near = self.near if way is None else {self.solid: self.near[self.solid]}
             way = self.n if way is None else way
             back = out = np.inf
             for r in self.recesses:
-                back = min(back, r.deep if r.through else
-                           _clear(r.on, self.near, r.on.o - r.deep * r.on.n, way, -1))
-                out = min(out, _clear(r.on, self.near, r.on.o, way, 1))
+                back = min(back, r.deep if r.through else _clear(r.on, near, r.on.o - r.deep * r.on.n, way, -1))
+                out = min(out, _clear(r.on, near, r.on.o + r.front * r.on.n, way, 1))
             self.room[key] = (min(EDGE - back, 0.0), max(out - EDGE, 0.0))
         return self.room[key]
 
@@ -109,10 +112,10 @@ def moves(sides, distance: float, copy: bool = False, direction=None) -> list:
     return [(s, (s.n if way is None else way) * float(distance)) for s in sides if not (anew and s.moves_only)]
 
 
-def reach(sides, direction=None) -> tuple:
-    """Side.reach of all of *sides* together."""
-    rows = [s.reach(_unit(direction)) for s in sides]
-    return max((r[0] for r in rows), default=-np.inf), min((r[1] for r in rows), default=np.inf)
+def reach(sides, direction=None, copy: bool = False) -> tuple:
+    """Side.reach of all of *sides* together that go along then (:func:`moves`)."""
+    back, out = [[s.reach(_unit(direction)) for s, _v in moves(sides, d, copy, direction)] for d in (-1, 1)]
+    return max((r[0] for r in back), default=-np.inf), min((r[1] for r in out), default=np.inf)
 
 
 def limit_words(limit: float, out: bool) -> str:
@@ -127,7 +130,7 @@ class Push:
 
     def __init__(self, b, hung: Hung, sides, distance: float, copy: bool = False, direction=None):
         d = float(distance)
-        limit = reach(sides, direction)[int(d > 0)]
+        limit = reach(sides, direction, copy)[int(d > 0)]
         if abs(d) > abs(limit) + 1e-6:
             raise FaceError(limit_words(limit, d > 0))
         self.moves = moves(sides, d, copy, direction)
@@ -234,7 +237,7 @@ def _found(prj, b) -> Hung:
 
     def side(home) -> Side:
         name, f = min(home[0])  # (a surround and the wall round it look the same way)
-        return out.setdefault(home, Side(near[name].normal(f), home[1], near))
+        return out.setdefault(home, Side(near[name].normal(f), home[1], name, near))
 
     at = np.array([g.matrix[:3, 3] for g in prj.groups], float).reshape(-1, 3)
     close = [g for g, ok in zip(prj.groups, np.all((at >= lo) & (at <= hi), axis=1)) if ok and g.definition]
@@ -360,7 +363,7 @@ def _in_a_surround(on: Hole, near: dict) -> tuple | None:
             if len(idx) and _whole(s, idx, out.n):
                 return (_on(("walls", int(f)), moves_only=True),
                         Recess(None, out, max(float(deep[idx].max()), 0.0), False, True, s.vertices[idx] + on.shift,
-                               False))
+                               False, max(-float(deep[idx].min()), 0.0)))
     return None
 
 
@@ -420,7 +423,7 @@ def _clear(on: Hole, near: dict, o, way, sign: int) -> float:
     straight, into = way @ on.n > 1 - 1e-9, float(way @ on.n)
     x0, y0, x1, y1 = shape.bounds
     at = on.flat(np.asarray(o)[None])[0]
-    for s in [near[name] for name in {"walls", *(row[0] for row in on.wall)}]:
+    for s in [near[name] for name in {"walls", *(row[0] for row in on.wall)} if name in near]:
         looks = s.normals() @ way < -1e-6
         if straight:
             lo, hi = on._boxes(s)

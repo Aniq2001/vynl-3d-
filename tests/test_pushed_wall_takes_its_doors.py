@@ -381,6 +381,51 @@ def test_pushed_at_an_angle_the_door_goes_the_same_way():
     assert whole(prj).is_closed() and hole(prj, door) == [("walls", 2.2, .2)]
 
 
+def angled(prj, point, n, d, degrees):
+    """The wall's face pushed at an angle, as a typed "1 @60" does it; the way it went."""
+    bid, b0, way = prj.buildings[0].id, prj.buildings[0], push_direction_for_angle(n, degrees)
+    face = _solid_of(b0).face_at(point, n)
+    hung = prj.hung_push(b0, wall_things.hung(prj, b0).on([("walls", face)]), d, direction=way)
+    prj._face_edit(bid, lambda s: push_solid_face(s, point, n, d, direction=way), hung=hung)
+    assert whole(prj).is_closed()
+    return tuple((np.round(d * np.asarray(way), 5) + 0.0).tolist())
+
+
+@pytest.mark.parametrize("locked", [True, False])
+@pytest.mark.parametrize("d, degrees", [(1.0, 60), (-1.0, 60), (1.0, 20), (1.0, 120), (-0.5, 120)])
+def test_the_roof_does_not_stop_a_gable_wall_at_an_angle(d, degrees, locked):
+    prj = house("gable", h=4.0, locked=locked)
+    low, high = put(prj, WINDOW, (12, 4, 1.6), E), put(prj, "window_round", (12, 4, 5.2), E)
+    over = [put(prj, WINDOW, (12, 6, 4.0), E)] if (d, degrees) != (-0.5, 120) else []  # (over the eaves: not in and up)
+    was = {g: at(prj, g) for g in (low, high, *over)}
+    way = angled(prj, (12, 1, 2), E, d, degrees)
+    assert went(prj, was) == [way, (0, 0, 0), *[way for _g in over]] and hole(prj, low) == [("walls", 1.68, .2)]
+
+
+def test_a_window_in_a_surround_does_not_stop_a_push_it_does_not_go_with():
+    yard = box(0, 0, 12, 8).difference(box(4, 0, 8, 5))
+    for shape, n, spot, ring in (
+            (None, S, (2.3, 0, 1.5), [(2.25, 0, .75), (3.75, 0, .75), (3.75, 0, 2.45), (2.25, 0, 2.45)]),
+            (yard, E, (4, 1.8, 1.5), [(4, 1.75, .75), (4, 3.25, .75), (4, 3.25, 2.45), (4, 1.75, 2.45)])):
+        prj = house(shape=shape)
+        middle = np.mean(ring, axis=0)
+        window, bid = put(prj, WINDOW, middle, n), prj.buildings[0].id
+        prj.draw_on_face(bid, spot, n, ring)
+        prj.push_pull_face(bid, spot, n, .3)
+        was, wall = {window: at(prj, window)}, (*middle[:2], 2.9)
+        if shape is None:
+            for d in (1.0, -0.5):
+                angled(prj, AT, n, d, 60)
+                assert went(prj, was) == [(0, 0, 0)]
+                prj.undo()
+        else:  # (4 m to the wall opposite, 3.7 from the surround)
+            sides = prj.hung_at(prj.buildings[0], wall, n)
+            assert wall_things.reach(sides)[1] == pytest.approx(3.69)
+            assert wall_things.reach(sides, copy=True)[1] == np.inf, "with Ctrl it stays"
+            prj.push_pull_face(bid, wall, n, 3.8, copy=True)
+            assert went(prj, was) == [(0, 0, 0)]
+
+
 def test_the_windows_of_a_round_wall_go_out_with_it():
     corners = [(8 * np.cos(a), 8 * np.sin(a)) for a in np.arange(8) * np.pi / 4]
     prj = house(shape=Polygon(corners))

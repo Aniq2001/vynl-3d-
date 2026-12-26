@@ -185,6 +185,13 @@ class Hole:
                     out.append((deep, name, self._face(s, int(f))))
         return sorted(out, key=lambda r: r[0])
 
+    def ends_at(self, back, p) -> float:
+        """How much of the edge of *p*, a part of the hole, is that of its own *back*, a face behind it (EDGE when that is
+        none of its own). A face that looks into the wall before it runs along more of it where the hole goes right through
+        a thin wall; the hole of the next door, round the corner, only touches one side of it."""
+        mine = back is not None and self.outline.buffer(SAME).covers(back)
+        return max(EDGE, _along(p, back.boundary)) if mine else EDGE
+
     # ------------------------------------------------------------------------------------------ filled
     def blocks(self, solids: dict) -> list:
         """[(which solid, polygon on the wall, depth)] of the space the hole takes: none when the wall has no hole there,
@@ -207,8 +214,7 @@ class Hole:
             for p in _polygons(rest, 0.0):
                 left += [] if back is None else _minus(p, back)
                 for g in [p] if back is None else _solid_parts(p.intersection(back, grid_size=GRID)):
-                    own = EDGE if back is None else max(EDGE, _along(g, back.boundary))  # (a hole with a back of its own
-                    # may run along the hole of the next door round the corner: the wall is not thin there)
+                    own = self.ends_at(back, g)
                     through = [(d, k) for d, k, q in rooms if d < deep - SAME and _along(g, q.boundary) > own]
                     if not through and back is None:
                         return []  # no telling how thick the wall is there

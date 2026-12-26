@@ -13,7 +13,13 @@ from .smooth_drag import _clone_vtk_matrix, compose_vtk_matrix, translation_matr
 
 class PushThings:
     def _push_sides(self, d) -> list:
-        """[wall_things.Side] of the faces that the Push/Pull drag *d* moves, with what hung on them before it."""
+        """[wall_things.Side] of the faces, or a plain block's wall, that the Push/Pull drag *d* moves, with what hung
+        on them before it."""
+        if d.get("kind") == "wall" and d.get("base"):
+            if "_push_sides" not in d:
+                d["_push_sides"] = [wall_things.Side(d["dir"], False, "walls", {}, pose=pose) for pose in
+                                    self.project.on_the_wall(d["ids"][0], d["ring"], d["edge"], d["base"])[1]]
+            return d["_push_sides"]
         if d.get("kind") != "face" or d.get("roofedge") or d.get("roofpush") or not d.get("base"):
             return []
         roof, slant = bool(d.get("roof_solid")), d.get("push_dir") is not None
@@ -34,16 +40,13 @@ class PushThings:
         return wall_things.moves(self._push_sides(d), t, bool(d.get("pushcopy")), d.get("push_dir"))
 
     def _push_models(self, d) -> set:
-        """The numbers of the models that go along with the face, or a plain block's wall, that drag *d* moves."""
-        poses = [side.pose for side in self._push_sides(d)]
-        if d.get("kind") == "wall" and d.get("base"):
-            poses = self.project.on_the_wall(d["ids"][0], d["ring"], d["edge"], d["base"])[1]
-        return {i for pose in poses for i in pose.get("models", {})}
+        """The numbers of the models that go along with what drag *d* moves."""
+        return {i for side in self._push_sides(d) for i in side.pose.get("models", {})}
 
     def _things_stop(self, d, t: float) -> tuple:
         """(*t*, or how far the doors and windows can go with the wall; None, or what to say then)."""
         sides = self._push_sides(d)
-        back, out = wall_things.reach(sides, d.get("push_dir"))
+        back, out = wall_things.reach(sides, d.get("push_dir"), bool(d.get("pushcopy")))
         stop = min(max(t, back), out)
         return (t, None) if abs(stop - t) < 1e-6 else (stop, wall_things.limit_words(stop, t > 0))
 

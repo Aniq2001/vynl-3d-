@@ -120,7 +120,7 @@ class Hole:
             out = copy.copy(self)
             out._lay(n, n * float(n @ a), self.points)  # (one origin for all the holes in this plane)
             polys = [(name, f, out._face(solids[name], f)) for _d, name, f, _n in mine]
-            out.wall = [row for row in polys if row[2].distance(out.outline) < SAME]
+            out.wall = out._without_eaves([row for row in polys if row[2].distance(out.outline) < SAME])
             if not out.wall:
                 continue
             front = out._front()
@@ -129,6 +129,16 @@ class Hole:
                 out._line_up([p for _n, _f, p in out.wall])
                 return out
         return None
+
+    def _without_eaves(self, rows) -> list:
+        """*rows*, as in ``wall``, without what lies over the solid that the hole is in: the edge of a roof that the wall
+        was pushed up to is no part of the wall. (A gable's triangle stands on its wall.)"""
+        own = {name: shapely.union_all([p for k, _f, p in rows if k == name], grid_size=GRID) for name, _f, _p in rows}
+        if len(own) < 2:
+            return rows
+        mine = max(own, key=lambda k: (round(_along(self.outline, own[k].boundary), 3),
+                                       _no_openings(own[k]).buffer(TOUCH).covers(self.middle)))
+        return [row for row in rows if row[0] == mine or _no_openings(own[mine]).intersection(row[2]).area < SAME]
 
     def _line_up(self, shapes) -> None:
         """An edge of the hole that runs along a line of the *shapes* on its plane, or goes on from it, less than SAME
@@ -175,11 +185,19 @@ class Hole:
                     out.append((deep, name, self._face(s, int(f))))
         return sorted(out, key=lambda r: r[0])
 
+    def ends_at(self, back, p) -> float:
+        """How much of the edge of *p*, a part of the hole, is that of its own *back*, a face behind it (EDGE when that
+        is none of its own). A face that looks into the wall before it runs along more of it where the hole goes right
+        through a thin wall; the hole of the next door, round the corner, only touches one side of it."""
+        mine = back is not None and self.outline.buffer(SAME).covers(back)
+        return max(EDGE, _along(p, back.boundary)) if mine else EDGE
+
     # ------------------------------------------------------------------------------------------ filled
     def blocks(self, solids: dict) -> list:
         """[(which solid, polygon on the wall, depth)] of the space the hole takes: none when the wall has no hole there,
         or one that isn't this door's (smaller, or part of a bigger one). For a hole :meth:`on_wall`."""
         wall = self._front()
+        solids = {name: solids[name] for name, _f, _p in self.wall}  # (the eaves of a free roof can be in front of it)
         backs, rooms = (self._behind(solids, sign) for sign in (1, -1))
         self._line_up([p for _d, _n, p in backs + rooms])
         backs = [r for r in backs if r[2].intersects(self.outline)]
@@ -196,7 +214,8 @@ class Hole:
             for p in _polygons(rest, 0.0):
                 left += [] if back is None else _minus(p, back)
                 for g in [p] if back is None else _solid_parts(p.intersection(back, grid_size=GRID)):
-                    through = [(d, k) for d, k, q in rooms if d < deep - SAME and _along(g, q.boundary) > EDGE]
+                    own = self.ends_at(back, g)
+                    through = [(d, k) for d, k, q in rooms if d < deep - SAME and _along(g, q.boundary) > own]
                     if not through and back is None:
                         return []  # no telling how thick the wall is there
                     d, k = min(through) if through else (deep, name)

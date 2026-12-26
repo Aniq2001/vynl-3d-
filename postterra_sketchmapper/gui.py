@@ -6956,6 +6956,9 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                                 return [c] if c is not None else []
 
                             t, _cl, blocker = overlap.clamp_param(_wall_solid_cand, t, static, zero=0.0)
+                    t, name = self._things_clamp(d, t, static)  # nor the balcony on it (ui/push_things.py)
+                    blocker = name or blocker
+                    d["_lvl_last_t"] = t  # where the wall is drawn: the next move is not level with the wall itself
                 prj.push_pull_wall(bid, d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
                 d["t"] = t  # how far: a double click on another face repeats it
                 if t:

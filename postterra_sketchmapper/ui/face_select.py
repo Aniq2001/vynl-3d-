@@ -699,10 +699,10 @@ class FaceSelect:
             parts = self._fs_parts()
             for part, groups in zip(parts, rows):
                 groups = self._fs_fronts(part, groups)
-                if prj.building(part[1]).roof is None:
+                if prj.building(part[1]).roof is None and not self._fs_hung(part, [])[0].sides:
                     self._fs_push(part, groups, d)
                     continue
-                for g in groups:  # walls and roof go together as Push/Pull does it
+                for g in groups:  # walls and roof go together as Push/Pull does it, and doors stop at each other
                     if len(g) == 1:
                         prj.push_pull_face(part[1], *g[0], d, checkpoint=False)
                     else:

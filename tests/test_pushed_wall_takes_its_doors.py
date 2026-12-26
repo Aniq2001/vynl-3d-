@@ -7,7 +7,7 @@ import pytest
 from shapely import affinity
 from shapely.geometry import Point, Polygon, box
 
-from postterra_sketchmapper import designs as ds, gui
+from postterra_sketchmapper import designs as ds, gui, wall_things
 from postterra_sketchmapper.door_holes import Door, Walls
 from postterra_sketchmapper.project import Project, _solid_of
 from postterra_sketchmapper.roofs import RoofSpec
@@ -90,13 +90,18 @@ def test_the_doors_of_a_pushed_wall_go_with_it(d):
     assert went(prj, was)[0] == (0, -d, 0) and np.array_equal(prj.buildings[0].solid.vertices, s.vertices)
 
 
+def roofed(roof, locked=True, **kw):
+    prj = house("gable" if roof == "made by hand" else roof, locked=locked, **kw)
+    if roof == "made by hand":
+        prj.roof_face_edit(prj.buildings[0].id, lambda s: s)
+    return prj
+
+
 @pytest.mark.parametrize("roof, locked", [("gable", True), ("gable", False), ("hip", True), ("flat", False),
                                           ("made by hand", True), ("made by hand", False)])
 def test_under_every_roof(roof, locked):
     """The gable's wall goes with the triangle on it and the window there, which is in the roof."""
-    prj = house("gable" if roof == "made by hand" else roof, locked=locked)
-    if roof == "made by hand":
-        prj.roof_face_edit(prj.buildings[0].id, lambda s: s)
+    prj = roofed(roof, locked)
     south, east = put(prj, DOOR, (3, 0, 1.6)), [put(prj, WINDOW, (12, 4, 1.6), E)]
     if roof not in ("hip", "flat"):
         east.append(put(prj, "window_round", (12, 4, 4.3), E))
@@ -113,6 +118,42 @@ def test_under_every_roof(roof, locked):
             push(prj, d, (12, 2.6, 3.5), E)  # pressed on the triangle
             assert went(prj, was) == [(0, 0, 0)] + [(d, 0, 0)] * 2
             prj.undo()
+
+
+@pytest.mark.parametrize("copy", [False, True])
+@pytest.mark.parametrize("roof, locked", [("gable", True), ("gable", False), ("hip", True), ("hip", False),
+                                          ("pyramid", True), ("made by hand", True), ("made by hand", False)])
+def test_the_eaves_do_not_stop_a_window_close_under_them(roof, locked, copy):
+    prj = roofed(roof, locked)
+    was = {g: at(prj, g) for g in (put(prj, WINDOW, (3, 0, 2.4)), put(prj, DOOR, (9, 0, 1.6)))}  # 10 cm of wall over it
+    walls, eaves = prj.buildings[0].solid.volume(), prj.buildings[0].roof.solid.bounds[0][1]
+    push(prj, 2.0, (6, 0, 1), copy=copy)
+    b = prj.buildings[0]
+    assert went(prj, was) == [(0, -2, 0)] * 2 and b.solid.volume() == pytest.approx(walls + 2 * 12 * 3.2)
+    assert b.roof.solid.bounds[0][1] == pytest.approx(eaves - 2 if locked and roof != "made by hand" else eaves)
+    push(prj, -2.0, (6, -2, 1))
+    assert went(prj, was) == [(0, 0, 0)] * 2 and prj.buildings[0].solid.volume() == pytest.approx(walls)
+
+
+@pytest.mark.parametrize("up", [0.0, 0.1])  # (up to the wall's top)
+@pytest.mark.parametrize("roof", ["gable", "flat"])
+def test_a_wall_pushed_up_to_the_edge_of_a_roof_that_stays(roof, up):
+    """The edge of the roof lies over the window then: it is no part of the wall, and not in its hole."""
+    for first in (0.4, 0.45):
+        prj = house(roof, locked=False)
+        eaves = -prj.buildings[0].roof.solid.bounds[0][1]
+        window = put(prj, WINDOW, (3, 0, 2.4))
+        prj.move_items(*prj.group_items(window), 0.0, 0.0, up)
+        was, walls = {window: at(prj, window)}, prj.buildings[0].solid.volume()
+        first = eaves + first - 0.4
+        push(prj, first, (6, 0, 1))
+        for d, copy in ((1.0, False), (1.0, True), (-0.7, False)):
+            push(prj, d, (6, -first, 1), copy=copy)
+            assert went(prj, was) == [(0, round(-first - d, 5), 0)]
+            assert prj.buildings[0].solid.volume() == pytest.approx(walls + 12 * 3.2 * (first + d))
+            prj.undo()
+        prj.move_items(*prj.group_items(window), 3.0, 0.0, -1.0)
+        assert hole(prj, window) and prj.buildings[0].solid.volume() == pytest.approx(walls + 12 * 3.2 * first)
 
 
 def test_a_window_over_the_eaves_goes_with_its_wall():
@@ -212,15 +253,36 @@ def test_pushed_in_only_until_the_door_would_come_out_behind(roof):
     assert went(prj, was) == [(0, 7.59, 0)] and hole(prj, opposite)
 
 
-def test_pulled_out_only_until_the_wall_opposite_covers_the_door():
+@pytest.mark.parametrize("roof", [None, "hip", "flat"])
+def test_pulled_out_only_until_the_wall_opposite_covers_the_door(roof):
     yard = box(0, 0, 12, 8).difference(box(4, 0, 8, 5))
-    prj = house(shape=yard)
-    was = {g: at(prj, g) for g in (put(prj, DOOR, (4, 2, 1.6), E), put(prj, WINDOW, (6, 5, 1.6), S))}
+    prj = house(roof, shape=yard)
+    was = {g: at(prj, g) for g in (put(prj, DOOR, (4, 2, 1.6), E), put(prj, WINDOW, (6, 5, 2.4), S))}
     with pytest.raises(FaceError, match=r"Offset limited to 3\.99 m .*in front"):
-        prj.push_pull_face(prj.buildings[0].id, (4, 4, 2.9), E, 4.5)
-    push(prj, 1.0, (4, 4, 2.9), E)
-    push(prj, 2.0, (6, 5, 2.9), S)
+        prj.push_pull_face(prj.buildings[0].id, (4, 4, 1), E, 4.5)
+    push(prj, 1.0, (4, 4, 1), E)
+    push(prj, 2.0, (6, 5, 1), S)
     assert went(prj, was) == [(1, 0, 0), (0, -2, 0)]
+
+
+LINED_UP = {  # [(what, where, the wall)]: an edge of the first is in line with one of the other's hole
+    "opposite": [(WINDOW, (12, 2.85, 1.6), E), (WINDOW, (0, 4.05, 1.6), W)],
+    "next to the door round the corner": [(WINDOW, (12, 7.2, 1.6), E), (DOOR, (10.45, 8, 1.6), N)],
+    "next to the window nearer the corner": [(DOOR, (12, 7.3, 1.6), E), (WINDOW, (11.3, 8, 1.6), N)],
+    "over each other": [(WINDOW, (12, 3, 1.0), E), (WINDOW, (0, 3, 2.4), W)]}
+
+
+@pytest.mark.parametrize("roof", [None, "gable"])
+@pytest.mark.parametrize("name", LINED_UP)
+def test_a_window_exactly_in_line_with_another_keeps_its_own_hole(name, roof):
+    into = -0.05 if "nearer" in name else -0.3  # (not past that window)
+    for d, kw in ((1.0, {}), (0.05, {}), (into, {}), (1.0, {"copy": True})):
+        prj = house(roof, h=3.6)
+        gids = [put(prj, key, p, n) for key, p, n in LINED_UP[name]]
+        was, walls = {g: at(prj, g) for g in gids}, prj.buildings[0].solid.volume()
+        push(prj, d, (12, 1, .5), E, **kw)
+        assert went(prj, was) == [(d, 0, 0), (0, 0, 0)]
+        assert prj.buildings[0].solid.volume() == pytest.approx(walls + 8 * 3.6 * d)
 
 
 def test_a_hole_right_through_a_thin_wall_stays_one():
@@ -264,6 +326,39 @@ def test_a_typed_distance_starts_where_the_drag_did():
     assert went(prj, was) == [(0, 0, 0)] and same(whole(prj), s0)
 
 
+@pytest.mark.parametrize("roof", [None, "gable", "hip"])
+def test_pushed_back_to_nothing_all_stands_where_it_was(roof):
+    prj = house(roof)
+    bid, picture = prj.buildings[0].id, np.full((8, 8, 3), 200, np.uint8)
+    was = {g: at(prj, g) for g in (put(prj, DOOR, (2, 0, 1.6)), put(prj, WINDOW, (9, 0, 1.6)),
+                                   ds.place_on_wall(prj, "ac_unit", bid, (6, 0, 1.8), S)[0].id)}
+    prj.add_sticker(picture, (4, 0, 1.2), S, .8, .8)
+    base, s0 = prj.building_pose([bid]), whole(prj)
+    for d in (1.0, 0.0, -0.5, 0.0, 0.5):
+        prj.push_pull_face(bid, AT, S, d, checkpoint=False, base=base)
+        assert went(prj, was) == [(0, 0.0 - d, 0)] * 3 and np.allclose(prj.stickers[0].center, (4, -d, 1.2))
+        assert all(hole(prj, g) for g in list(was)[:2]) and len(prj.stickers[0].decal.faces)
+        assert d or same(whole(prj), s0)
+
+
+@pytest.mark.parametrize("locked", [True, False])
+def test_what_does_not_go_at_an_angle_stands_where_it_was_before_the_drag(locked):
+    """An angled push moves the wall's face alone, not the gable's triangle with its window."""
+    prj = house("gable", locked=locked)
+    bid, spot = prj.buildings[0].id, (12, 1.5, 1.0)
+    was = {g: at(prj, g) for g in (put(prj, WINDOW, (12, 4, 1.6), E), put(prj, "window_round", (12, 4, 4.3), E))}
+    base, way = prj.building_pose([bid]), push_direction_for_angle(E, 60)
+    b0 = base["buildings"][bid]
+    for back in (spot, None):  # (None: a push that takes nothing along)
+        prj.push_pull_face(bid, spot, E, 1.0, checkpoint=False, base=base)
+        assert went(prj, was) == [(1, 0, 0)] * 2
+        sides = [] if back is None else wall_things.hung(prj, b0, base).on([("walls", b0.solid.face_at(back, E))])
+        hung = prj.hung_push(b0, sides, 1.0, direction=way, base=base)
+        prj._face_edit(bid, lambda s: push_solid_face(s, spot, E, 1.0, direction=way), checkpoint=False, base=base,
+                       hung=hung)
+        assert went(prj, was) == [(0, 0, 0) if back is None else tuple(np.round(way, 5).tolist()), (0, 0, 0)]
+
+
 @pytest.mark.parametrize("roof", [None, "gable"])
 def test_with_ctrl_the_door_is_in_the_new_wall(roof):
     prj = house(roof)
@@ -284,6 +379,51 @@ def test_pushed_at_an_angle_the_door_goes_the_same_way():
     prj._face_edit(bid, lambda s: push_solid_face(s, AT, S, 1.0, direction=way), hung=hung)
     assert went(prj, was) == [tuple(np.round(way, 5))]
     assert whole(prj).is_closed() and hole(prj, door) == [("walls", 2.2, .2)]
+
+
+def angled(prj, point, n, d, degrees):
+    """The wall's face pushed at an angle, as a typed "1 @60" does it; the way it went."""
+    bid, b0, way = prj.buildings[0].id, prj.buildings[0], push_direction_for_angle(n, degrees)
+    face = _solid_of(b0).face_at(point, n)
+    hung = prj.hung_push(b0, wall_things.hung(prj, b0).on([("walls", face)]), d, direction=way)
+    prj._face_edit(bid, lambda s: push_solid_face(s, point, n, d, direction=way), hung=hung)
+    assert whole(prj).is_closed()
+    return tuple((np.round(d * np.asarray(way), 5) + 0.0).tolist())
+
+
+@pytest.mark.parametrize("locked", [True, False])
+@pytest.mark.parametrize("d, degrees", [(1.0, 60), (-1.0, 60), (1.0, 20), (1.0, 120), (-0.5, 120)])
+def test_the_roof_does_not_stop_a_gable_wall_at_an_angle(d, degrees, locked):
+    prj = house("gable", h=4.0, locked=locked)
+    low, high = put(prj, WINDOW, (12, 4, 1.6), E), put(prj, "window_round", (12, 4, 5.2), E)
+    over = [put(prj, WINDOW, (12, 6, 4.0), E)] if (d, degrees) != (-0.5, 120) else []  # (over the eaves: not in and up)
+    was = {g: at(prj, g) for g in (low, high, *over)}
+    way = angled(prj, (12, 1, 2), E, d, degrees)
+    assert went(prj, was) == [way, (0, 0, 0), *[way for _g in over]] and hole(prj, low) == [("walls", 1.68, .2)]
+
+
+def test_a_window_in_a_surround_does_not_stop_a_push_it_does_not_go_with():
+    yard = box(0, 0, 12, 8).difference(box(4, 0, 8, 5))
+    for shape, n, spot, ring in (
+            (None, S, (2.3, 0, 1.5), [(2.25, 0, .75), (3.75, 0, .75), (3.75, 0, 2.45), (2.25, 0, 2.45)]),
+            (yard, E, (4, 1.8, 1.5), [(4, 1.75, .75), (4, 3.25, .75), (4, 3.25, 2.45), (4, 1.75, 2.45)])):
+        prj = house(shape=shape)
+        middle = np.mean(ring, axis=0)
+        window, bid = put(prj, WINDOW, middle, n), prj.buildings[0].id
+        prj.draw_on_face(bid, spot, n, ring)
+        prj.push_pull_face(bid, spot, n, .3)
+        was, wall = {window: at(prj, window)}, (*middle[:2], 2.9)
+        if shape is None:
+            for d in (1.0, -0.5):
+                angled(prj, AT, n, d, 60)
+                assert went(prj, was) == [(0, 0, 0)]
+                prj.undo()
+        else:  # (4 m to the wall opposite, 3.7 from the surround)
+            sides = prj.hung_at(prj.buildings[0], wall, n)
+            assert wall_things.reach(sides)[1] == pytest.approx(3.69)
+            assert wall_things.reach(sides, copy=True)[1] == np.inf, "with Ctrl it stays"
+            prj.push_pull_face(bid, wall, n, 3.8, copy=True)
+            assert went(prj, was) == [(0, 0, 0)]
 
 
 def test_the_windows_of_a_round_wall_go_out_with_it():
@@ -366,6 +506,34 @@ def test_stickers_and_balconies_go_and_locked_doors_stay():
         assert all(len(st.decal.faces) for st in prj.stickers) and whole(prj).is_closed()
         prj.undo()
         assert went(prj, was) == [(0, 0, 0)] * 4
+
+
+@pytest.mark.parametrize("roof", [None, "gable", "hip"])
+def test_what_belongs_at_the_top_of_a_wall_goes_with_it(roof):
+    """A parapet, a cornice, a sign: its middle is over the wall, or past the corner, and it goes with the house."""
+    prj = house(roof, h=4.0)
+    bid, keys = prj.buildings[0].id, ["cn_art_deco_parapet", "cn_pediment", "ac_unit"]
+    if roof is None:
+        keys = [d.key for d in ds.DESIGNS if d.place == "facade"]
+    top = [ds.place_on_wall(prj, key, bid, (6, 0, 3.8), S)[0].id for key in keys]
+    side = [ds.place_on_wall(prj, "ac_unit", bid, p, S)[0].id for p in ((12, 0, 2), (0, 0, 2))]
+    other = ds.place_on_wall(prj, "cn_pediment", bid, (12, 4, 3.8), E)[0].id
+    was = {g: at(prj, g) for g in (*top, *side, other)}
+    for d in (1.0, -1.0):
+        prj.push_pull_face(bid, AT, S, d)
+        assert [key for key, way in zip([*keys, "right", "left"], went(prj, was)) if way != (0, -d, 0)] == []
+        assert went(prj, was)[-1] == (0, 0, 0) and whole(prj).is_closed()
+        prj.undo()
+
+
+def test_what_is_mostly_on_the_higher_house_next_door_stays_there():
+    prj = house(h=4.0)
+    bid, next_door = prj.buildings[0].id, prj.add_building(box(12, 0, 20, 8), 7.0, base_z=0.0).id
+    signs = [ds.place_on_wall(prj, "cn_pediment", home, p, S)[0].id  # (3 m wide)
+             for home, p in ((next_door, (12.4, 0, 3.8)), (next_door, (12.6, 0, 5)), (bid, (2, 0, 3.8)))]
+    was = {g: at(prj, g) for g in signs}
+    prj.push_pull_face(bid, AT, S, 1.0)
+    assert went(prj, was) == [(0, 0, 0), (0, 0, 0), (0, -1, 0)]
 
 
 # ---------------------------------------------------------------------------------------------- with the mouse
@@ -466,7 +634,7 @@ def test_typed_after_the_drag_and_undone(win, roof):
     was, steps = build(win, roof), len(win.project._undo)
     hold(win, -.5, -1.4)
     send(win, "_on_left_release", (6, -1.4, 3.4))
-    for text, d in (("1", 1), ("2.5", 2.5), ("-1", -1), ("-9", -7.79), ("1", 1)):  # (a minus turns it round)
+    for text, d in (("1", 1), ("2.5", 2.5), ("0", 0), ("-1", -1), ("-9", -7.79), ("1", 1)):  # (minus: turned round)
         win._cmd_submit(text)
         assert went(win.project, was) == [(0, -d, 0), (0, -d, 0), (0, 0, 0)]
         assert len(win.project._undo) == steps + 1 and whole(win.project).is_closed()
@@ -525,15 +693,50 @@ def test_two_chosen_walls_with_the_back_of_a_hole(win, roof):
         assert result(win, was) == ([(0, 0, 0)] * 3, True)
 
 
-def test_a_balcony_stops_at_the_house_next_door(win):
-    was, prj = build(win), win.project
+@pytest.mark.parametrize("roof", [None, "gable"])
+def test_two_chosen_walls_with_doors_opposite_each_other_do_not_meet(win, roof):
+    build(win, roof)
+    put(win.project, DOOR, (3, 8, 1.6), (0.0, 1.0, 0.0))
+    win._after_model_change(select=[])
+    s, part, s0 = win.project.buildings[0].solid, ("b", win.project.buildings[0].id, "walls"), whole(win.project)
+    faces = {(part, s.face_at(p, n)) for p, n in ((UP, S), ((6, 8, 3.4), (0.0, 1.0, 0.0)))}
+    for d in (-3.85, -3.95):  # (3.8 m each, and the two recesses are one)
+        win._fs_set(faces)
+        with pytest.raises(ValueError, match="needs the wall behind it"):
+            win._fs_push_by(d)
+        assert same(whole(win.project), s0)
+    win._fs_set(faces)
+    win._fs_push_by(-3.75)
+    assert whole(win.project).is_closed()
+    assert np.allclose(win.project.buildings[0].polygon.bounds, (0, 3.75, 12, 4.25))
+
+
+@pytest.mark.parametrize("block", [False, True])
+def test_a_balcony_stops_at_the_house_next_door(win, block):
+    was = build(win)
+    if block:  # (a house without doors: the drag moves the line of its plan)
+        was, win.project = {}, house(h=4.0)
+    prj = win.project
     balcony = ds.place_on_wall(prj, "balcony_glass", prj.buildings[0].id, (6, 0, 2.8), S)[0].id  # 1.2 m deep
     prj.add_building(box(0, -4, 12, -3), 3.0, base_z=0.0)
     was[balcony] = at(prj, balcony)
     win._after_model_change(select=[])
-    hold(win, -.5, -2.9, start=(11, 0, 3.7))
+    hold(win, -.5, -2.6, -2.9, start=(11, 0, 3.7))  # (twice past the stop: over the wall itself)
+    assert win._drag["kind"] == ("wall" if block else "face")
     assert win._drag["t"] == pytest.approx(1.8, abs=.01) and "Stopped at" in win.statusBar().currentMessage()
     send(win, "_on_left_release", (11, -2.9, 3.7))
+    assert went(prj, was)[-1] == pytest.approx((0, -1.8, 0), abs=.01)
+    for text, d in (("1", 1), ("2.5", 1), ("1.5", 1.5), ("-2", -2)):  # (2.5: refused)
+        win._cmd_submit(text)
+        assert went(prj, was)[-1] == (0, -d, 0)
+        assert ("cannot overlap" in win.statusBar().currentMessage()) == (text == "2.5")
+    win._cmd_submit("2")
+    win._cmd_submit("0")
+    win._pushpull_last = 2.5
+    for k in (0, 1):  # the double click
+        send(win, "_on_mouse_move", (11, 0, 3.7))
+        send(win, "_on_left_press", (11, 0, 3.7), again=k)
+        send(win, "_on_left_release", (11, 0, 3.7))
     assert went(prj, was)[-1] == pytest.approx((0, -1.8, 0), abs=.01)
 
 

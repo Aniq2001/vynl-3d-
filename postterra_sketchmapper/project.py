@@ -3446,11 +3446,13 @@ class Project(GroupOps):
 
     def hung_push(self, b0: Building, sides, distance: float, copy: bool = False, direction=None, base=None):
         """The push of the *sides* (:meth:`hung_at`) that takes their things along (wall_things.Push), or None when
-        there is nothing to take. Raises FaceError when a door or window can't go that far."""
+        there is nothing to take, nor to put back after another push from *base*. Raises FaceError when a door or window
+        can't go that far."""
         from . import wall_things
 
         if not sides or abs(float(distance)) < 1e-9:
-            return None
+            if base is None or not wall_things.hung(self, b0, base).went:
+                return None
         return wall_things.Push(b0, wall_things.hung(self, b0, base), sides, distance, copy, direction)
 
     @staticmethod

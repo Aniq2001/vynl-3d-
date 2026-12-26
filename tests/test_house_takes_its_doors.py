@@ -660,6 +660,31 @@ def test_a_new_thing_is_not_hidden_because_a_door_that_went_was(win):  # noqa: F
     assert prj.model(door) is None and door not in win.hidden_models, "the next model gets its number"
 
 
+@pytest.mark.parametrize("way", ["Delete", "Cut"])
+def test_a_hidden_door_is_still_hidden_when_its_house_comes_back(win, way):  # noqa: F811
+    prj = win.project
+    b = prj.add_building(box(0, 0, 10, 6), 3.0, base_z=0.0)
+    door, window = (model_of(prj, put(prj, *a, k=len(prj.buildings) - 1)) for a in (("door_panel", 2.0), ()))
+    win._after_model_change(select=[b.id])
+    win.set_model_hidden(door, True)
+    (win.delete_selection if way == "Delete" else win.cut_selection)()
+    assert prj.model(door) is None and prj.model(window) is None
+    prj.checkpoint()
+    lamp(prj, (20.0, 0.0, 1.0), name="Lamp")
+    win._after_model_change()
+    assert not win.hidden_models
+    while prj.building(b.id) is None:
+        win.undo()
+    assert win.hidden_models == {door} and prj.view_hidden_models == {door}
+    win.redo()
+    assert not win.hidden_models
+    win.undo()
+    assert win.hidden_models == {door}
+    win.set_model_hidden(door, False)
+    win.redo(), win.undo()
+    assert not win.hidden_models, "as it was when the house went the last time"
+
+
 def test_a_saved_design_has_no_links_and_needs_none(prj, tmp_path):
     prj.save(tmp_path / "house.ptsm")
     again = Project.open(tmp_path / "house.ptsm")

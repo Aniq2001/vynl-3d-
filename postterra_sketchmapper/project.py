@@ -984,6 +984,7 @@ class Project(GroupOps):
         self.models: list[ModelObject] = []  # imported 3D models
         self.groups: list[Group] = []  # groups and component copies (groups.py)
         self._things_kept = None  # the doors, lamps ... found on the buildings (opening_fit.on_buildings)
+        self.view_hidden_models = frozenset()  # the models hidden in the window, as it was drawn last
         self.definitions: list[ComponentDef] = []  # components: what their copies share
         self.layers: list[Layer] = [Layer(DEFAULT_LAYER)]  # always includes "0"
         self.current_layer: str = DEFAULT_LAYER  # where new buildings and models go
@@ -1106,6 +1107,7 @@ class Project(GroupOps):
             "measurements": [{"a": list(m["a"]), "b": list(m["b"])} for m in self.measurements],
             "guides": _copy_guides(self.guides), "guide_points": [np.array(q, float) for q in self.guide_points],
             "attached": dict(self.attached),
+            "view_hidden_models": self.view_hidden_models,
             "groups": [g.copy() for g in self.groups],
             "definitions": [replace(d) for d in self.definitions],
             "compact": self.compact,
@@ -1158,6 +1160,7 @@ class Project(GroupOps):
         self.guides = _copy_guides(s.get("guides", []))
         self.guide_points = [np.array(q, float) for q in s.get("guide_points", [])]
         self.attached = dict(s.get("attached", {}))
+        self.view_hidden_models = s.get("view_hidden_models", frozenset())
         self.groups = [g.copy() for g in s.get("groups", [])]
         self.definitions = [replace(d) for d in s.get("definitions", [])]
         self.compact = s.get("compact")

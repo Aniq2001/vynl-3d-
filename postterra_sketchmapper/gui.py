@@ -7464,9 +7464,12 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         prev_preset = self.project.lighting_preset
         prev_lights = [lt.to_dict() for lt in self.project.scene_lights]
         scenes_before = repr(self.project.scenes)
+        models = {m.id for m in self.project.models}
         if not fn():
             self.statusBar().showMessage(nothing)
             return False
+        now = {m.id for m in self.project.models}  # a model that comes back is hidden if it was when it went
+        self.hidden_models = self.hidden_models & now | self.project.view_hidden_models & (now - models)
         self._photo_grip_last = None
         if hasattr(self, "_infer_reset"):
             self._infer_reset(render=False)

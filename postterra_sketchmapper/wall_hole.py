@@ -47,10 +47,10 @@ class Hole:
         m = np.array(m, float)
         self.shift = shift_near(m[:3, 3]) if shift is None else shift
         m[:3, 3] -= self.shift
-        n = -m[:3, 1]
-        size = float(np.linalg.norm(n))
-        self.depth = float(depth) * size  # (a scaled copy's hole is as deep as the copy)
-        self._lay(n / size, m[:3, 3].copy(), m[:3, 3] + np.asarray(shape, float) @ m[:3, [0, 2]].T)
+        n = np.cross(m[:3, 0], m[:3, 2])  # (square to the wall, also where that was stretched along one axis only)
+        n *= -np.sign(n @ m[:3, 1]) / np.linalg.norm(n)
+        self.depth = float(depth) * float(-n @ m[:3, 1])  # (a scaled copy's hole is as deep as the copy)
+        self._lay(n, m[:3, 3].copy(), m[:3, 3] + np.asarray(shape, float) @ m[:3, [0, 2]].T)
 
     def _lay(self, n, o, points) -> None:
         self.n, self.o = n, o

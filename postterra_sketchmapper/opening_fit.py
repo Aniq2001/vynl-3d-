@@ -122,11 +122,8 @@ def place_under(prj, eye, way, bid=None, pos=None, normal=None, hidden=()) -> Pl
 def _frame(prj, bids, mids, group, place: Place) -> np.ndarray:
     """The thing's own axes: columns right, up, out and its origin."""
     a = np.eye(4)
-    axis = None if group is None else np.asarray(group.glue_axis, float)
-    if group is not None and np.linalg.norm(axis) > 1e-9:
-        m = group.matrix[:3, :3]
-        out = m @ axis
-        out = out / np.linalg.norm(out)
+    out = None if group is None else _out(group)
+    if out is not None:
         axes = wall_axes(out)
         if axes is not None:
             a[:3, 0], a[:3, 1], a[:3, 2], a[:3, 3] = axes[0], axes[1], out, group.matrix[:3, 3]

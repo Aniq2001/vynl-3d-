@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from . import copy_rows, door_holes, group_tags, soft_look
+from . import copy_rows, door_holes, group_tags, opening_fit, soft_look
 
 GLUE_CHOICES = ("none", "any", "horizontal", "vertical", "sloped")
 GLUE_LABELS = {"none": "None", "any": "Any", "horizontal": "Horizontal", "vertical": "Vertical", "sloped": "Sloped"}
@@ -1132,10 +1132,9 @@ class GroupOps:
                 continue
             bids, mids = self.group_items(g.id)
             pts = self._items_points(bids, mids)
-            n = g.matrix[:3, :3] @ np.asarray(g.glue_axis, float)
-            length = float(np.linalg.norm(n))
-            if len(pts) < 3 or length < 1e-9:
+            n = opening_fit._out(g)
+            if len(pts) < 3 or n is None:
                 continue
-            out.append(Opening(origin=np.array(g.matrix[:3, 3], float), normal=n / length, outline=pts,
+            out.append(Opening(origin=np.array(g.matrix[:3, 3], float), normal=n, outline=pts,
                                skip_ids=frozenset(bids)))
         return out

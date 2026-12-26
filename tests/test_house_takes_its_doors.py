@@ -5,10 +5,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from shapely.affinity import rotate, translate
-from shapely.geometry import box
+from shapely.geometry import Polygon, box
 
 from postterra_sketchmapper import copy_rows, designs as ds, opening_fit, overlap, quick_ops, room_ops
-from postterra_sketchmapper import smart_automation, solid, solid_ops
+from postterra_sketchmapper import smart_automation, solid, solid_ops, stretch
 from postterra_sketchmapper.loaders import MeshPart
 from postterra_sketchmapper.project import Project, _solid_of
 from postterra_sketchmapper.roofs import RoofSpec, whole
@@ -318,6 +318,51 @@ def test_what_was_let_go_or_never_stuck_stays(prj):
     prj.move_items([b.id], [], 5.0, 0.0)
     assert went(was, where(prj, door, loose, ground), np.eye(4))
     assert on(prj, *prj.things[1:]) == [[0]] * 3
+
+
+# ---------------------------------------------------------------------------------------------- a stretched house
+BEVELLED = Polygon([(0, 0), (8, 0), (12, 4), (12, 8), (0, 8)])
+SE = (0.5 ** 0.5, -0.5 ** 0.5, 0.0)  # the way its slanted wall looks
+
+
+@pytest.mark.parametrize("tall", [0.6, 1.2, 2.0])
+def test_a_skylight_stays_on_the_roof_of_a_house_made_taller(tall):
+    prj = scene()
+    b = prj.buildings[0].id
+    prj.set_roof(b, RoofSpec("gable", pitch=35.0, overhang=0.3))
+    s = whole(prj.building(b))
+    f = next(k for k, n in enumerate(s.normals()) if 0.5 < n[2] < 0.95 and n[1] < 0)
+    light = lamp(prj, s.centroid(f), s.normals()[f], size=.6)
+    stretch.stretch_items(prj, [b], [], (1, 1, tall), (0, 0, 0))
+    was = where(prj, light)
+    prj.move_items([b], [], 5.0, 0.0)
+    assert went(was, where(prj, light), shift(5))
+
+
+@pytest.mark.parametrize("wide", [1.3, 2.0])
+def test_a_window_in_a_slanted_wall_goes_with_a_house_made_wider(wide):
+    prj = scene(BEVELLED)
+    b, window = prj.buildings[0].id, put(prj, at=(10.0, 2.0, 1.6), n=SE)
+    stretch.stretch_items(prj, [b], [], (wide, 1, 1), (0, 0, 0))
+    was = where(prj, window)
+    prj.move_items([b], [], 0.0, 5.0)
+    assert went(was, where(prj, window), shift(0, 5))
+    n = np.array([4.0, -4.0 * wide, 0.0]) / np.hypot(4.0, 4.0 * wide)  # square to that wall as it is now
+    prj.push_pull_face(b, (8.5 * wide, 5.5, 1.5), n, 1.0)
+    assert went(was, where(prj, window), shift(*(n + [0, 5, 0])))
+
+
+def test_an_opening_of_the_users_own_stays_open_when_the_house_is_stretched():
+    def drawn(cut):
+        prj = scene(BEVELLED)
+        g = prj.group(lamp(prj, (10.0, 2.0, 1.5), SE, size=1.0))
+        prj.definition(g.definition).cut_opening = cut
+        stretch.stretch_items(prj, [prj.buildings[0].id], [], (2.0, 1, 1), (0, 0, 0))
+        prj._rebuild()
+        a, b, c = (prj.building_mesh.vertices[prj.building_mesh.faces[:, k]] for k in range(3))
+        return np.linalg.norm(np.cross(b - a, c - a), axis=1).sum() / 2
+
+    assert drawn(False) - drawn(True) > 1.5
 
 
 # ---------------------------------------------------------------------------------------------- not on a building

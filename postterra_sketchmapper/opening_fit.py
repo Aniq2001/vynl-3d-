@@ -20,7 +20,8 @@ ON_WALL = 0.02  # m: this near a face a thing sits on it
 ON_IT = 0.1  # m: what stands out of a wall no more than this is a part of it (a pipe, a frame)
 IN_WALL = 0.5  # m: what is seen this little behind a wall is the back of an opening in it
 GAP = 1.5  # m: a gap in a wall up to twice this wide or high (a doorway, a window) is an opening in it
-LEVEL = 0.9999  # cosine: what looks up more than this lies on a level floor, not on a sloping roof
+LEVEL = 0.9999  # cosine: a face that looks up more than this is a level floor, not a sloping roof
+FLAT = 0.95  # cosine: on a slope that looks up more than this things stand upright (Project.glue_matrix)
 MANY = 100_000  # triangles: a bigger part of a 3D model is not looked through for a face
 
 
@@ -542,7 +543,7 @@ class _Things:
         for g, n in zip(glued, _ways(glued)):
             b, m = items(g)
             self.stuck |= m
-            if n[2] <= LEVEL and m and not b and m <= models.keys():
+            if not np.isnan(n[0]) and m and not b and m <= models.keys():
                 rows.append((g, n, m))
         self.groups, self.models = [g for g, _n, _m in rows], [m for _g, _n, m in rows]
         if rows:
@@ -657,7 +658,8 @@ class _Things:
             at, start, size, first, many, low, high = s.kept("rings", lambda s=s: _rings(s))
             N = s.normals()
             off = np.einsum("ij,ij->i", N, s.vertices[at[start[first]]])[:, None] - N @ p[near].T
-            f, t = np.nonzero((N @ n[near].T > 0.99) & (abs(off) <= IN_WALL) & (N[:, 2:] <= LEVEL))
+            to = (N @ n[near].T > 0.99) | (N[:, 2:] > FLAT) & (n[near, 2] > FLAT)
+            f, t = np.nonzero(to & (N[:, 2:] <= LEVEL) & (abs(off) <= IN_WALL))
             off, t = off[f, t], near[t]
             face, ring = np.repeat(np.arange(len(f)), many[f]), _runs(first[f], many[f])  # all outlines of those faces
             by = np.all((low[ring] <= hi[t[face]]) & (high[ring] >= lo[t[face]]), axis=1)

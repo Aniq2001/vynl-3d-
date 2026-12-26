@@ -365,6 +365,41 @@ def test_an_opening_of_the_users_own_stays_open_when_the_house_is_stretched():
     assert drawn(False) - drawn(True) > 1.5
 
 
+# ---------------------------------------------------------------------------------------------- a flat roof
+def slope(prj, b):
+    """(middle, normal) of the biggest sloping face of the roof of building *b*."""
+    s = prj.building(b).roof.solid
+    f = max((k for k, n in enumerate(s.normals()) if 0.2 < n[2] < 0.9999), key=s.area)
+    return s.centroid(f), s.normals()[f]
+
+
+@pytest.mark.parametrize("kind, pitch", [("shed", None), ("butterfly", None), ("gable", 2.0), ("hip", 15.0),
+                                         ("gable", 17.5), ("gable", 19.0)])
+def test_a_skylight_on_a_flat_slope_goes_with_the_house(kind, pitch):
+    prj = scene()
+    b = prj.buildings[0].id
+    prj.set_roof(b, RoofSpec(kind, **({} if pitch is None else {"pitch": pitch})))
+    p, n = slope(prj, b)
+    light = lamp(prj, p, n, size=.6)
+    was = where(prj, light)
+    prj.move_items([b], [], 2.0, -4.0)
+    assert went(was, where(prj, light), shift(2, -4))
+    assert len(prj.copy_items([b], [], 0.0, 20.0)[1]) == 1
+    prj.remove_items([b], [])
+    assert prj.group(light) is None
+
+
+def test_what_stands_on_a_level_floor_does_not():
+    prj = scene(box(0, 0, 10, 6), box(20, 0, 30, 6))
+    b, c = (x.id for x in prj.buildings)
+    prj.set_roof(c, RoofSpec("shed"))
+    up = (0.0, 0.0, 1.0)
+    things = [lamp(prj, q, up) for q in ((5, 3, 3.0), (5, -2, 0.0), (25, 3, 0.0), (25, -0.2, 0.0))]
+    was = where(prj, *things)
+    prj.move_items([b, c], [], 0.0, 1.0)
+    assert went(was, where(prj, *things), np.eye(4))
+
+
 # ---------------------------------------------------------------------------------------------- not on a building
 def room(prj, a=(0, 0), b=(10, 6)):
     """A room with a door and a window of its own in its walls."""

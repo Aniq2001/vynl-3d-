@@ -17,6 +17,7 @@ from .. import cad, editable, face_make, lines3d, units, wall_things
 from .. import face_pick as fp
 from ..cad import CadInputError
 from ..modeling import line_ray_param
+from ..solid import FaceError
 
 COMMANDS = [
     ("pickfaces", "selectfaces", "One click in Select takes one face or edge (again: whole objects)",
@@ -703,10 +704,15 @@ class FaceSelect:
                     self._fs_push(part, groups, d)
                     continue
                 for g in groups:  # walls and roof go together as Push/Pull does it, and doors stop at each other
-                    if len(g) == 1:
-                        prj.push_pull_face(part[1], *g[0], d, checkpoint=False)
-                    else:
-                        self._fs_push(part, [g], d)
+                    try:
+                        if len(g) == 1:
+                            prj.push_pull_face(part[1], *g[0], d, checkpoint=False)
+                        else:
+                            self._fs_push(part, [g], d)
+                    except FaceError:
+                        if g is groups[0] or fp.find_face(self._fs_solid(part), *g[0]) is not None:
+                            raise
+                        raise FaceError(fp.RUN_INTO) from None  # (the ones before it took its place)
         self._fs_changed([(p, [(at + way * d, way) for g in groups for at, way in g], [])
                           for p, groups in zip(parts, rows)],
                          f"{f'{n} faces' if n > 1 else 'Face'} {'pulled' if d > 0 else 'pushed'} {self._md_len(abs(d))}")

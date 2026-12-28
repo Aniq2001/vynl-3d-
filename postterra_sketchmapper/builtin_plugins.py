@@ -984,7 +984,7 @@ def drop_to_surface(project, bids: Iterable[int], mids: Iterable[int]) -> int:
         return 0
 
     project.checkpoint()
-    project.move_each([([bid], [], 0.0, 0.0, dz) for bid, dz in b_moves]
+    project.move_each([([bid], project.its_own(bid, mids), 0.0, 0.0, dz) for bid, dz in b_moves]
                       + [([], [mid], 0.0, 0.0, dz) for mid, dz in m_moves])
     return len(b_moves) + len(m_moves)
 
@@ -1091,7 +1091,7 @@ def drop_selection_to_ground(project, bids: Iterable[int], mids: Iterable[int]) 
         return 0
 
     project.checkpoint()
-    project.move_each([([bid], [], 0.0, 0.0, dz) for bid, dz in b_moves]
+    project.move_each([([bid], project.its_own(bid, mids), 0.0, 0.0, dz) for bid, dz in b_moves]
                       + [([], [mid], 0.0, 0.0, dz) for mid, dz in m_moves])
     return len(b_moves) + len(m_moves)
 

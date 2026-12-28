@@ -7,7 +7,7 @@ import pytest
 from shapely.affinity import rotate, translate
 from shapely.geometry import Polygon, box
 
-from postterra_sketchmapper import copy_rows, designs as ds, opening_fit, overlap, quick_ops, room_ops
+from postterra_sketchmapper import builtin_plugins, copy_rows, designs as ds, opening_fit, overlap, quick_ops, room_ops
 from postterra_sketchmapper import smart_automation, solid, solid_ops, stretch
 from postterra_sketchmapper.loaders import MeshPart
 from postterra_sketchmapper.project import Project, _solid_of
@@ -712,6 +712,102 @@ def test_a_part_of_another_component_is_not_torn_out_of_it(prj):
     was = where(prj, window, chair)
     prj.move_items([b.id], [], 5.0, 0.0)
     assert went(was, where(prj, window, chair), np.eye(4))
+
+
+@pytest.mark.parametrize("do", ["duplicated", "pasted"])
+def test_a_copy_beside_a_row_of_houses_takes_only_its_own_things(win, do):  # noqa: F811
+    """The copy first stands in the houses next door and goes on from there, not with something of theirs."""
+    prj = win.project
+    first = len(prj.buildings)
+    row = [prj.add_building(box(x, 100, x + 9, 107), 3.2, base_z=0.0).id for x in (0, 9, 18)]
+    things = [g for k, b in enumerate(row) for g in (
+        put(prj, "door_panel", 9 * k + 1.2, 1.0, k=first + k), put(prj, "window_casement", 9 * k + 3.4, k=first + k),
+        ds.place_on_wall(prj, "balcony_glass", b, (9 * k + 6.4, 100.0, 1.4), S)[0].id)]
+    was = where(prj, *things)
+    win._after_model_change(select=[])
+    win._set_selection({row[0]}, set())
+    if do == "duplicated":
+        assert win.duplicate_selection()
+    else:
+        assert win.copy_selection() and win.paste_selection()
+    assert went(was, where(prj, *things), np.eye(4))
+    (new,) = {b.id for b in prj.buildings[first:]} - set(row)
+    x0 = prj.building(new).polygon.bounds[0]
+    copies = sorted(g.matrix[0, 3] - x0 for g in prj.groups if g.id not in things and g.matrix[1, 3] < 101)
+    assert np.allclose(copies, (1.2, 3.4, 6.4), atol=0.01)
+
+
+def test_a_copy_that_goes_on_top_leaves_the_things_of_the_house_under_it():
+    prj = scene(box(0, 0, 10, 6), box(0, 20, 6, 26))
+    things = [lamp(prj, (4.5, 0.0, 1.6)), put(prj, x=2.5, k=1)]
+    was = where(prj, *things)
+    new_b, new_m = prj.copy_items([prj.buildings[1].id], [], 2.0, -20.0)  # (its window comes behind the lamp)
+    ok, dz, _name = overlap.check_new_items(prj, new_b, new_m, allow_stack=True)
+    assert ok and dz == pytest.approx(3.0) and prj.building(new_b[0]).base_z == pytest.approx(3.0)
+    assert went(was, where(prj, *things), np.eye(4))
+
+
+@pytest.mark.parametrize("what", ["a pipe", "a window"])
+@pytest.mark.parametrize("do", ["ground", "surface", "snap", "drape", "random", "align"])
+def test_a_component_goes_as_a_whole_when_its_house_is_dropped(do, what):
+    """Its own place goes with it: from there the other copies are made again when one of them is changed."""
+    if what == "a window" and do == "random":
+        pytest.skip("the window goes along, the component doesn't")
+    p = scene(box(0, 0, 10, 6))
+    b = p.buildings[0].id
+    if what == "a pipe":
+        part = lamp(p, (4.0, 0.0, 2.0), glue="none")
+        p.attach_model(model_of(p, part), b)
+    else:
+        part = put(p)
+    mid = model_of(p, part)
+    p.make_component([b], [mid], "House", glue="none")
+    group = next(g for g in p.groups if g.definition == "House")
+    (c,), _new = p.copy_items([b], [mid], 30.0, 0.0)
+    p.move_items([b], [mid], 0.0, 3.0 if do == "align" else 0.0, 2.0)
+    before = p.group(group.id).matrix.copy(), p.building(b), p.model(mid).matrix.copy()
+    if do == "ground":
+        builtin_plugins.drop_selection_to_ground(p, [b], [mid])
+    elif do == "surface":
+        builtin_plugins.drop_to_surface(p, [b], [mid])
+    elif do == "snap":
+        smart_automation.run_snap_ground(p, [b], [mid])
+    elif do == "drape":
+        with_terrain(p).drape_selection([b], [mid])
+    elif do == "random":
+        builtin_plugins.randomize_selection_transform(p, [b], [mid], seed=4)
+    else:
+        smart_automation.run_align_space(p, [b, c], [m.id for m in p.models], axis="X")
+    a = p.group(group.id).matrix @ np.linalg.inv(before[0])
+    assert not np.allclose(a, np.eye(4))
+    assert np.allclose(p.model(mid).matrix, a @ before[2])
+    assert np.allclose(p.building(b).base_z, before[1].base_z + (0.0 if do in ("random", "align") else -2.0))
+
+
+def with_terrain(p):
+    """The Drape tool of a window with a flat piece of ground at height 0."""
+    from types import SimpleNamespace
+
+    from postterra_sketchmapper.ui.sandbox_tools import SandboxTools
+
+    class Tool(SandboxTools):
+        def __init__(self):
+            self.project = p
+
+        def terrains(self):
+            return [None]
+
+        def _model_mesh(self, _t):
+            return np.array([(-50, -50, 0), (50, -50, 0), (50, 50, 0), (-50, 50, 0)], float), np.array(
+                [(0, 1, 2), (0, 2, 3)])
+
+        def _after_model_change(self, *_a, **_k):
+            pass
+
+        def statusBar(self):
+            return SimpleNamespace(showMessage=lambda *_a: None)
+
+    return Tool()
 
 
 # ---------------------------------------------------------------------------------------------- what else looks at it

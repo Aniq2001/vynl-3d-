@@ -337,6 +337,7 @@ def run_snap_ground(prj, selected_bids=(), selected_mids=(), **_kw) -> Automatio
     """Drop all (or selected) buildings and models cleanly onto exact site ground_z."""
     target_bids = set(selected_bids) if (selected_bids or selected_mids) else {b.id for b in prj.buildings}
     target_mids = set(selected_mids) if (selected_bids or selected_mids) else {m.id for m in prj.models}
+    chosen = frozenset(target_mids)
     locked_b, locked_m = prj.locked_items() if hasattr(prj, "locked_items") else (set(), set())
     target_mids -= locked_m | prj._with_attached(target_bids, ())  # (a window goes with its house, not to the ground)
     target_bids -= locked_b
@@ -365,7 +366,7 @@ def run_snap_ground(prj, selected_bids=(), selected_mids=(), **_kw) -> Automatio
         gz = _gz((c.x, c.y))
         dz = gz - float(b.base_z)
         if abs(dz) > 1e-4:
-            moves.append(([bid], [], 0.0, 0.0, dz))
+            moves.append(([bid], prj.its_own(bid, chosen), 0.0, 0.0, dz))
             moved_b += 1
 
     for mid in [m.id for m in prj.models if m.id in target_mids]:
@@ -452,7 +453,8 @@ def run_align_space(prj, selected_bids=(), selected_mids=(), gap_m: float = 2.0,
                                 f"Items are already aligned along {ax} with {gap:.1f} m spacing.", needs_render=False)
 
     prj.checkpoint()
-    prj.move_each([([iid], [], dx, dy) if kind == "b" else ([], [iid], dx, dy) for kind, iid, dx, dy in moves])
+    prj.move_each([([iid], prj.its_own(iid, mids), dx, dy) if kind == "b" else ([], [iid], dx, dy)
+                   for kind, iid, dx, dy in moves])
     prj._rebuild()
     return AutomationResult(
         "align_space", "Auto-Align & Evenly Space", True,

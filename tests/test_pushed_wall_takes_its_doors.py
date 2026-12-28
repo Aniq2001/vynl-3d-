@@ -9,11 +9,13 @@ from shapely.geometry import Point, Polygon, box
 
 from postterra_sketchmapper import designs as ds, gui, wall_things
 from postterra_sketchmapper.door_holes import Door, Walls
+from postterra_sketchmapper.loaders import MeshPart
 from postterra_sketchmapper.project import Project, _solid_of
 from postterra_sketchmapper.roofs import RoofSpec
 from postterra_sketchmapper.room_ops import wall_designs
-from postterra_sketchmapper.solid import FaceError
+from postterra_sketchmapper.solid import FaceError, Solid
 from postterra_sketchmapper.ui.facetools import push_direction_for_angle, push_solid_face
+from test_house_takes_its_doors import lamp
 
 S, E, W, N = (0.0, -1.0, 0.0), (1.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 1.0, 0.0)
 AT = (6.0, 0.0, 2.9)  # on the south wall, clear of its doors
@@ -573,6 +575,67 @@ def test_what_is_mostly_on_the_higher_house_next_door_stays_there():
     was = {g: at(prj, g) for g in signs}
     prj.push_pull_face(bid, AT, S, 1.0)
     assert went(prj, was) == [(0, 0, 0), (0, 0, 0), (0, -1, 0)]
+
+
+@pytest.mark.parametrize("glue", ["none", "vertical"])
+def test_a_door_in_another_component_goes_with_that_or_not_at_all(glue):
+    """An entrance made of a door and a step: it is one thing, as when the house is moved."""
+    prj = house()
+    bid = prj.buildings[0].id
+    door, window = put(prj, DOOR, (3, 0, 1.6)), put(prj, WINDOW, (8, 0, 1.6))
+    parts = [*prj.group_items(door)[1], block(prj, (3, -1.0, 0.0))]
+    a = np.eye(4)
+    a[:3, 3] = 3.0, 0.0, 1.6
+    prj.make_component([], parts, "Entrance", glue=glue)
+    entrance = next(g for g in prj.groups if g.definition == "Entrance")
+    if glue != "none":
+        entrance.glue_axis = prj.group(door).glue_axis
+    was = {g: at(prj, g) for g in (entrance.id, door, window)}
+    step, y = prj.model(parts[-1]), prj.model(parts[-1]).matrix[1, 3]
+    prj.push_pull_face(bid, AT, S, 1.0)
+    d = 0.0 if glue == "none" else -1.0
+    assert went(prj, was) == [(0, d, 0), (0, d, 0), (0, -1, 0)] and prj.model(step.id).matrix[1, 3] - y == d
+    assert whole(prj).is_closed() and hole(prj, window) and bool(hole(prj, door)) == (glue != "none")
+
+
+def block(prj, point, size=0.6) -> int:
+    v, f, _ = Solid.from_prism(box(-size / 2, -size / 2, size / 2, size / 2), 0, 0.2).triangles()
+    m = prj._add_geo_model("Step", [MeshPart(vertices=v, faces=f, color=(9, 9, 9), name="Step")], "x")
+    m.matrix[:3, 3] = point
+    return m.id
+
+
+@pytest.mark.parametrize("on_it", ["nothing", "a window"])
+def test_walls_pushed_into_each_other_say_so(win, on_it):
+    win.project = prj = house(shape=box(0, 0, 10, 6))
+    bid = prj.buildings[0].id
+    prj._face_edit(bid, lambda s: s)
+    if on_it != "nothing":
+        put(prj, WINDOW, (2.5, 0, 1.6)), put(prj, DOOR, (0, 3, 1.6), W)
+    win._after_model_change(select=[])
+    s, n = prj.building(bid).solid, len(prj._undo)
+    win._fs_faces = {(("b", bid, "walls"), f) for f in range(len(s.faces))
+                     if abs(s.normal(f)[2]) < 0.01 and np.ptp(s.loop_points(f)[:, 2]) > 3}
+    assert len(win._fs_faces) == 4
+    with pytest.raises(ValueError, match="run into each other"):
+        win._fs_push_by(-1.5 if on_it != "nothing" else -3.5)
+    win._fs_faces = set()
+    assert len(prj._undo) == n and np.allclose(whole(prj).bounds, ((0, 0, 0), (10, 6, 3.2)))
+
+
+@pytest.mark.parametrize("pitch", [8.0, 15.0, 30.0])
+def test_what_is_on_a_slope_goes_with_it_a_flat_one_too(pitch):
+    prj = house()
+    bid = prj.buildings[0].id
+    prj.set_roof(bid, RoofSpec("gable", pitch=pitch))
+    prj.set_roof_locked(bid, True)
+    s = prj.buildings[0].roof.solid
+    f = next(f for f in range(len(s.faces)) if s.normal(f)[1] < -0.1 and s.normal(f)[2] > 0.5)
+    n, middle = s.normal(f), s.loop_points(f).mean(axis=0)
+    light = lamp(prj, tuple(middle), tuple(n))
+    was = {light: at(prj, light)}
+    prj.push_pull_face(bid, tuple(middle + (3.0, 0, 0)), tuple(n), 0.4)
+    assert np.allclose(at(prj, light) - was[light], 0.4 * n, atol=1e-6)
 
 
 # ---------------------------------------------------------------------------------------------- with the mouse

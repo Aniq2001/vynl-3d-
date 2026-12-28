@@ -1817,6 +1817,11 @@ class Project(GroupOps):
                 along -= stays - on(bids & locked_b)
         return mids | along
 
+    def its_own(self, bid, mids) -> list:
+        """Those of the chosen models *mids* that go with building *bid* anyway: when they are named too, a component
+        chosen as a whole goes as one, with its own place."""
+        return sorted(self._with_attached([bid], ()).intersection(mids or ()))
+
     def _prune_links(self, buildings_replaced: bool = False):
         """Links (attached models, owned dimensions) to things no longer in the design go: ids come back for new
         things, which must not take them over. *buildings_replaced*: every building is new (outlines found again),
@@ -4618,13 +4623,13 @@ class Project(GroupOps):
         lb, lm = self.locked_items()
         return bids - lb, mids - lm
 
-    def item_pose(self, bids, mids, holes: bool = True) -> dict:
+    def item_pose(self, bids, mids, holes: bool = True, doors: bool = True) -> dict:
         """Copy of buildings, model placements and their stickers; pass it as *base* to the drag tools
         (move_items, rotate_items, scale_items) so the steps of a drag don't add up. With *holes*, the doors and
-        windows in it take the holes they are set in along (door_holes.py)."""
+        windows in it take the holes they are set in along (door_holes.py). *doors*: as in _with_attached."""
         bids, picked = {int(i) for i in (bids or ())}, {int(i) for i in (mids or ())}
         still = bids & self.locked_items()[0]  # these don't move, and neither do the doors on them
-        mids = self._with_attached(bids - still, picked)  # what was made on a building goes too, and its doors
+        mids = self._with_attached(bids - still, picked, doors)  # what was made on a building goes too, and its doors
         mids -= opening_fit.on_buildings(self, still)
         along = {i for i in mids - picked if i not in self.attached}
         mine = [i for i, st in enumerate(self.stickers)
@@ -4771,6 +4776,11 @@ class Project(GroupOps):
         """Move buildings and models (with their stickers); dz lifts buildings' base and roof too."""
         d = (_num(dx, "distance"), _num(dy, "distance"), _num(dz, "distance"))
         self._transform_items(bids, mids, lambda b: _translation(*self._on_glue(b, d)), checkpoint, base)
+
+    def move_new(self, bids, mids, dx: float, dy: float, dz: float = 0.0) -> None:
+        """Move things that were just made to where they go, in the undo step that made them: these alone. (Until
+        then a copy of a house may stand in another one, and what is on that would seem to be on it.)"""
+        self.move_items(bids, mids, dx, dy, dz, checkpoint=False, base=self.item_pose(bids, mids, doors=False))
 
     def move_each(self, moves) -> None:
         """Move things each its own way, [(bids, mids, dx, dy, dz)], inside the undo step the caller made. What goes

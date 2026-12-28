@@ -234,11 +234,18 @@ def _found(prj, b) -> Hung:
     shift, near = walls.of(b)
     lo, hi = (np.array([f(s.vertices, axis=0) for s in near.values()]) for f in (np.min, np.max))
     lo, hi = lo.min(axis=0) + shift - opening_fit.IN_WALL, hi.max(axis=0) + shift + opening_fit.IN_WALL
-    out, items, loose = {}, {}, []
+    out, items, found, parts, loose, other = {}, {}, [], [], [], {}
 
     def side(home) -> Side:
         name, f = min(home[0])  # (a surround and the wall round it look the same way)
         return out.setdefault(home, Side(near[name].normal(f), home[1], name, near))
+
+    def take(home, recess, bids, mids):
+        if recess is not None:
+            side(home).recesses.append(recess)
+        held = items.setdefault(home, (set(), set()))
+        held[0].update(bids - locked[0])
+        held[1].update(mids - locked[1])
 
     at = np.array([g.matrix[:3, 3] for g in prj.groups], float).reshape(-1, 3)
     close = [g for g, ok in zip(prj.groups, np.all((at >= lo) & (at <= hi), axis=1)) if ok and g.definition]
@@ -259,26 +266,29 @@ def _found(prj, b) -> Hung:
             home = None if n is None else _on(_face_at(near, _middle(prj, g, bids, mids) - shift, n))
             if home is None and n is not None:
                 loose.append((g, n, bids, mids))
-        if home is None:
-            continue
-        if recess is not None:
-            side(home).recesses.append(recess)
-        held = items.setdefault(home, (set(), set()))
-        held[0].update(bids - locked[0])
-        held[1].update(mids - locked[1])
+        if home is not None:
+            if g.parent not in other:
+                other[g.parent] = _in_another(prj, g, b.id)
+            (parts if other[g.parent] else found).append((home, recess, bids, mids))
+    for row in found:
+        take(*row)
     if loose:  # what goes with the building because it sits on it goes with the face it sits on
         here = opening_fit.on_buildings(prj, {b.id})
         for g, n, bids, mids in loose:
             if mids and mids <= here:
                 home = _on(_sits_on(near, g.matrix[:3, 3] - shift, n, prj._items_points(bids, mids) - shift))
                 if home is not None:
-                    held = items.setdefault(home, (set(), set()))
-                    held[1].update(mids - locked[1])
+                    take(home, None, set(), mids)
+    along = {i for _bids, mids in items.values() for i in mids}
+    for home, recess, bids, mids in parts:
+        if mids - locked[1] <= along:  # the component it is a part of goes, and its hole must too
+            take(home, recess, bids, mids)
     for home, (bids, mids) in items.items():
         side(home).pose = prj.item_pose(bids, mids, holes=False)
     for i, st in enumerate(prj.stickers):
         if st.building_id == b.id:
-            home = _on(_face_at(near, np.asarray(st.center, float) - shift, np.asarray(st.normal, float)))
+            home = _on(_face_at(near, np.asarray(st.center, float) - shift, np.asarray(st.normal, float),
+                                lambda N, n: np.flatnonzero(N @ n > 0.99)))
             if home is not None:
                 pose = side(home).pose
                 pose.setdefault("stickers", {})[i] = (np.array(st.center, float), np.array(st.normal, float))
@@ -286,10 +296,18 @@ def _found(prj, b) -> Hung:
     return Hung(out)
 
 
+def _in_another(prj, g, bid) -> bool:
+    """Is copy *g* a part of another component, one without the building *bid*? That goes as a whole or stays, as when
+    the building is moved (opening_fit._Things)."""
+    a = prj.group(g.parent)
+    while a is not None and not (a.definition and bid not in prj.group_items(a.id)[0]):
+        a = prj.group(a.parent)
+    return a is not None
+
+
 def _looks(prj, g):
     """The way a copy that sticks to a wall or a sloping roof looks there; None for one that doesn't."""
-    n = None if prj.definition(g.definition).glue == "none" else opening_fit._out(g)
-    return None if n is None or n[2] > 0.95 else n
+    return None if prj.definition(g.definition).glue == "none" else opening_fit._out(g)
 
 
 def _middle(prj, g, bids, mids) -> np.ndarray:
@@ -300,11 +318,18 @@ def _middle(prj, g, bids, mids) -> np.ndarray:
     return m - ((m - o) @ n) * n
 
 
-def _face_at(near: dict, p, n) -> tuple | None:
+def _seats(N, n) -> np.ndarray:
+    """Which of the faces with the normals *N* a thing that looks the way *n* can sit on: on a slope that is nearly flat
+    it stands upright, and what stands on a level floor stays there (as opening_fit._Things._seats has it)."""
+    flat = (N[:, 2] > opening_fit.FLAT) & (n[2] > opening_fit.FLAT)
+    return np.flatnonzero(((N @ n > 0.99) | flat) & (N[:, 2] <= opening_fit.LEVEL))
+
+
+def _face_at(near: dict, p, n, seats=_seats) -> tuple | None:
     """(which solid, face) that the point *p* of a thing that looks the way *n* is on, over its openings too."""
     for name, s in near.items():
         N = s.normals()
-        for f in np.flatnonzero(N @ n > 0.99):
+        for f in seats(N, n):
             if abs(float((p - s.vertices[s.faces[f][0][0]]) @ N[f])) <= FLUSH:
                 poly, o, u, v = s.polygon2d(int(f))
                 if Polygon(poly.exterior).buffer(SAME).covers(Point(float((p - o) @ u), float((p - o) @ v))):
@@ -321,7 +346,7 @@ def _sits_on(near: dict, p, n, body) -> tuple | None:
     spot, rows = box(*lo, *hi), []
     for name, s in near.items():
         N = s.normals()
-        for f in np.flatnonzero(N @ n > 0.99):
+        for f in _seats(N, n):
             ring = s.vertices[s.faces[f][0]] - p
             off, q = abs(float(ring[0] @ N[f])), ring @ axes
             if off <= opening_fit.IN_WALL and np.all((q.min(axis=0) < hi) & (q.max(axis=0) > lo)):

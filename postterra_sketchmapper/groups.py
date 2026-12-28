@@ -228,8 +228,11 @@ class GroupOps:
     def groups_within(self, bids, mids, picked=None) -> list:
         """Ids of the groups all of whose (non-empty) contents are among the items, outer ones first. *picked*: those of
         *mids* that were chosen themselves. The others only go along: a group with something chosen in it is not chosen
-        as a whole because of them (a house alone with its doors in an open group)."""
+        as a whole because of them (a house alone with its doors in an open group). What was made on a building is a
+        part of that."""
         bids, mids = set(bids or ()), set(mids or ())
+        if picked is not None:
+            picked = set(picked) | {m for m, b in self.attached.items() if b in bids}
         out = []
         for g in self.groups:
             gb, gm = self.group_items(g.id)

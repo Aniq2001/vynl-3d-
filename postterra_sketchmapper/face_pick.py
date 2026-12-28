@@ -377,12 +377,15 @@ def moved(s: Solid, ids, delta) -> Solid:
     return s.move_vertices(ids, delta)
 
 
+RUN_INTO = "The faces run into each other that way. Try a shorter push, or push them one by one."
+
+
 def pushed(s: Solid, rows, distance: float) -> Solid:
     """Each group of *rows* [(inside point, normal), ...] (side by side on one plane) pushed or pulled, one after the
     other."""
     for group in rows:
         fs = [find_face(s, p, n) for p, n in group]
         if any(f is None for f in fs):
-            raise FaceError("The faces run into each other that way. Try a shorter push, or push them one by one.")
+            raise FaceError(RUN_INTO)
         s = s.push_pull(fs if len(fs) > 1 else fs[0], distance)
     return s

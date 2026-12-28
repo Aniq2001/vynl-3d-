@@ -1283,7 +1283,7 @@ def check_new_items(
     if not ok:
         return False, 0.0, ref
     if abs(dz) > 1e-6:
-        project.move_items(nb, nm, 0.0, 0.0, dz, checkpoint=False)
+        project.move_new(nb, nm, 0.0, 0.0, dz)
     return True, dz, ref
 
 

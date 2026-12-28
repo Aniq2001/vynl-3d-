@@ -618,7 +618,7 @@ class ClipboardTools:
                         self.project._redo.pop()
                     self._clipboard_status(overlap.BLOCKED_MSG)
                     return False
-                self.project.move_items(new_b, new_m, delta[0], delta[1], delta[2], checkpoint=False)
+                self.project.move_new(new_b, new_m, delta[0], delta[1], delta[2])
 
         self._after_model_change(select=list(new_b))
         self._set_selection(set(new_b), set(new_m))
@@ -644,14 +644,14 @@ class ClipboardTools:
         prj = self.project
         if not opening_fit.hung(prj, new_b, new_m):
             return False
-        prj.move_items(new_b, new_m, *(-v for v in off), checkpoint=False)
+        prj.move_new(new_b, new_m, *(-v for v in off))
         ways = opening_fit.beside(prj, new_b, new_m)
         cands, static = self._copy_colliders(new_b, new_m, hidden) if ways else ([], [])
         for v in ways:
             if overlap.first_overlap([overlap.shift_collider(c, *v) for c in cands], static) is None:
-                prj.move_items(new_b, new_m, *v, checkpoint=False)
+                prj.move_new(new_b, new_m, *v)
                 return True
-        prj.move_items(new_b, new_m, *off, checkpoint=False)
+        prj.move_new(new_b, new_m, *off)
         return False
 
     def duplicate_selection(self) -> bool:
@@ -679,7 +679,7 @@ class ClipboardTools:
                     self.project._redo.pop()
                 self._clipboard_status(overlap.BLOCKED_MSG)
                 return False
-            self.project.move_items(new_b, new_m, delta[0], delta[1], delta[2], checkpoint=False)
+            self.project.move_new(new_b, new_m, delta[0], delta[1], delta[2])
 
         self._after_model_change(select=list(new_b))
         self._set_selection(set(new_b), set(new_m))

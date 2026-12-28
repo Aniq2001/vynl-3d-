@@ -379,11 +379,11 @@ class SandboxTools(TerrainEditTools):
         if bids is None and mids is None:
             bids, mids = self._selection()
         along = self.project._with_attached(bids or (), ())  # a window goes with its building
-        bids, mids = list(bids or []), [i for i in (mids or []) if i not in along
+        bids, chosen, mids = list(bids or []), mids, [i for i in (mids or []) if i not in along
                                         and not is_terrain(self.project.model(i))]
         moves = []
         for bid in bids:
-            moves.append(([bid], [], *self._footprint_of(bid=bid)))
+            moves.append(([bid], self.project.its_own(bid, chosen), *self._footprint_of(bid=bid)))
         for mid in mids:
             moves.append(([], [mid], *self._footprint_of(mid=mid)))
         prj = self.project

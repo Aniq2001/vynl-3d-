@@ -598,8 +598,9 @@ def test_a_door_in_another_component_goes_with_that_or_not_at_all(glue):
     assert whole(prj).is_closed() and hole(prj, window) and bool(hole(prj, door)) == (glue != "none")
 
 
-def test_an_entrance_round_a_corner_stays_in_both_of_its_holes():
-    """Its doors are in two walls: it can't go with one of them."""
+def test_an_entrance_round_a_corner_goes_with_neither_wall():
+    """Its doors are in two walls and it is one thing: it can't go with one of them without leaving the hole in the
+    other. (The one in the wall that is pushed is left behind, as before.)"""
     prj = house()
     bid = prj.buildings[0].id
     doors = [put(prj, DOOR, (10.8, 0, 1.6)), put(prj, DOOR, (12, 1.2, 1.6), E)]
@@ -607,10 +608,11 @@ def test_an_entrance_round_a_corner_stays_in_both_of_its_holes():
     corner = next(g for g in prj.groups if g.definition == "Corner")
     corner.glue_axis = prj.group(doors[0]).glue_axis
     was = {g: at(prj, g) for g in (corner.id, *doors)}
-    for point, n in ((AT, S), ((12.0, 5.0, 1.6), E)):
-        prj.push_pull_face(bid, point, n, 1.0)
-        assert went(prj, was) == [(0, 0, 0)] * 3 and whole(prj).is_closed()
-        prj.undo()
+    for point, n, other in ((AT, S, doors[1]), ((12.0, 5.0, 1.6), E, doors[0])):
+        for d in (1.0, -1.0):
+            prj.push_pull_face(bid, point, n, d)
+            assert went(prj, was) == [(0, 0, 0)] * 3 and whole(prj).is_closed() and hole(prj, other)
+            prj.undo()
 
 
 @pytest.mark.parametrize("roof", ["gable", "hip"])

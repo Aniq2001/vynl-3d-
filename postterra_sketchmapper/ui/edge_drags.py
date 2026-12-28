@@ -140,10 +140,11 @@ class EdgeDrags:
         if not getattr(self, "osnap_on", True):
             return None
         self._pp_left_out = frozenset({int(d["ids"][0])})  # its own corners go along: it stuck to where it just was
+        self._pp_left_out_models = frozenset(self._push_models(d))  # (and so do those of the doors on its walls)
         try:
             hit = self.pinpoint_pick_3d(*self.plotter.iren.interactor.GetEventPosition(), allow_face=False)
         finally:
-            self._pp_left_out = frozenset()
+            self._pp_left_out = self._pp_left_out_models = frozenset()
         if hit is None or hit.kind not in ("endpoint", "midpoint", "center", "intersection", "guide"):
             return None
         if d.get("roof"):  # not onto what the roof hides: the corner of a lower wing, the ground under it

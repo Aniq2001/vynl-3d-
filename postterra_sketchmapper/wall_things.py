@@ -102,6 +102,7 @@ class Hung:
     sides: dict = field(default_factory=dict)  # {({(which solid, face)}: all to be pushed, moves_only): Side}
     filled: dict = field(default_factory=dict)  # {the doors: the building without their holes}
     went: list = field(default_factory=list)  # the sides whose things the last push from here took along
+    still: list = field(default_factory=list)  # the recesses of doors that stay where they are: locked ones
 
     def on(self, faces) -> list:
         """The sides that go when *faces* are pushed."""
@@ -260,7 +261,7 @@ def _found(prj, b) -> Hung:
     shift, near = walls.of(b)
     lo, hi = (np.array([f(s.vertices, axis=0) for s in near.values()]) for f in (np.min, np.max))
     lo, hi = lo.min(axis=0) + shift - opening_fit.IN_WALL, hi.max(axis=0) + shift + opening_fit.IN_WALL
-    out, items, found, parts, loose, other = {}, {}, [], [], [], {}
+    out, items, found, parts, loose, other, still = {}, {}, [], [], [], {}, []
 
     def side(home) -> Side:
         name, f = min(home[0])  # (a surround and the wall round it look the same way)
@@ -279,6 +280,7 @@ def _found(prj, b) -> Hung:
     locked = prj.locked_items()
     for g in close:
         if prj._stays(g, *locked):
+            still += [_door_at(doors[g.id], near, shift)[1]] if g.id in doors else []
             continue
         bids, mids = prj.group_items(g.id)
         if b.id in bids:
@@ -316,6 +318,8 @@ def _found(prj, b) -> Hung:
     for home, recess, bids, mids, _whole in parts:
         if mids - locked[1] <= along:  # the component it is a part of goes, and its hole must too
             take(home, recess, bids, mids)
+        else:
+            still.append(recess)
     for home, (bids, mids) in items.items():
         side(home).pose = prj.item_pose(bids, mids, holes=False)
     for i, st in enumerate(prj.stickers):
@@ -326,7 +330,7 @@ def _found(prj, b) -> Hung:
                 pose = side(home).pose
                 pose.setdefault("stickers", {})[i] = (np.array(st.center, float), np.array(st.normal, float))
                 pose.setdefault("sticker_sizes", {})[i] = (st.width, st.height)
-    return Hung(out)
+    return Hung(out, still=[r for r in still if r is not None])
 
 
 def _in_another(prj, g, bid) -> int | None:

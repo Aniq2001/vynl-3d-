@@ -1677,12 +1677,16 @@ class Solid:
     def move_vertices(self, ids, delta) -> "Solid":
         """Move vertices (an edge, a corner); faces that bend are folded into triangles, as SketchUp does."""
         V = self.vertices.copy()
-        ids = sorted({int(i) for i in ids})
-        V[ids] += np.asarray(delta, float)
+        V[sorted({int(i) for i in ids})] += np.asarray(delta, float)
+        return self.at_corners(V)
+
+    def at_corners(self, V) -> "Solid":
+        """The solid with its vertices at *V*, folded as in :meth:`move_vertices`."""
+        ids = set(np.flatnonzero(np.any(V != self.vertices, axis=1)).tolist())
         moved = Solid(V, self.faces)
         faces = []
         for f, face in enumerate(moved.faces):
-            if not set(ids) & {i for loop in face for i in loop} or moved._planar(f):
+            if not ids & {i for loop in face for i in loop} or moved._planar(f):
                 faces.append(face)
                 continue
             faces += [[list(t)] for t in self._bent(f, V)]

@@ -285,6 +285,7 @@ class PinpointTools:
         return (tuple(b_sig), tuple(m_sig), tuple(g_sig), gp_sig, frozenset(hb), frozenset(hm))
 
     _pp_left_out = frozenset()  # buildings whose own points are no target now: the one being dragged
+    _pp_left_out_models = frozenset()  # the same for models
 
     def _pp_scene_snap(self) -> SceneSnap3D:
         """Return cached :class:`SceneSnap3D`, lazily rebuilding whenever visible geometry changes."""
@@ -296,7 +297,7 @@ class PinpointTools:
         else:
             hb = set(getattr(self, "hidden_ids", ()))
             hm = set(getattr(self, "hidden_models", ()))
-        hb = set(hb) | self._pp_left_out
+        hb, hm = set(hb) | self._pp_left_out, set(hm) | self._pp_left_out_models
         sig = self._pp_scene_sig(hb, hm)
         if getattr(self, "_pp_cache", None) is not None and sig == getattr(self, "_pp_cache_sig", None):
             return self._pp_cache

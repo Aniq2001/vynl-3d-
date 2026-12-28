@@ -40,8 +40,12 @@ class PushThings:
         return wall_things.moves(self._push_sides(d), t, bool(d.get("pushcopy")), d.get("push_dir"))
 
     def _push_models(self, d) -> set:
-        """The numbers of the models that go along with what drag *d* moves."""
-        return {i for side in self._push_sides(d) for i in side.pose.get("models", {})}
+        """The numbers of the models that go along with what drag *d* moves; for the edge of a building all that can."""
+        sides = self._push_sides(d)
+        if d.get("kind") == "edge" and not d.get("roof") and d.get("base"):
+            b0 = d["base"]["buildings"][d["ids"][0]]
+            sides = wall_things.hung(self.project, b0, d["base"]).sides.values()
+        return {i for side in sides for i in side.pose.get("models", {})}
 
     def _things_stop(self, d, t: float) -> tuple:
         """(*t*, or how far the doors and windows can go with the wall; None, or what to say then)."""

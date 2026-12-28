@@ -29,6 +29,7 @@ from .door_holes import Door, Walls, _doors, _same_parts
 from .solid import FaceError, Solid, face_axes
 from .wall_hole import EDGE, FLUSH, LOOKS, SAME, TOUCH, Hole, _along, _no_openings, _shared_out, tried
 
+UNDER = -0.3  # cosine: what looks down more than this is the underside of a roof (steep to 72 degrees), not a wall
 BAND = 0.35  # m: a band no wider than this round a door is a surround, not a part of the wall
 SQUARE = 1e-4  # cosine: the side of a recess is square to the wall (a file has corners to 1e-6 m, a recess is not deep)
 
@@ -55,7 +56,7 @@ class Side:
     near: dict  # the solids of the building, near the origin
     recesses: list = field(default_factory=list)
     pose: dict = field(default_factory=dict)  # Project.item_pose of the things, where they were
-    room: dict = field(default_factory=dict)  # {way: reach}
+    room: dict = field(default_factory=dict)  # {way: reach, ("eaves", which recess): to_eaves}
 
     def reach(self, way=None) -> tuple:
         """(how far in, below 0; how far out) the face can go along *way* (its normal when None): until the hole of a
@@ -68,8 +69,15 @@ class Side:
             back = out = np.inf
             for r in self.recesses:
                 back = min(back, r.deep if r.through else _clear(r.on, near, r.on.o - r.deep * r.on.n, way, -1))
-                out = min(out, _clear(r.on, near, r.on.o + r.front * r.on.n, way, 1))
+                out = min(out, _clear(r.on, near, r.on.o + r.front * r.on.n, way, 1, eaves=r.door is None))
             self.room[key] = (min(EDGE - back, 0.0), max(out - EDGE, 0.0))
+        return self.room[key]
+
+    def to_eaves(self, r: Recess) -> float:
+        """How far recess *r* can go out with the wall before that goes through the eaves, when they are one shape."""
+        key = ("eaves", id(r))
+        if key not in self.room:
+            self.room[key] = max(_clear(r.on, self.near, r.on.o, r.on.n, 1) - EDGE, 0.0)
         return self.room[key]
 
     def is_back(self, ring) -> bool:
@@ -141,7 +149,8 @@ class Push:
             for r in side.recesses:
                 if direction is None and r.walls and r.through:
                     continue  # the wall is thinner or thicker, and the hole goes through it as before
-                if direction is None and r.back is not None and not (d > 0 and (copy or r.crosses)):
+                if direction is None and r.back is not None and not (d > 0 and (
+                        copy or r.crosses or r.door is not None and d > side.to_eaves(r))):
                     self._backs.append((r.back, v))
                 else:
                     self._again.append((r, v, max(float(v @ side.n), 0.0) if r.through else 0.0))
@@ -263,14 +272,15 @@ def _found(prj, b) -> Hung:
                 continue  # its hole is in the wall of a room that stands by this one
         else:
             n, recess = _looks(prj, g), None
-            home = None if n is None else _on(_face_at(near, _middle(prj, g, bids, mids) - shift, n))
-            if home is None and n is not None:
+            p = None if n is None else _middle(prj, g, bids, mids) - shift
+            home = None if n is None else _on(_face_at(near, p, n))
+            if home is None and n is not None and _face_at(near, p, n, _floors) is None:
                 loose.append((g, n, bids, mids))
         if home is not None:
             if g.parent not in other:
                 other[g.parent] = _in_another(prj, g, b.id)
-            (parts if other[g.parent] else found).append((home, recess, bids, mids))
-    for row in found:
+            (found if other[g.parent] is None else parts).append((home, recess, bids, mids, other[g.parent]))
+    for *row, _whole in found:
         take(*row)
     if loose:  # what goes with the building because it sits on it goes with the face it sits on
         here = opening_fit.on_buildings(prj, {b.id})
@@ -279,8 +289,15 @@ def _found(prj, b) -> Hung:
                 home = _on(_sits_on(near, g.matrix[:3, 3] - shift, n, prj._items_points(bids, mids) - shift))
                 if home is not None:
                     take(home, None, set(), mids)
+    for home, recess, _bids, mids, a in parts:  # a component with a door in another wall too can't go with this one
+        if recess is not None:
+            sides = [key for key, held in items.items() if mids - locked[1] <= held[1]]
+            if sides and not any(key[0] & home[0] for key in sides):
+                for held in (items[key] for key in sides):
+                    held[0].difference_update(prj.group_items(a)[0])
+                    held[1].difference_update(prj.group_items(a)[1])
     along = {i for _bids, mids in items.values() for i in mids}
-    for home, recess, bids, mids in parts:
+    for home, recess, bids, mids, _whole in parts:
         if mids - locked[1] <= along:  # the component it is a part of goes, and its hole must too
             take(home, recess, bids, mids)
     for home, (bids, mids) in items.items():
@@ -296,13 +313,15 @@ def _found(prj, b) -> Hung:
     return Hung(out)
 
 
-def _in_another(prj, g, bid) -> bool:
-    """Is copy *g* a part of another component, one without the building *bid*? That goes as a whole or stays, as when
+def _in_another(prj, g, bid) -> int | None:
+    """The biggest component without the building *bid* that copy *g* is a part of. It goes as a whole or stays, as when
     the building is moved (opening_fit._Things)."""
-    a = prj.group(g.parent)
-    while a is not None and not (a.definition and bid not in prj.group_items(a.id)[0]):
+    out, a = None, prj.group(g.parent)
+    while a is not None:
+        if a.definition and bid not in prj.group_items(a.id)[0]:
+            out = a.id
         a = prj.group(a.parent)
-    return a is not None
+    return out
 
 
 def _looks(prj, g):
@@ -323,6 +342,11 @@ def _seats(N, n) -> np.ndarray:
     it stands upright, and what stands on a level floor stays there (as opening_fit._Things._seats has it)."""
     flat = (N[:, 2] > opening_fit.FLAT) & (n[2] > opening_fit.FLAT)
     return np.flatnonzero(((N @ n > 0.99) | flat) & (N[:, 2] <= opening_fit.LEVEL))
+
+
+def _floors(N, n) -> np.ndarray:
+    """Which of them are level, for a thing that stands upright."""
+    return np.flatnonzero((N[:, 2] > opening_fit.LEVEL) & (n[2] > opening_fit.FLAT))
 
 
 def _face_at(near: dict, p, n, seats=_seats) -> tuple | None:
@@ -472,10 +496,11 @@ def _through(on: Hole, near: dict) -> float:
                 if deep < back - SAME and _along(on.outline, p.boundary) > own), default=np.inf)
 
 
-def _clear(on: Hole, near: dict, o, way, sign: int) -> float:
+def _clear(on: Hole, near: dict, o, way, sign: int, eaves: bool = True) -> float:
     """How far the outline of the hole, put at *o*, can go along *way* (*sign* 1) or back along it (-1) before it meets
     a face that looks against *way*: a wall in front of it, or the end of the wall behind it. The roof counts only for a
-    hole that is in it: its eaves go with the wall under them, or the wall goes through them."""
+    hole that is in it: its eaves go with the wall under them, or the wall goes through them. (*eaves* False: that of a
+    house whose walls and roof are one shape neither.)"""
     shape, best = on.outline.buffer(-SAME), np.inf
     if shape.is_empty:
         return best
@@ -484,6 +509,8 @@ def _clear(on: Hole, near: dict, o, way, sign: int) -> float:
     at = on.flat(np.asarray(o)[None])[0]
     for s in [near[name] for name in {"walls", *(row[0] for row in on.wall)} if name in near]:
         looks = s.normals() @ way < -1e-6
+        if not eaves:
+            looks &= s.normals()[:, 2] > UNDER
         if straight:
             lo, hi = on._boxes(s)
             looks &= np.all((lo[:, :2] < [x1, y1]) & (hi[:, :2] > [x0, y0]), axis=1)

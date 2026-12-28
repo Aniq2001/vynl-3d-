@@ -784,6 +784,62 @@ def test_a_component_goes_as_a_whole_when_its_house_is_dropped(do, what):
     assert np.allclose(p.building(b).base_z, before[1].base_z + (0.0 if do in ("random", "align") else -2.0))
 
 
+def test_a_component_of_two_houses_goes_as_a_whole_when_both_are_dropped():
+    p = scene(box(0, 0, 10, 6), box(12, 0, 18, 6))
+    put(p)
+    bids, mids = [b.id for b in p.buildings], [m.id for m in p.models]
+    p.make_component(bids, mids, "Pair", glue="none")
+    group = next(g for g in p.groups if g.definition == "Pair")
+    copies, _new = p.copy_items(bids, mids, 40.0, 0.0)
+    was = p.group(group.id).matrix.copy()
+    p.move_items(bids, mids, 0.0, 0.0, 2.0)
+    smart_automation.run_snap_ground(p, bids, mids)
+    assert np.allclose(p.group(group.id).matrix, was)
+    p.push_pull_face(bids[1], (15.0, 0.0, 1.5), S, 0.5)
+    p.sync_definition(group.id)
+    pair = next(g for g in p.groups if g.definition == "Pair" and g.id != group.id)
+    assert [p.building(b).base_z for b in p.group_items(pair.id)[0]] == [0.0, 0.0] and len(copies) == 2
+    p.move_each([([bids[0]], mids, 1.0, 0.0, 0.0), ([bids[1]], [], 3.0, 0.0, 0.0)])  # (each its own way)
+    assert np.allclose(p.group(group.id).matrix, was)
+
+
+@pytest.mark.parametrize("glue", ["any", "horizontal"])
+@pytest.mark.parametrize("roof, pitch", [("gable", 10.0), ("gable", 17.0), ("hip", 5.0), ("shed", 5.0)])
+def test_what_stands_on_an_annex_is_not_on_the_low_roof_over_it(roof, pitch, glue):
+    p = scene(box(0, 0, 10, 7), height=3.2)
+    b = p.buildings[0].id
+    p.set_roof(b, RoofSpec(roof, pitch=pitch, overhang=0.6))
+    p.set_roof_locked(b, True)
+    s = p.building(b).roof.solid
+    f = next(f for f in range(len(s.faces)) if s.normal(f)[2] > 0.5 and s.normal(f)[1] < -0.01)
+    n, middle = s.normal(f), s.loop_points(f).mean(axis=0)
+    at = middle + (0.0, -0.3 - middle[1], (0.3 + middle[1]) * n[1] / n[2])  # on that slope, over the eaves
+    top = at[2] - 0.45
+    p.add_building(box(0, -4, 10, 0), top, base_z=0.0)
+    bench, light = (lamp(p, q, (0.0, 0.0, 1.0), glue=glue, size=0.15) for q in ((5.0, -0.3, top), (2.0, at[1], at[2])))
+    was = where(p, bench, light)
+    p.move_items([b], [], 0.0, 10.0)
+    now = where(p, bench, light)
+    assert went({bench: was[bench]}, now, np.eye(4)) and went({light: was[light]}, now, shift(0, 10))
+    p.undo()
+    p.push_pull_face(b, middle, n, 0.5)
+    now = where(p, bench, light)
+    assert went({bench: was[bench]}, now, np.eye(4)) and went({light: was[light]}, now, shift(*(0.5 * n)))
+
+
+def test_what_stands_in_the_attic_stays_when_the_roof_is_pulled_up():
+    p = scene(box(0, 0, 10, 7), height=3.2)
+    b = p.buildings[0].id
+    p.set_roof(b, RoofSpec("gable", pitch=8.0))
+    p.set_roof_locked(b, True)
+    s = p.building(b).roof.solid
+    f = next(f for f in range(len(s.faces)) if s.normal(f)[2] > 0.5 and s.normal(f)[1] < -0.01)
+    box_ = lamp(p, (5.0, 1.0, 3.2), (0.0, 0.0, 1.0), size=0.1)
+    was = where(p, box_)
+    p.push_pull_face(b, s.loop_points(f).mean(axis=0), s.normal(f), 0.4)
+    assert went(was, where(p, box_), np.eye(4))
+
+
 def with_terrain(p):
     """The Drape tool of a window with a flat piece of ground at height 0."""
     from types import SimpleNamespace

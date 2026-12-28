@@ -4786,8 +4786,16 @@ class Project(GroupOps):
         """Move things each its own way, [(bids, mids, dx, dy, dz)], inside the undo step the caller made. What goes
         with each is looked up before any of them moves: a building may come to stand where another one still is."""
         poses = [self.item_pose(bids, mids) for bids, mids, *_d in moves]
+        way = {}  # {("b" or "m", number): how far it goes}
         for (bids, mids, *d), base in zip(moves, poses):
             self.move_items(bids, mids, *d, checkpoint=False, base=base)
+            way.update({("b", i): d for i in base["buildings"]} | {("m", i): d for i in base["models"]})
+        done = {i for base in poses for i in base["groups"]}
+        for g in self.groups:  # a component of several houses that all went the same way: its own place goes with them
+            bids, mids = (set(), set()) if g.id in done else self.group_items(g.id)
+            d = [way.get(key) for key in [("b", i) for i in bids] + [("m", i) for i in mids]]
+            if d and None not in d and np.ptp(d, axis=0).max() < 1e-6 and not self._stays(g, *self.locked_items()):
+                g.matrix = _translation(*d[0]) @ g.matrix
 
     @staticmethod
     def _on_glue(base, d) -> tuple:

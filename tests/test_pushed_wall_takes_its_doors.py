@@ -598,6 +598,38 @@ def test_a_door_in_another_component_goes_with_that_or_not_at_all(glue):
     assert whole(prj).is_closed() and hole(prj, window) and bool(hole(prj, door)) == (glue != "none")
 
 
+def test_an_entrance_round_a_corner_stays_in_both_of_its_holes():
+    """Its doors are in two walls: it can't go with one of them."""
+    prj = house()
+    bid = prj.buildings[0].id
+    doors = [put(prj, DOOR, (10.8, 0, 1.6)), put(prj, DOOR, (12, 1.2, 1.6), E)]
+    prj.make_component([], [i for g in doors for i in prj.group_items(g)[1]], "Corner", glue="vertical")
+    corner = next(g for g in prj.groups if g.definition == "Corner")
+    corner.glue_axis = prj.group(doors[0]).glue_axis
+    was = {g: at(prj, g) for g in (corner.id, *doors)}
+    for point, n in ((AT, S), ((12.0, 5.0, 1.6), E)):
+        prj.push_pull_face(bid, point, n, 1.0)
+        assert went(prj, was) == [(0, 0, 0)] * 3 and whole(prj).is_closed()
+        prj.undo()
+
+
+@pytest.mark.parametrize("roof", ["gable", "hip"])
+@pytest.mark.parametrize("d", [0.3, 0.6, 1.0, 2.0, -0.5])
+def test_the_eaves_of_an_exploded_house_do_not_stop_a_window(roof, d):
+    """Its walls and its roof are one shape: the underside of the eaves is no wall in front of the window."""
+    prj, bare = house(roof, h=4.0), house(roof, h=4.0)
+    window = put(prj, WINDOW, (6, 0, 3.25))  # (10 cm of wall over it)
+    for p in (prj, bare):
+        p.explode_buildings([p.buildings[0].id])
+    was, before = {window: at(prj, window)}, [whole(p).volume() for p in (prj, bare)]
+    push(prj, d, (4.0, 0.0, 0.5))
+    bare.push_pull_face(bare.buildings[0].id, (4.0, 0.0, 0.5), S, d)
+    assert went(prj, was) == [(0, -d, 0)]
+    now = [whole(p).volume() for p in (prj, bare)]
+    assert now[0] - before[0] == pytest.approx(now[1] - before[1], abs=1e-6)
+    assert [(part, deep) for part, _size, deep in hole(prj, window)] == [("walls", 0.2)]
+
+
 def block(prj, point, size=0.6) -> int:
     v, f, _ = Solid.from_prism(box(-size / 2, -size / 2, size / 2, size / 2), 0, 0.2).triangles()
     m = prj._add_geo_model("Step", [MeshPart(vertices=v, faces=f, color=(9, 9, 9), name="Step")], "x")

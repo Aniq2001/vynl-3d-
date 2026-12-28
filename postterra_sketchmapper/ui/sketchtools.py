@@ -2148,6 +2148,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             f = s0.face_at(d["pos"], d["normal"], tol=0.1)
             if f is not None:
                 limit = s0.push_limit(f, d.get("push_dir"))
+            if limit is not None and self._things_stop(d, limit)[1]:
+                limit = None  # a door in the wall stops it before (ui/push_things.py)
         d["_push_limit"] = limit
         return limit
 
@@ -2261,6 +2263,9 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                 msg = f"Height set to {value:.2f} m"
             elif d["kind"] == "wall":
                 value *= d.get("sign", 1.0)  # along the drag, as SketchUp (minus turns it round)
+                _t, name = self._things_clamp(d, value, self._overlap_face_static(d, d["ids"][0]))
+                if name:
+                    raise ValueError(overlap.stopped_msg(name))
                 prev = prj.item_pose(d["ids"], [])
                 prj.push_pull_wall(d["ids"][0], d["ring"], d["edge"], value, checkpoint=False, base=d["base"])
                 ok, _dz, ref = overlap.check_new_items(prj, d["ids"], [], allow_stack=False,

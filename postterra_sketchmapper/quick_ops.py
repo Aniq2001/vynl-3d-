@@ -102,34 +102,38 @@ def _z_reflection(zc: float) -> np.ndarray:
 def flip_z(prj, bids, mids) -> int:
     """Flip Along the blue direction: models and shaped buildings turn upside down about the selection's middle
     height (one undo step). A plain block looks the same flipped, so it stays as it is. How many were flipped."""
-    from .project import _with_solid
+    from . import roof_alone, roofs
+    from .project import _transform_building, _with_solid
 
     locked_b, locked_m = prj.locked_items()
     blds = [b for b in prj.buildings if b.id in {int(i) for i in bids} and b.id not in locked_b]
     mdls = [m for m in prj.models if m.id in {int(i) for i in mids} and m.id not in locked_m]
     lows, highs = [], []
     for b in blds:
-        lows.append(b.base_z)
-        highs.append(float(b.top_z if b.top_z is not None else b.roof_z))
+        lo, hi = roofs.whole(b).bounds
+        lows.append(float(lo[2]))
+        highs.append(max(float(hi[2]), float(b.top_z if b.top_z is not None else b.roof_z)))
     for m in mdls:
         lo, hi = m.bounds()
         lows.append(float(lo[2]))
         highs.append(float(hi[2]))
-    shaped = [b for b in blds if b.solid is not None]
+    shaped = [b for b in blds if b.solid is not None or b.roof is not None]
     if not shaped and not mdls:
         return 0
+    along = prj._with_attached([b.id for b in shaped], [m.id for m in mdls]) - locked_m  # their doors and windows too
     from .solid_ops import _unique_for
 
     a = _z_reflection((min(lows) + max(highs)) / 2.0)
     prj.checkpoint()
     _unique_for(prj, [b.id for b in shaped], [m.id for m in mdls])  # a component copy: the others stay
-    if mdls:
-        base = prj.item_pose([], [m.id for m in mdls], holes=False)
+    if along:
+        base = prj.item_pose([], along, holes=False)
         base["holes"] = door_holes.start(prj, set(base["groups"]), [b.id for b in shaped])  # (these turn too, below)
         prj._apply_transform(base, a)
     for b in shaped:
         i = next(k for k, x in enumerate(prj.buildings) if x.id == b.id)
-        prj.buildings[i] = _with_solid(b, b.solid.transformed(a))
+        nb = _transform_building(b, a) if b.solid is None else _with_solid(b, b.solid.transformed(a))
+        prj.buildings[i] = nb if b.roof is None else prj._with_roof(nb, roof_alone.transformed(b.roof, a))
     if shaped and prj.building_mesh is not None:
         prj._rebuild()
     elif shaped:

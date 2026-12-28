@@ -314,8 +314,12 @@ class SketchUpExtras(GuideLook):
         return bool(iren.GetControlKey()) or self._copy_mode == self.click_mode
 
     def _copy_for_drag(self, bids, mids) -> tuple:
-        """Copies of the items in place (one undo step with the drag that follows), selected: the drag moves them."""
+        """Copies of the items in place (one undo step with the drag that follows), selected: the drag moves them. The
+        doors of a copied house go along with it, as those of the house itself do: they are not picked."""
+        going = self.project._with_attached(bids, mids)
+        source = [m.id for m in self.project.models if m.id in going]
         nb, nm = self.project.copy_items(bids, mids, 0.0, 0.0)
+        nm = [new for old, new in zip(source, nm) if old in mids]
         self._after_model_change(select=list(nb))
         self._set_selection(set(nb), set(nm))
         return list(nb), list(nm)
@@ -1249,8 +1253,12 @@ class SketchUpExtras(GuideLook):
                                 return [c] if c is not None else []
 
                             t, _cl, _blk = overlap.clamp_param(_wc, t, static, zero=0.0)
+                        t = self._things_clamp(d, t, static)[0]
                 prj.push_pull_wall(bid, d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
             else:
+                t, stop = self._things_stop(d, t)
+                if stop and abs(t) < 1e-6:
+                    return stop
                 if hasattr(self, "_overlap_clamp_face_t"):
                     t, _blk = self._overlap_clamp_face_t(d, t)
                     if abs(t) < 1e-6:

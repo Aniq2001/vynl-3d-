@@ -337,9 +337,10 @@ def run_snap_ground(prj, selected_bids=(), selected_mids=(), **_kw) -> Automatio
     """Drop all (or selected) buildings and models cleanly onto exact site ground_z."""
     target_bids = set(selected_bids) if (selected_bids or selected_mids) else {b.id for b in prj.buildings}
     target_mids = set(selected_mids) if (selected_bids or selected_mids) else {m.id for m in prj.models}
+    chosen = frozenset(target_mids)
     locked_b, locked_m = prj.locked_items() if hasattr(prj, "locked_items") else (set(), set())
+    target_mids -= locked_m | prj._with_attached(target_bids, ())  # (a window goes with its house, not to the ground)
     target_bids -= locked_b
-    target_mids -= locked_m
 
     if not target_bids and not target_mids:
         return AutomationResult("snap_ground", "Snap All to Ground", False,
@@ -355,7 +356,7 @@ def run_snap_ground(prj, selected_bids=(), selected_mids=(), **_kw) -> Automatio
 
     moved_b = 0
     moved_m = 0
-    checkpointed = False
+    moves = []
 
     for bid in [b.id for b in prj.buildings if b.id in target_bids]:
         b = prj.building(bid)
@@ -365,10 +366,7 @@ def run_snap_ground(prj, selected_bids=(), selected_mids=(), **_kw) -> Automatio
         gz = _gz((c.x, c.y))
         dz = gz - float(b.base_z)
         if abs(dz) > 1e-4:
-            if not checkpointed:
-                prj.checkpoint()
-                checkpointed = True
-            prj.move_items([bid], [], 0.0, 0.0, dz, checkpoint=False)
+            moves.append(([bid], prj.its_own(bid, chosen), 0.0, 0.0, dz))
             moved_b += 1
 
     for mid in [m.id for m in prj.models if m.id in target_mids]:
@@ -381,15 +379,14 @@ def run_snap_ground(prj, selected_bids=(), selected_mids=(), **_kw) -> Automatio
             gz = _gz((cx, cy))
             dz = gz - float(lo[2])
             if abs(dz) > 1e-4:
-                if not checkpointed:
-                    prj.checkpoint()
-                    checkpointed = True
-                prj.move_items([], [mid], 0.0, 0.0, dz, checkpoint=False)
+                moves.append(([], [mid], 0.0, 0.0, dz))
                 moved_m += 1
         except Exception:
             pass
 
-    if checkpointed:
+    if moves:
+        prj.checkpoint()
+        prj.move_each(moves)
         return AutomationResult(
             "snap_ground", "Snap All to Ground", True,
             f"Snapped {moved_b} building(s) and {moved_m} model(s) cleanly to ground level.",
@@ -404,14 +401,10 @@ def run_align_space(prj, selected_bids=(), selected_mids=(), gap_m: float = 2.0,
     """Align selected (or all) buildings/models along a clean row with uniform spacing."""
     gap = max(0.0, float(gap_m))
     locked_b, locked_m = prj.locked_items() if hasattr(prj, "locked_items") else (set(), set())
-    if selected_bids or selected_mids:
-        items = [("b", bid) for bid in selected_bids if bid not in locked_b] + [
-            ("m", mid) for mid in selected_mids if mid not in locked_m
-        ]
-    else:
-        items = [("b", b.id) for b in prj.buildings if b.id not in locked_b] + [
-            ("m", m.id) for m in prj.models if m.id not in locked_m
-        ]
+    bids, mids = (selected_bids, selected_mids) if selected_bids or selected_mids else (
+        [b.id for b in prj.buildings], [m.id for m in prj.models])
+    along = prj._with_attached(bids, ())  # a door goes with its building
+    items = [("b", i) for i in bids if i not in locked_b] + [("m", i) for i in mids if i not in locked_m | along]
 
     boxes = []
     for kind, iid in items:
@@ -460,11 +453,8 @@ def run_align_space(prj, selected_bids=(), selected_mids=(), gap_m: float = 2.0,
                                 f"Items are already aligned along {ax} with {gap:.1f} m spacing.", needs_render=False)
 
     prj.checkpoint()
-    for kind, iid, dx, dy in moves:
-        if kind == "b":
-            prj.move_buildings([iid], dx, dy, checkpoint=False)
-        else:
-            prj.move_items([], [iid], dx, dy, checkpoint=False)
+    prj.move_each([([iid], prj.its_own(iid, mids), dx, dy) if kind == "b" else ([], [iid], dx, dy)
+                   for kind, iid, dx, dy in moves])
     prj._rebuild()
     return AutomationResult(
         "align_space", "Auto-Align & Evenly Space", True,

@@ -258,13 +258,15 @@ def pose_angle(prj, base) -> float:
     def yaw(m):
         return quarter(math.degrees(math.atan2(m[1][0], m[0][0])))
 
-    groups = [m for m in base.get("groups", {}).values()]
+    along = base.get("along") or set()  # the doors on a building say nothing about how it stands
+    groups = [m for gid, m in base.get("groups", {}).items()
+              if not along or prj.group_items(gid)[0] or not prj.group_items(gid)[1] <= along]
     if len(groups) == 1 and abs(yaw(groups[0])) > SQUARE:
         return yaw(groups[0])  # a component turned as a whole: its own axes
     found = [quarter(wall_angle(b.polygon)) for b in base.get("buildings", {}).values()]
     found += [quarter(wall_angle(b.roof.solid.footprint())) for b in base.get("roofs", {}).values()
               if b.roof is not None]
-    found += [yaw(m) for m in base.get("models", {}).values()]
+    found += [yaw(m) for i, m in base.get("models", {}).items() if i not in along]
     if not found or any(abs(quarter(a - found[0])) > ALIKE for a in found):
         return 0.0
     return found[0] if abs(found[0]) > SQUARE else 0.0

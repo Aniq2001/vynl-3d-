@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from . import copy_rows, door_holes, group_tags, soft_look
+from . import copy_rows, door_holes, group_tags, opening_fit, soft_look
 
 GLUE_CHOICES = ("none", "any", "horizontal", "vertical", "sloped")
 GLUE_LABELS = {"none": "None", "any": "Any", "horizontal": "Horizontal", "vertical": "Vertical", "sloped": "Sloped"}
@@ -225,13 +225,19 @@ class GroupOps:
         k = chain.index(int(context))
         return chain[k - 1] if k > 0 else None
 
-    def groups_within(self, bids, mids) -> list:
-        """Ids of the groups all of whose (non-empty) contents are among the items, outer ones first."""
+    def groups_within(self, bids, mids, picked=None) -> list:
+        """Ids of the groups all of whose (non-empty) contents are among the items, outer ones first. *picked*: those of
+        *mids* that were chosen themselves. The others only go along: a group with something chosen in it is not chosen
+        as a whole because of them (a house alone with its doors in an open group). What was made on a building is a
+        part of that."""
         bids, mids = set(bids or ()), set(mids or ())
+        if picked is not None:
+            picked = set(picked) | {m for m, b in self.attached.items() if b in bids}
         out = []
         for g in self.groups:
             gb, gm = self.group_items(g.id)
-            if (gb or gm) and gb <= bids and gm <= mids:
+            if (gb or gm) and gb <= bids and gm <= mids and (
+                    picked is None or gm <= picked or not (gb or gm & picked)):
                 out.append(g.id)
         depth = {gid: len(self.group_chain(gid)) for gid in out}
         return sorted(out, key=lambda gid: depth[gid])
@@ -1132,10 +1138,9 @@ class GroupOps:
                 continue
             bids, mids = self.group_items(g.id)
             pts = self._items_points(bids, mids)
-            n = g.matrix[:3, :3] @ np.asarray(g.glue_axis, float)
-            length = float(np.linalg.norm(n))
-            if len(pts) < 3 or length < 1e-9:
+            n = opening_fit._out(g)
+            if len(pts) < 3 or n is None:
                 continue
-            out.append(Opening(origin=np.array(g.matrix[:3, 3], float), normal=n / length, outline=pts,
+            out.append(Opening(origin=np.array(g.matrix[:3, 3], float), normal=n, outline=pts,
                                skip_ids=frozenset(bids)))
         return out

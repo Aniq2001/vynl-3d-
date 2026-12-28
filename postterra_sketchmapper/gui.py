@@ -6444,6 +6444,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
     def _after_model_change(self, select=None):
         if hasattr(self, "_pp_invalidate"):
             self._pp_invalidate()
+        self.hidden_models &= {m.id for m in self.project.models}  # (a new model gets the number of one that went)
         self._components_after_change()  # new things join the open group; other copies of it follow
         if hasattr(self.project, "_refresh_geotiff_textures"):
             self.project._refresh_geotiff_textures()
@@ -6955,6 +6956,9 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                                 return [c] if c is not None else []
 
                             t, _cl, blocker = overlap.clamp_param(_wall_solid_cand, t, static, zero=0.0)
+                    t, name = self._things_clamp(d, t, static)  # nor the balcony on it (ui/push_things.py)
+                    blocker = name or blocker
+                    d["_lvl_last_t"] = t  # where the wall is drawn: the next move is not level with the wall itself
                 prj.push_pull_wall(bid, d["ring"], d["edge"], t, checkpoint=False, base=d["base"])
                 d["t"] = t  # how far: a double click on another face repeats it
                 if t:
@@ -7088,11 +7092,9 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             self._active_gpu_drag = None
         drag_bids = set(d.get("ids") or ())
         drag_mids = set(d.get("mids") or ())
-        if hasattr(prj, "_with_attached"):
-            drag_mids = set(prj._with_attached(drag_bids, drag_mids))
-        base_models = (d.get("base") or {}).get("models")
-        if base_models:
-            drag_mids |= set(base_models)
+        base_models = (d.get("base") or {}).get("models")  # with those that go along with the buildings; None: a wall
+        # or a roof is pulled, and the doors stay with the house
+        drag_mids |= set(prj._with_attached(drag_bids, drag_mids, doors=False) if base_models is None else base_models)
         holes = (d.get("base") or {}).get("holes")  # of doors that leave their wall: the pictures on it change
         drag_bids |= set() if holes is None else set(holes.before)
         stickers_affected = any(
@@ -7465,9 +7467,12 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         prev_preset = self.project.lighting_preset
         prev_lights = [lt.to_dict() for lt in self.project.scene_lights]
         scenes_before = repr(self.project.scenes)
+        models = {m.id for m in self.project.models}
         if not fn():
             self.statusBar().showMessage(nothing)
             return False
+        now = {m.id for m in self.project.models}  # a model that comes back is hidden if it was when it went
+        self.hidden_models = self.hidden_models & now | self.project.view_hidden_models & (now - models)
         self._photo_grip_last = None
         if hasattr(self, "_infer_reset"):
             self._infer_reset(render=False)

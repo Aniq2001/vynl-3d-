@@ -41,6 +41,7 @@ from .geo import GeoFrame, Location
 from .groups import ComponentDef, Group, GroupOps, content_signature
 from .loaders import MODEL_EXTS, OWN_EXTS, MeshModel, MeshPart, OutlineFile, PointCloud, load_file, load_mesh
 from .modeling import bend_edge, edge_geometry, push_pull_polygon, rotate_xy
+from . import opening_fit
 from .solid import ROOF_EDGE_THICKNESS, FaceError, Solid, _polygons
 from . import group_tags
 from .storeys import Storey
@@ -982,6 +983,8 @@ class Project(GroupOps):
         self.building_mesh: BuildingMesh | None = None
         self.models: list[ModelObject] = []  # imported 3D models
         self.groups: list[Group] = []  # groups and component copies (groups.py)
+        self._things_kept = None  # the doors, lamps ... found on the buildings (opening_fit.on_buildings)
+        self.view_hidden_models = frozenset()  # the models hidden in the window, as it was drawn last
         self.definitions: list[ComponentDef] = []  # components: what their copies share
         self.layers: list[Layer] = [Layer(DEFAULT_LAYER)]  # always includes "0"
         self.current_layer: str = DEFAULT_LAYER  # where new buildings and models go
@@ -1104,6 +1107,7 @@ class Project(GroupOps):
             "measurements": [{"a": list(m["a"]), "b": list(m["b"])} for m in self.measurements],
             "guides": _copy_guides(self.guides), "guide_points": [np.array(q, float) for q in self.guide_points],
             "attached": dict(self.attached),
+            "view_hidden_models": self.view_hidden_models,
             "groups": [g.copy() for g in self.groups],
             "definitions": [replace(d) for d in self.definitions],
             "compact": self.compact,
@@ -1156,6 +1160,7 @@ class Project(GroupOps):
         self.guides = _copy_guides(s.get("guides", []))
         self.guide_points = [np.array(q, float) for q in s.get("guide_points", [])]
         self.attached = dict(s.get("attached", {}))
+        self.view_hidden_models = s.get("view_hidden_models", frozenset())
         self.groups = [g.copy() for g in s.get("groups", [])]
         self.definitions = [replace(d) for d in s.get("definitions", [])]
         self.compact = s.get("compact")
@@ -1335,6 +1340,7 @@ class Project(GroupOps):
         self.compact = None
         self.models = []
         self.groups = []
+        self._things_kept = None
         self.definitions = []
         self.layers = [Layer(DEFAULT_LAYER)]
         self.current_layer = DEFAULT_LAYER
@@ -1795,10 +1801,26 @@ class Project(GroupOps):
     def attached_models(self, bid: int) -> list:
         return sorted(m for m, b in self.attached.items() if b == int(bid) and self.model(m) is not None)
 
-    def _with_attached(self, bids, mids) -> set:
-        """*mids* and the models attached to the buildings *bids*."""
-        bids = set(bids)
-        return set(mids) | {m for m, b in self.attached.items() if b in bids and self.model(m) is not None}
+    def _with_attached(self, bids, mids, doors: bool = True) -> set:
+        """*mids* and the models that go with the buildings *bids*: those made on them and, with *doors*, the doors,
+        windows and lamps on their walls (opening_fit.on_buildings). A locked one stays, unless its building is locked
+        too: a copy of that has it."""
+        def on(bids) -> set:
+            made = {m for m, b in self.attached.items() if b in bids and self.model(m) is not None}
+            return made | opening_fit.on_buildings(self, bids) if doors else made
+
+        bids, mids = set(bids), set(mids)
+        along = on(bids) - mids
+        if along:
+            locked_b, locked_m = self.locked_items()
+            if stays := along & locked_m:
+                along -= stays - on(bids & locked_b)
+        return mids | along
+
+    def its_own(self, bid, mids) -> list:
+        """Those of the chosen models *mids* that go with building *bid* anyway: when they are named too, a component
+        chosen as a whole goes as one, with its own place."""
+        return sorted(self._with_attached([bid], ()).intersection(mids or ()))
 
     def _prune_links(self, buildings_replaced: bool = False):
         """Links (attached models, owned dimensions) to things no longer in the design go: ids come back for new
@@ -2463,17 +2485,14 @@ class Project(GroupOps):
                          lambda b: b.solid.transformed(turn), turn)
 
     def push_pull_wall(self, bid: int, ring: int, edge: int, distance: float, checkpoint: bool = True, base=None):
-        """Push one wall out (distance > 0) or pull it in; stickers, doors and windows on that wall move with it."""
+        """Push one wall out (distance > 0) or pull it in; what hangs on that wall (stickers, doors and windows, on a
+        plain block lamps and balconies too) moves with it."""
         from . import room_ops
 
         base = base or self.building_pose([bid])
         b0 = base["buildings"][bid]
         p, q, n = edge_geometry(b0.polygon, ring, edge)
-        follow = ("wall_groups", bid, ring, edge)  # the doors and windows in that wall, where the drag started
-        if follow not in base:
-            found = room_ops.building_wall_groups(self, b0, p, q, n)
-            base[follow] = ([x[1:] for x in found], room_ops.group_pose(self, [x[0] for x in found]))
-        recesses, group_pose = base[follow]
+        recesses, poses = self.on_the_wall(bid, ring, edge, base)
         solid_fn = None
         w_fk = f"wall:{ring}:{edge}"
         if b0.solid is not None:  # a shaped building: push the wall face standing on that edge
@@ -2514,9 +2533,27 @@ class Project(GroupOps):
                 c[:2] += n * distance
             return c, nn
 
-        room_ops.move_groups(self, group_pose, (n[0] * distance, n[1] * distance))
+        for pose in poses:
+            room_ops.move_groups(self, pose, (n[0] * distance, n[1] * distance))
         self._apply_pose(base, lambda b: new_poly, move_sticker, solid_fn,
                          follow_roof=follow_roof, roof_fn=roof_fn)
+
+    def on_the_wall(self, bid: int, ring: int, edge: int, base) -> tuple:
+        """([(key, axes, values)] of the doors and windows in that wall, [item_pose] of all that push_pull_wall takes
+        along with it), where the drag from *base* (building_pose) started."""
+        from . import room_ops
+
+        key = ("wall_groups", bid, ring, edge)
+        if key not in base:
+            b0 = base["buildings"][bid]
+            p, q, n = edge_geometry(b0.polygon, ring, edge)
+            found = room_ops.building_wall_groups(self, b0, p, q, n)
+            poses = [room_ops.group_pose(self, [x[0] for x in found])]
+            if b0.solid is None:
+                at = (*(np.asarray(p, float) + q)[:2] / 2, (b0.base_z + b0.roof_z) / 2)
+                poses += [side.pose for side in self.hung_at(b0, at, (n[0], n[1], 0.0), base=base)]
+            base[key] = ([x[1:] for x in found], poses)
+        return base[key]
 
     # ------------------------------------------------------------------ rooms (room_ops.py)
     def add_room(self, a, b, mode: str = "new", base_z: float = 0.0, thickness: float = 0.15, angle=None):
@@ -2653,36 +2690,39 @@ class Project(GroupOps):
 
     # ------------------------------------------------------------------ SketchUp-style face editing
     def _face_edit(self, bid: int, fn, checkpoint: bool = True, base=None, follow_roof: bool = False,
-                   roof_fn=None) -> Building:
+                   roof_fn=None, hung=None) -> Building:
         """Change a building's faces: *fn(solid)* returns the new Solid (a block becomes faces first); *roof_fn(b0, nb)*
         its roof piece then. With *base*
-        (building_pose, for drags) it starts from that copy every time. Raises before anything changes."""
+        (building_pose, for drags) it starts from that copy every time. *hung* (:meth:`hung_push`): the doors and other
+        things that go along with the faces. Raises before anything changes."""
         bid = int(bid)
         b0 = base["buildings"].get(bid) if base else self.building(bid)
         if b0 is None:
             raise ValueError(f"There is no building #{bid}.")
         if bid in self.locked_items()[0]:
             raise ValueError(f"Building #{bid} is on a locked layer.")
-        s0 = _solid_of(b0)
+        b1 = b0 if hung is None else hung.start
+        s0 = _solid_of(b1)
         out = fn(s0)
         if s0.marks and out.marks is None:  # softened / hidden lines stay so, also when a pushed face moved them
             from .line_erase import followed_marks
 
             out = out.with_marks(followed_marks(s0, out))
-        nb = _with_solid(b0, out)
+        nb = _with_solid(b1, out)
         roof_note = ""
         if nb.roof is not None and roof_fn is not None:
-            nb, _ = self._refit_one_roof(replace(nb, roof=roof_fn(b0, nb)))  # (free: only its top is noted)
+            nb, _ = self._refit_one_roof(replace(nb, roof=roof_fn(b1, nb)))  # (free: only its top is noted)
         elif nb.roof is not None and (follow_roof or nb.roof.spec.locked):
             nb, roof_note = self._refit_one_roof(nb, force=follow_roof)
+        if hung is not None:
+            nb = hung.done(nb)
         if checkpoint:
             self.checkpoint()
-        self.buildings = [nb if b.id == bid else b for b in self.buildings]
         src_ft = base.get("face_textures", {}).get(bid) if base else None
-        old = self.building_face_textures.get(bid) if src_ft is None else src_ft
-        self._migrate_face_textures(b0, nb, source_textures=src_ft)
-        self._roof_photo_stays(b0, nb, old)
-        self._sync_merged_face_textures(bid)
+        if hung is None:
+            self._put_building(b0, nb, src_ft)
+        else:
+            hung.put(self, src_ft)
         self._rebuild()
         if roof_note:
             self.last_roof_note = roof_note
@@ -2715,11 +2755,16 @@ class Project(GroupOps):
 
     def _put_roof(self, b0: Building, nb: Building, checkpoint: bool, note: str = "",
                   source_textures: dict | None = None, faces: dict | None = None,
-                  walls: dict | None = None) -> Building:
-        """*faces*, *walls*: as in :meth:`_put_building`."""
+                  walls: dict | None = None, hung=None) -> Building:
+        """*faces*, *walls*: as in :meth:`_put_building`; *hung*: as in :meth:`_face_edit`."""
+        if hung is not None:
+            nb = hung.done(nb)
         if checkpoint:
             self.checkpoint()
-        self._put_building(b0, nb, source_textures, faces, walls)
+        if hung is None:
+            self._put_building(b0, nb, source_textures, faces, walls)
+        else:
+            hung.put(self, source_textures)
         self._rebuild()
         if note:
             self.last_roof_note = note
@@ -2853,15 +2898,17 @@ class Project(GroupOps):
         top = float(b1.solid.vertices[:, 2].max()) if b1.solid is not None else None
         return self._put_roof(b0, replace(b1, roof=None, top_z=top), checkpoint)
 
-    def roof_face_edit(self, bid: int, fn, checkpoint: bool = True, base=None) -> Building:
+    def roof_face_edit(self, bid: int, fn, checkpoint: bool = True, base=None, hung=None) -> Building:
         """Change building *bid*'s roof by hand: *fn(roof solid)* returns the new Solid; the roof becomes hand-made
-        (it keeps its shape when the walls change). An old roof that is part of the walls is lifted off first."""
+        (it keeps its shape when the walls change). An old roof that is part of the walls is lifted off first. *hung*:
+        as in :meth:`_face_edit`."""
         b0 = self._roof_target(bid, base)
-        b1 = self.lifted(b0)
+        b1 = self.lifted(b0 if hung is None else hung.start)
         if b1.roof is None:
             raise ValueError(f"Building #{b0.id} has no roof piece.")
         piece = b1.roof.with_solid(fn(b1.roof.solid))
-        return self._put_roof(b0, replace(b1, roof=piece), checkpoint, source_textures=self._paint_of(base, b0.id))
+        return self._put_roof(b0, replace(b1, roof=piece), checkpoint, source_textures=self._paint_of(base, b0.id),
+                              hung=hung)
 
     @staticmethod
     def _paint_of(base, bid: int) -> dict | None:
@@ -3372,17 +3419,60 @@ class Project(GroupOps):
             return roofs.with_gable_wall(b0.roof, f, distance, zones)
         return fn
 
-    def _push_both(self, b0, wall_point, roof_point, normal, distance: float, soft, checkpoint: bool, base=None):
-        """A hand-made roof's face flush on a wall pushed with it: the wall under it and that face, by *distance*."""
+    def _both_pushed(self, b0, wall_point, roof_point, normal, distance: float, soft) -> Building:
+        """*b0* with a hand-made roof's face flush on a wall pushed with it: the wall under it and that face, by
+        *distance*."""
         from . import roofs
 
         walls = self.pushed_face(_solid_of(b0), wall_point, normal, distance, soft)
         nb = _with_solid(b0, walls)
         F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z, near=(b0.roof.outline, b0.roof.eave))
         rs = self.pushed_face(b0.roof.solid, roof_point, normal, distance)
-        src_ft = base.get("face_textures", {}).get(b0.id) if base else None
-        return self._put_roof(b0, replace(nb, roof=replace(b0.roof.with_solid(rs), outline=F, eave=eave)), checkpoint,
-                              source_textures=src_ft)
+        return replace(nb, roof=replace(b0.roof.with_solid(rs), outline=F, eave=eave))
+
+    # ---- what hangs on the faces that are pushed (wall_things.py)
+    def _faces_pushed(self, b0, point, normal, soft, roof_alone: bool = False) -> set:
+        """{("walls" or "roof", face)}: the faces of *b0* that push_pull_face moves for the one under *point*: all of a
+        curved wall, and a wall with the part of the roof that stands on it. None for a free roof: it is stretched."""
+        from . import roofs
+
+        f = self._roof_face(b0, point, normal)
+        n = np.asarray(normal, float) if f is None else b0.roof.solid.normal(f)
+        q = point if f is None else self._wall_point_below_roof_face(b0, f, point)
+        walls = _solid_of(b0)
+        g = walls.face_at(q, n)
+        if f is not None:
+            if g is None or roof_alone or not self._flush(b0.roof, f) or not (
+                    b0.roof.spec.locked or self._roof_stays(b0, q, n, 0.0) is not None
+                    or self._merged_partner_for(b0, f"roof_solid:{int(f)}")):
+                edge = b0.roof.parametric and roofs.is_gable_edge(b0.roof.solid, f)
+                return {("roof", int(f))} if b0.roof.spec.locked and not edge else set()
+        elif g is not None:
+            f = self._gable_over(b0, q, n)
+            if f is None:
+                partner = self._merged_partner_for(b0, f"solid:{int(g)}") or ""
+                f = int(partner.split(":")[1]) if partner.startswith("roof_solid:") else None
+        faces = [] if g is None else walls.wall_run(g, soft) if soft else [g]
+        return {("walls", int(k)) for k in faces} | (set() if f is None else {("roof", int(f))})
+
+    def hung_at(self, b0: Building, point, normal, soft=None, base=None, roof_alone: bool = False) -> list:
+        """[wall_things.Side]: the doors, windows and other things on the faces of *b0* that push_pull_face moves at
+        *point*. With *base* (building_pose) they are found once, where they were."""
+        from . import wall_things
+
+        found = wall_things.hung(self, b0, base)
+        return found.on(self._faces_pushed(b0, point, normal, soft, roof_alone)) if found.sides else []
+
+    def hung_push(self, b0: Building, sides, distance: float, copy: bool = False, direction=None, base=None):
+        """The push of the *sides* (:meth:`hung_at`) that takes their things along (wall_things.Push), or None when
+        there is nothing to take, nor to put back after another push from *base*. Raises FaceError when a door or window
+        can't go that far."""
+        from . import wall_things
+
+        if not sides or abs(float(distance)) < 1e-9:
+            if base is None or not wall_things.hung(self, b0, base).went:
+                return None
+        return wall_things.Push(b0, wall_things.hung(self, b0, base), sides, distance, copy, direction)
 
     @staticmethod
     def _face(s: Solid, point, normal) -> int:
@@ -3431,6 +3521,16 @@ class Project(GroupOps):
         b0 = self._roof_target(bid, base)
         if b0.roof is None:
             return None
+        hung = self.hung_push(b0, self.hung_at(b0, point, normal, soft, base), distance, copy, base=base)
+        if hung is None:
+            nb = self._roofed_pushed(b0, point, normal, distance, soft, copy)
+        else:
+            nb = hung.done(self._roofed_pushed(hung.start, point, normal, distance, soft, copy))
+        bm = extrude_buildings([nb])
+        return bm.vertices, bm.faces, bm.kinds, roofs.whole(nb)
+
+    def _roofed_pushed(self, b0: Building, point, normal, distance: float, soft, copy: bool) -> Building:
+        """*b0*, which has a roof piece, with the face under *point* pushed."""
         sits_flush = self._roof_sits_flush(b0)
         f = self._roof_face(b0, point, normal)
         q = point if f is None else self._wall_point_below_roof_face(b0, f, point)
@@ -3439,42 +3539,25 @@ class Project(GroupOps):
             walls = self.pushed_face(_solid_of(b0), q, normal if f is None else b0.roof.solid.normal(f), distance, soft,
                                      copy)
             nb = _with_solid(b0, walls)
-            nb = replace(nb, roof=stays(b0, nb))
-            bm = extrude_buildings([nb])
-            return bm.vertices, bm.faces, bm.kinds, roofs.whole(nb)
+            return replace(nb, roof=stays(b0, nb))
         if f is None:
             if sits_flush and not b0.roof.parametric and not copy:
                 hit_r = self._flush_roof_partner_of_wall(b0, point, normal)
                 if hit_r is not None:
                     _rf, rpt, rn = hit_r
-                    walls = self.pushed_face(_solid_of(b0), point, normal, distance, soft)
-                    nb = _with_solid(b0, walls)
-                    F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z, near=(b0.roof.outline, b0.roof.eave))
-                    rs = self.pushed_face(b0.roof.solid, rpt, rn, distance)
-                    nb = replace(nb, roof=replace(b0.roof.with_solid(rs), outline=F, eave=eave))
-                    bm = extrude_buildings([nb])
-                    return bm.vertices, bm.faces, bm.kinds, roofs.whole(nb)
+                    return self._both_pushed(b0, point, rpt, rn, distance, soft)
             walls = self.pushed_face(_solid_of(b0), point, normal, distance, soft, copy)
             nb = _with_solid(b0, walls)
             if sits_flush and (b0.roof.parametric or b0.roof.spec.locked):
                 nb, _ = self._refit_one_roof(nb, force=True)
-            bm = extrude_buildings([nb])
-            return bm.vertices, bm.faces, bm.kinds, roofs.whole(nb)
+            return nb
         # Flush merged roof-wall face (gable triangle, shed/parapet wall, etc.)
         n = b0.roof.solid.normal(f)
         q = self._wall_point_below_roof_face(b0, f, point)
         if b0.roof.parametric:
             walls = self.pushed_face(_solid_of(b0), q, n, distance, soft, copy)
-            nb = _with_solid(b0, walls)
-            nb, _ = self._refit_one_roof(nb, force=True)
-        else:
-            walls = self.pushed_face(_solid_of(b0), q, n, distance, soft)
-            nb = _with_solid(b0, walls)
-            F, eave = roofs.walls_top(walls, nb.polygon, nb.roof_z, near=(b0.roof.outline, b0.roof.eave))
-            rs = self.pushed_face(b0.roof.solid, point, n, distance)
-            nb = replace(nb, roof=replace(b0.roof.with_solid(rs), outline=F, eave=eave))
-        bm = extrude_buildings([nb])
-        return bm.vertices, bm.faces, bm.kinds, roofs.whole(nb)
+            return self._refit_one_roof(_with_solid(b0, walls), force=True)[0]
+        return self._both_pushed(b0, q, point, n, distance, soft)
 
     def push_pull_face(self, bid: int, point, normal, distance: float, checkpoint: bool = True, base=None,
                        soft: float | None = None, copy: bool = False, roof_alone: bool = False):
@@ -3482,8 +3565,12 @@ class Project(GroupOps):
         Soften angle) the other facets of the curved or many-sided wall (or band) it is part of move with it, as one
         surface with mitred corners (Solid.wall_run).
         A wall goes alone, with the gable's triangle on it (unless *roof_alone*: the press was for the roof); a free roof
-        stays where it is (_roof_stays), one locked to its walls is fitted to them again."""
-        b0 = self._roof_target(bid, base)
+        stays where it is (_roof_stays), one locked to its walls is fitted to them again. Its doors, windows and what
+        else hangs on it go along (wall_things.py)."""
+        was = self._roof_target(bid, base)
+        hung = self.hung_push(was, self.hung_at(was, point, normal, soft, base, roof_alone), distance, copy, base=base)
+        b0 = was if hung is None else hung.start
+        src_ft = self._paint_of(base, was.id)
         sits_flush = self._roof_sits_flush(b0)
         f = self._roof_face(b0, point, normal)
         n = np.asarray(normal, float) if f is None else b0.roof.solid.normal(f)
@@ -3492,19 +3579,20 @@ class Project(GroupOps):
             stays = self._roof_stays(b0, q, n, distance)
             if stays is not None:  # a free roof: only this wall, with its gable's triangle
                 return self._face_edit(bid, lambda s: self.pushed_face(s, q, n, distance, soft, copy), checkpoint, base,
-                                       roof_fn=stays)
+                                       roof_fn=stays, hung=hung)
         if f is None:
             if sits_flush and b0.roof is not None and not b0.roof.parametric and not copy:
                 hit_r = self._flush_roof_partner_of_wall(b0, point, normal)
                 if hit_r is not None:
                     _rf, rpt, rn = hit_r
-                    return self._push_both(b0, point, rpt, rn, distance, soft, checkpoint, base=base)
+                    return self._put_roof(was, self._both_pushed(b0, point, rpt, rn, distance, soft), checkpoint,
+                                          source_textures=src_ft, hung=hung)
             from . import line_erase
 
             follow = bool(sits_flush and b0.roof is not None and b0.roof.parametric)
             sheet = line_erase.is_level_sheet(b0)
             nb = self._face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft, copy),
-                                 checkpoint, base, follow_roof=follow)
+                                 checkpoint, base, follow_roof=follow, hung=hung)
             return line_erase.settled_block(self, nb.id, b0.base_z) if sheet else nb  # a drawn face is a block now
         is_flush_merged = (
             not roof_alone
@@ -3517,17 +3605,17 @@ class Project(GroupOps):
 
             edge = not copy and b0.roof.parametric and roofs.is_gable_edge(b0.roof.solid, f)  # a gable end's edge alone
             if edge or not b0.roof.spec.locked:  # free roof (slope/overhang/barge, detached, or roof_alone): roof only
-                src_ft = base.get("face_textures", {}).get(b0.id) if base else None
-                return self._put_roof(b0, self.roof_pushed(bid, point, normal, distance, base), checkpoint,
+                return self._put_roof(was, self.roof_pushed(bid, point, normal, distance, base), checkpoint,
                                       source_textures=src_ft)
             return self.roof_face_edit(bid, lambda s: self.pushed_face(s, point, normal, distance, soft), checkpoint,
-                                       base)
+                                       base, hung)
         n = b0.roof.solid.normal(f)
         q = self._wall_point_below_roof_face(b0, f, point)
         if b0.roof.parametric:
             return self._face_edit(bid, lambda s: self.pushed_face(s, q, n, distance, soft, copy), checkpoint, base,
-                                   follow_roof=True)
-        return self._push_both(b0, q, point, n, distance, soft, checkpoint, base=base)
+                                   follow_roof=True, hung=hung)
+        return self._put_roof(was, self._both_pushed(b0, q, point, n, distance, soft), checkpoint,
+                              source_textures=src_ft, hung=hung)
 
     def pushed_face(self, s: Solid, point, normal, distance: float, soft: float | None = None,
                     copy: bool = False) -> Solid:
@@ -4202,13 +4290,17 @@ class Project(GroupOps):
         self._refresh_stickers(only=moved)
         return [x.id for x in new]
 
-    def remove_items(self, bids, mids, holes: bool = False):
+    def remove_items(self, bids, mids, holes: bool = False, doors: bool = True):
         """Erase buildings and models together, with their stickers (one undo step). Things on locked layers stay. With
-        *holes*, the walls close where doors and windows were set in them (door_holes.py)."""
+        *holes*, the walls close where doors and windows were set in them (door_holes.py). The doors and windows on the
+        buildings go too, and those on a locked one among them stay; not with *doors* False, when something else takes
+        the place of the buildings."""
         locked_b, locked_m = self.locked_items()
-        bids = ({int(i) for i in bids} & {b.id for b in self.buildings}) - locked_b
+        bids = {int(i) for i in bids} & {b.id for b in self.buildings}
         mids = ({int(i) for i in mids} & {m.id for m in self.models}) - locked_m
-        mids = self._with_attached(bids, mids) - locked_m  # what was made on a building goes with it
+        still, bids = bids & locked_b, bids - locked_b
+        mids = self._with_attached(bids, mids, doors)  # what was made on a building goes with it
+        mids -= opening_fit.on_buildings(self, still) if doors else set()
         if not bids and not mids:
             return
         left = door_holes.start(self, self.groups_within(bids, mids), bids) if holes else None
@@ -4531,18 +4623,22 @@ class Project(GroupOps):
         lb, lm = self.locked_items()
         return bids - lb, mids - lm
 
-    def item_pose(self, bids, mids, holes: bool = True) -> dict:
+    def item_pose(self, bids, mids, holes: bool = True, doors: bool = True) -> dict:
         """Copy of buildings, model placements and their stickers; pass it as *base* to the drag tools
         (move_items, rotate_items, scale_items) so the steps of a drag don't add up. With *holes*, the doors and
-        windows in it take the holes they are set in along (door_holes.py)."""
-        bids = {int(i) for i in (bids or ())}
-        mids = self._with_attached(bids, {int(i) for i in (mids or ())})  # what was made on a building goes too
+        windows in it take the holes they are set in along (door_holes.py). *doors*: as in _with_attached."""
+        bids, picked = {int(i) for i in (bids or ())}, {int(i) for i in (mids or ())}
+        still = bids & self.locked_items()[0]  # these don't move, and neither do the doors on them
+        mids = self._with_attached(bids - still, picked, doors)  # what was made on a building goes too, and its doors
+        mids -= opening_fit.on_buildings(self, still)
+        along = {i for i in mids - picked if i not in self.attached}
         mine = [i for i, st in enumerate(self.stickers)
                 if (st.building_id is not None and st.building_id in bids)
                 or (st.model_id is not None and st.model_id in mids)]
-        gids = self.groups_within(bids, mids)
+        gids = self.groups_within(bids, mids, picked)
         return {"buildings": {b.id: replace(b) for b in self.buildings if b.id in bids},
                 "models": {m.id: np.array(m.matrix, float) for m in self.models if m.id in mids},
+                "along": along,  # those of them that only go with a building: sizes and middles are without them
                 "stickers": {i: (np.array(self.stickers[i].center, float), np.array(self.stickers[i].normal, float))
                              for i in mine},
                 "sticker_sizes": {i: (self.stickers[i].width, self.stickers[i].height) for i in mine},
@@ -4550,7 +4646,7 @@ class Project(GroupOps):
                                for i in self._owned_dimensions(bids, mids)},
                 "labels": _labels_of(self, bids, mids),
                 "groups": {gid: np.array(self.group(gid).matrix, float) for gid in gids},
-                "holes": door_holes.start(self, gids, bids) if holes else None}
+                "holes": door_holes.start(self, gids, bids - still) if holes else None}
 
     def _pose_bounds(self, base, turn: float = 0.0) -> tuple | None:
         """(min xyz, max xyz) of the items in a pose that may move (not locked), on axes turned *turn* degrees."""
@@ -4568,7 +4664,7 @@ class Project(GroupOps):
             hi.append([x1, y1, max(b.roof_z, b.top_z if b.top_z is not None else b.roof_z)])
         for mid, matrix in base.get("models", {}).items():
             m = self.model(mid)
-            if m is None or mid in lm:
+            if m is None or mid in lm or mid in base.get("along", ()):
                 continue
             a, b = m._bounds_for(back @ matrix if turn else matrix)
             lo.append(a)
@@ -4661,8 +4757,7 @@ class Project(GroupOps):
     def _transform_items(self, bids, mids, make, checkpoint: bool, base) -> None:
         """Shared by move/rotate/scale: *make(base)* gives the 4x4 transform once the pose is known."""
         bids, mids = self._selection(bids, mids)
-        bids, mids = self._unlocked(bids, mids)
-        if not bids and not mids:
+        if not any(self._unlocked(bids, mids)):
             return  # everything picked is on a locked layer
         base = base or self.item_pose(bids, mids)
         a = make(base)
@@ -4681,6 +4776,26 @@ class Project(GroupOps):
         """Move buildings and models (with their stickers); dz lifts buildings' base and roof too."""
         d = (_num(dx, "distance"), _num(dy, "distance"), _num(dz, "distance"))
         self._transform_items(bids, mids, lambda b: _translation(*self._on_glue(b, d)), checkpoint, base)
+
+    def move_new(self, bids, mids, dx: float, dy: float, dz: float = 0.0) -> None:
+        """Move things that were just made to where they go, in the undo step that made them: these alone. (Until
+        then a copy of a house may stand in another one, and what is on that would seem to be on it.)"""
+        self.move_items(bids, mids, dx, dy, dz, checkpoint=False, base=self.item_pose(bids, mids, doors=False))
+
+    def move_each(self, moves) -> None:
+        """Move things each its own way, [(bids, mids, dx, dy, dz)], inside the undo step the caller made. What goes
+        with each is looked up before any of them moves: a building may come to stand where another one still is."""
+        poses = [self.item_pose(bids, mids) for bids, mids, *_d in moves]
+        way = {}  # {("b" or "m", number): how far it goes}
+        for (bids, mids, *d), base in zip(moves, poses):
+            self.move_items(bids, mids, *d, checkpoint=False, base=base)
+            way.update({("b", i): d for i in base["buildings"]} | {("m", i): d for i in base["models"]})
+        done, (lb, lm) = {i for base in poses for i in base["groups"]}, self.locked_items()
+        for g in self.groups:  # a component of several houses that all went the same way: its own place goes with them
+            bids, mids = (set(), set()) if g.id in done or self._stays(g, lb, lm) else self.group_items(g.id)
+            d = [way.get(key) for key in [("b", i) for i in bids - lb] + [("m", i) for i in mids - lm]]
+            if d and None not in d and np.ptp(d, axis=0).max() < 1e-6:
+                g.matrix = _translation(*d[0]) @ g.matrix
 
     @staticmethod
     def _on_glue(base, d) -> tuple:
@@ -4721,10 +4836,10 @@ class Project(GroupOps):
         if keep_original:
             return self._copy_with(bids, mids, [a])
         bids, mids = self._selection(bids, mids)
+        base = self.item_pose(bids, mids)
         bids, mids = self._unlocked(bids, mids)
         if not bids and not mids:
             return [], []
-        base = self.item_pose(bids, mids)
         self.checkpoint()
         self._apply_transform(base, a)
         return [b.id for b in self.buildings if b.id in bids], [m.id for m in self.models if m.id in mids]
@@ -4732,8 +4847,8 @@ class Project(GroupOps):
     def _copy_with(self, bids, mids, transforms, holes: bool = True) -> tuple:
         """One copy of the items (with stickers and building materials) per transform, in one undo step. With *holes*,
         copies of doors and windows in a wall get holes of their own (door_holes.py)."""
-        bids, mids = self._selection(bids, mids)
-        mids = self._with_attached(bids, mids)  # copies of a building get copies of what was made on it
+        bids, picked = self._selection(bids, mids)
+        mids = self._with_attached(bids, picked)  # copies of a building get copies of what was made on it
         if not transforms:
             return [], []
         src_b = [b for b in self.buildings if b.id in bids]
@@ -4741,7 +4856,7 @@ class Project(GroupOps):
         src_st = [st for st in self.stickers
                   if (st.building_id is not None and st.building_id in bids)
                   or (st.model_id is not None and st.model_id in mids)]
-        full, owners = self.groups_within(bids, mids), self._owner_maps()
+        full, owners = self.groups_within(bids, mids, picked), self._owner_maps()
         had = {g.id for g in self.groups}
         self.checkpoint()
         next_b = max((b.id for b in self.buildings), default=0) + 1

@@ -756,13 +756,8 @@ def randomize_selection_transform(
     valid_b = {b.id for b in project.buildings}
     valid_m = {m.id for m in project.models}
     target_bids = sorted(({int(i) for i in (bids or ())} & valid_b) - locked_b)
-    bid_set = set(target_bids)
-    attached_map = getattr(project, "attached", {}) or {}
-    target_mids = sorted(
-        m_id
-        for m_id in (({int(i) for i in (mids or ())} & valid_m) - locked_m)
-        if attached_map.get(m_id) not in bid_set
-    )
+    along = project._with_attached(target_bids, ())  # these go with their building
+    target_mids = sorted(({int(i) for i in (mids or ())} & valid_m) - locked_m - along)
 
     if not target_bids and not target_mids:
         return {"count": 0, "buildings": {}, "models": {}}
@@ -971,14 +966,11 @@ def drop_to_surface(project, bids: Iterable[int], mids: Iterable[int]) -> int:
         if abs(dz) > 1e-9:
             b_moves.append((b.id, dz))
 
-    moved_bid_set = {bid for bid, _ in b_moves}
-    attached_map = getattr(project, "attached", {}) or {}
+    along = project._with_attached(bid_set, ())  # a pipe or a window goes with its building, not to the ground
 
     m_moves: list[tuple[int, float]] = []
     for m in project.models:
-        if m.id not in mid_set:
-            continue
-        if attached_map.get(m.id) in moved_bid_set:
+        if m.id not in mid_set or m.id in along:
             continue
         lo, hi = m.bounds()
         cx = 0.5 * float(lo[0] + hi[0])
@@ -992,10 +984,8 @@ def drop_to_surface(project, bids: Iterable[int], mids: Iterable[int]) -> int:
         return 0
 
     project.checkpoint()
-    for bid, dz in b_moves:
-        project.move_items([bid], [], 0.0, 0.0, dz, checkpoint=False)
-    for mid, dz in m_moves:
-        project.move_items([], [mid], 0.0, 0.0, dz, checkpoint=False)
+    project.move_each([([bid], project.its_own(bid, mids), 0.0, 0.0, dz) for bid, dz in b_moves]
+                      + [([], [mid], 0.0, 0.0, dz) for mid, dz in m_moves])
     return len(b_moves) + len(m_moves)
 
 
@@ -1083,15 +1073,11 @@ def drop_selection_to_ground(project, bids: Iterable[int], mids: Iterable[int]) 
         if abs(dz) > 1e-9:
             b_moves.append((b.id, dz))
 
-    moved_bid_set = {bid for bid, _ in b_moves}
-    attached_map = getattr(project, "attached", {}) or {}
+    along = project._with_attached(bid_set, ())  # a pipe or a window goes with its building, not to the ground
 
     m_moves: list[tuple[int, float]] = []
     for m in project.models:
-        if m.id not in mid_set:
-            continue
-        # Models attached to a moved building travel automatically with that building.
-        if attached_map.get(m.id) in moved_bid_set:
+        if m.id not in mid_set or m.id in along:
             continue
         lo, hi = m.bounds()
         cx = 0.5 * float(lo[0] + hi[0])
@@ -1105,10 +1091,8 @@ def drop_selection_to_ground(project, bids: Iterable[int], mids: Iterable[int]) 
         return 0
 
     project.checkpoint()
-    for bid, dz in b_moves:
-        project.move_items([bid], [], 0.0, 0.0, dz, checkpoint=False)
-    for mid, dz in m_moves:
-        project.move_items([], [mid], 0.0, 0.0, dz, checkpoint=False)
+    project.move_each([([bid], project.its_own(bid, mids), 0.0, 0.0, dz) for bid, dz in b_moves]
+                      + [([], [mid], 0.0, 0.0, dz) for mid, dz in m_moves])
     return len(b_moves) + len(m_moves)
 
 

@@ -116,9 +116,9 @@ def snapshot_selection(prj, bids, mids) -> dict:
     speed instancing (`id(p.vertices)`, `id(p.faces)`) when cloned back into the scene.
     """
     bid_set = {int(i) for i in (bids or ())} & {b.id for b in prj.buildings}
-    mid_set = {int(i) for i in (mids or ())} & {m.id for m in prj.models}
+    picked = mid_set = {int(i) for i in (mids or ())} & {m.id for m in prj.models}
     if hasattr(prj, "_with_attached"):
-        mid_set = prj._with_attached(bid_set, mid_set)
+        mid_set = prj._with_attached(bid_set, picked)
 
     if not bid_set and not mid_set:
         return {
@@ -188,7 +188,7 @@ def snapshot_selection(prj, bids, mids) -> dict:
         if lay.name in used_layers
     }
 
-    full_gids = prj.groups_within(bid_set, mid_set) if getattr(prj, "groups", None) else []
+    full_gids = prj.groups_within(bid_set, mid_set, picked) if getattr(prj, "groups", None) else []
     groups = [prj.group(gid).copy() for gid in full_gids]
 
     definitions = {}
@@ -618,7 +618,7 @@ class ClipboardTools:
                         self.project._redo.pop()
                     self._clipboard_status(overlap.BLOCKED_MSG)
                     return False
-                self.project.move_items(new_b, new_m, delta[0], delta[1], delta[2], checkpoint=False)
+                self.project.move_new(new_b, new_m, delta[0], delta[1], delta[2])
 
         self._after_model_change(select=list(new_b))
         self._set_selection(set(new_b), set(new_m))
@@ -644,14 +644,14 @@ class ClipboardTools:
         prj = self.project
         if not opening_fit.hung(prj, new_b, new_m):
             return False
-        prj.move_items(new_b, new_m, *(-v for v in off), checkpoint=False)
+        prj.move_new(new_b, new_m, *(-v for v in off))
         ways = opening_fit.beside(prj, new_b, new_m)
         cands, static = self._copy_colliders(new_b, new_m, hidden) if ways else ([], [])
         for v in ways:
             if overlap.first_overlap([overlap.shift_collider(c, *v) for c in cands], static) is None:
-                prj.move_items(new_b, new_m, *v, checkpoint=False)
+                prj.move_new(new_b, new_m, *v)
                 return True
-        prj.move_items(new_b, new_m, *off, checkpoint=False)
+        prj.move_new(new_b, new_m, *off)
         return False
 
     def duplicate_selection(self) -> bool:
@@ -679,7 +679,7 @@ class ClipboardTools:
                     self.project._redo.pop()
                 self._clipboard_status(overlap.BLOCKED_MSG)
                 return False
-            self.project.move_items(new_b, new_m, delta[0], delta[1], delta[2], checkpoint=False)
+            self.project.move_new(new_b, new_m, delta[0], delta[1], delta[2])
 
         self._after_model_change(select=list(new_b))
         self._set_selection(set(new_b), set(new_m))

@@ -188,15 +188,12 @@ def _has_cutting_component(prj, bids: set[int], mids: set[int]) -> bool:
 
 
 def _resolved_drag_items(prj, drag: dict) -> tuple[set[int], set[int]]:
-    """Return ``(bids, mids)`` including models attached to dragged buildings and any stored in ``drag['base']``."""
+    """Return ``(bids, mids)``, with the models that go along with the dragged buildings: those in ``drag['base']``,
+    as they were found when it began."""
     bids = {int(i) for i in (drag.get("ids") or ())}
     mids = {int(i) for i in (drag.get("mids") or ())}
-    if hasattr(prj, "_with_attached"):
-        mids = set(prj._with_attached(bids, mids))
     base_models = (drag.get("base") or {}).get("models")
-    if base_models:
-        mids |= {int(i) for i in base_models}
-    return bids, mids
+    return bids, mids | (prj._with_attached(bids, mids) if base_models is None else {int(i) for i in base_models})
 
 
 def can_use_gpu_proxy(win, drag: dict) -> bool:

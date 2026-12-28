@@ -45,10 +45,8 @@ class PushThings:
 
     def _things_stop(self, d, t: float) -> tuple:
         """(*t*, or how far the doors and windows can go with the wall; None, or what to say then)."""
-        sides = self._push_sides(d)
-        back, out = wall_things.reach(sides, d.get("push_dir"), bool(d.get("pushcopy")))
-        stop = min(max(t, back), out)
-        return (t, None) if abs(stop - t) < 1e-6 else (stop, wall_things.limit_words(stop, t > 0))
+        stop, words = wall_things.stop(self._push_sides(d), t, d.get("push_dir"), bool(d.get("pushcopy")))
+        return (stop, words) if words else (t, None)
 
     def _things_clamp(self, d, t: float, static) -> tuple:
         """(*t*, or how far the things on the wall can go with it until they meet another building or model; None, or

@@ -615,7 +615,7 @@ class _Things:
             # it is on no face there, or a door without a hole
             if room_ops.in_walls(self.walls, self.at[k, :3, 3], self.n[k]).any():
                 return None
-            if home.off > ON_WALL and (self._on_a_model(prj, k, home.hole <= 0.5) or self._on_a_floor(prj, k)):
+            if home.off > ON_WALL and (self._on_a_model(prj, k, home.hole <= 0.5) or self._on_a_floor(prj, k, home.bid)):
                 return None
         a = self.around.get(g.parent)
         while a is not None and not (a.definition and home.bid not in self.items(a)[0]):
@@ -645,9 +645,8 @@ class _Things:
                     return True
         return False
 
-    def _on_a_floor(self, prj, k: int) -> bool:
-        """Does thing *k* stand on something level of a building? (A low roof may be right over it, that of the house
-        next door too.)"""
+    def _on_a_floor(self, prj, k: int, bid: int) -> bool:
+        """Does thing *k* stand on something level of another building than *bid*, whose low roof is right over it?"""
         from . import roofs
 
         if self.n[k, 2] <= FLAT:
@@ -655,7 +654,7 @@ class _Things:
         q = self.at[k, :3, 3] + self.spot[k].mean(axis=0) @ self.axes[k]
         for i in np.flatnonzero(np.all((self.boxes[:, 0] - ON_WALL <= q) & (q <= self.boxes[:, 1] + ON_WALL), axis=1)):
             s = roofs.whole(prj.buildings[i])
-            for f in np.flatnonzero(s.normals()[:, 2] > LEVEL).tolist():
+            for f in np.flatnonzero(s.normals()[:, 2] > LEVEL).tolist() if prj.buildings[i].id != bid else ():
                 if abs(s.vertices[s.faces[f][0][0], 2] - q[2]) <= ON_WALL:
                     poly, o, u, v = s.polygon2d(f)
                     if poly.covers(shapely.Point(float((q - o) @ u), float((q - o) @ v))):

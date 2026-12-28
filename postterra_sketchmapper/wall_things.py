@@ -59,18 +59,24 @@ class Side:
     room: dict = field(default_factory=dict)  # {way: reach, ("eaves", which recess): to_eaves}
 
     def reach(self, way=None) -> tuple:
-        """(how far in, below 0; how far out) the face can go along *way* (its normal when None): until the hole of a
-        door in it would come out on the other side of the wall, or a wall in front would cover it. (An angled push
-        moves that face alone, into or out of the roof on the wall.)"""
+        """(how far in, below 0; how far out; [(from, to)]) the face can go along *way* (its normal when None): until
+        the hole of a door in it would come out on the other side of the wall, or a wall in front would cover it, and
+        not to where an overhang (eaves), that it can come out of again, would. (An angled push moves that face alone,
+        into or out of the roof on the wall.)"""
         key = None if way is None else tuple(way)
         if key not in self.room:
             near = self.near if way is None else {self.solid: self.near[self.solid]}
             way = self.n if way is None else way
-            back = out = np.inf
+            back, out, eaves = np.inf, np.inf, []
             for r in self.recesses:
                 back = min(back, r.deep if r.through else _clear(r.on, near, r.on.o - r.deep * r.on.n, way, -1))
-                out = min(out, _clear(r.on, near, r.on.o + r.front * r.on.n, way, 1, eaves=r.door is None))
-            self.room[key] = (min(EDGE - back, 0.0), max(out - EDGE, 0.0))
+                stop, a, b = _ahead(r.on, near, r.on.o + r.front * r.on.n, way)
+                if r.door is None:  # (what is in a surround can only move, not be cut anew)
+                    stop = min(stop, a)
+                elif a < stop:
+                    eaves.append((max(a - EDGE, 0.0), b - SAME if b < stop else np.inf))
+                out = min(out, stop)
+            self.room[key] = (min(EDGE - back, 0.0), max(out - EDGE, 0.0), eaves)
         return self.room[key]
 
     def to_eaves(self, r: Recess) -> float:
@@ -121,15 +127,26 @@ def moves(sides, distance: float, copy: bool = False, direction=None) -> list:
     return [(s, (s.n if way is None else way) * float(distance)) for s in sides if not (anew and s.moves_only)]
 
 
-def reach(sides, direction=None, copy: bool = False) -> tuple:
-    """Side.reach of all of *sides* together that go along then (:func:`moves`)."""
-    back, out = [[s.reach(_unit(direction)) for s, _v in moves(sides, d, copy, direction)] for d in (-1, 1)]
-    return max((r[0] for r in back), default=-np.inf), min((r[1] for r in out), default=np.inf)
-
-
-def limit_words(limit: float, out: bool) -> str:
-    return f"Offset limited to {limit:.2f} m " + ("(a wall in front would cover a door or window)" if out else
-                                                  "(a door or window needs the wall behind it)")
+def stop(sides, distance: float, direction=None, copy: bool = False) -> tuple:
+    """(how much of *distance* the faces that *sides* hang on can go with their doors and windows; None, or what to say
+    when that is less)."""
+    d = float(distance)
+    rooms = [s.reach(_unit(direction)) for s, _v in moves(sides, d, copy, direction)]
+    if d <= 0:
+        can = max([d, *(back for back, _out, _eaves in rooms)])
+        why = "a door or window needs the wall behind it"
+    else:
+        out = min((out for _back, out, _eaves in rooms), default=np.inf)
+        can, past, why = min(d, out), d, "a wall in front would cover a door or window"
+        gaps = sorted(row for *_room, eaves in rooms for row in eaves)
+        for a, b in reversed(gaps):
+            if a + 1e-6 < can < b - 1e-6:
+                can, why = a, "the overhang there would cover a door or window"
+        for a, b in gaps:
+            past = b if a + 1e-6 < past < b - 1e-6 else past
+        if can < d < past <= out:
+            why += f"; it can go on from {np.ceil(past * 100 - 1e-6) / 100:.2f} m"
+    return can, None if abs(d - can) <= 1e-6 else f"Offset limited to {can:.2f} m ({why})"
 
 
 class Push:
@@ -139,18 +156,18 @@ class Push:
 
     def __init__(self, b, hung: Hung, sides, distance: float, copy: bool = False, direction=None):
         d = float(distance)
-        limit = reach(sides, direction, copy)[int(d > 0)]
-        if abs(d) > abs(limit) + 1e-6:
-            raise FaceError(limit_words(limit, d > 0))
+        words = stop(sides, d, direction, copy)[1]
+        if words:
+            raise FaceError(words)
         self.moves = moves(sides, d, copy, direction)
         self._hung, self._backs, self._again = hung, [], []
         self._steps = [(b, None)]  # [(the building, how its faces came from those of the one before)]: see put
         for side, v in self.moves:
             for r in side.recesses:
-                if direction is None and r.walls and r.through:
+                past = d > 0 and r.door is not None and d > side.to_eaves(r)  # (what is left of those fills the hole)
+                if direction is None and r.walls and r.through and not past:
                     continue  # the wall is thinner or thicker, and the hole goes through it as before
-                if direction is None and r.back is not None and not (d > 0 and (
-                        copy or r.crosses or r.door is not None and d > side.to_eaves(r))):
+                if direction is None and r.back is not None and not (d > 0 and (copy or r.crosses or past)):
                     self._backs.append((r.back, v))
                 else:
                     self._again.append((r, v, max(float(v @ side.n), 0.0) if r.through else 0.0))
@@ -291,9 +308,8 @@ def _found(prj, b) -> Hung:
                     take(home, None, set(), mids)
     for home, recess, _bids, mids, a in parts:  # a component with a door in another wall too can't go with this one
         if recess is not None:
-            sides = [key for key, held in items.items() if mids - locked[1] <= held[1]]
-            if sides and not any(key[0] & home[0] for key in sides):
-                for held in (items[key] for key in sides):
+            for held in [held for key, held in items.items() if not home[0] <= key[0]]:
+                if mids - locked[1] <= held[1]:
                     held[0].difference_update(prj.group_items(a)[0])
                     held[1].difference_update(prj.group_items(a)[1])
     along = {i for _bids, mids in items.values() for i in mids}
@@ -496,25 +512,40 @@ def _through(on: Hole, near: dict) -> float:
                 if deep < back - SAME and _along(on.outline, p.boundary) > own), default=np.inf)
 
 
-def _clear(on: Hole, near: dict, o, way, sign: int, eaves: bool = True) -> float:
+def _clear(on: Hole, near: dict, o, way, sign: int) -> float:
     """How far the outline of the hole, put at *o*, can go along *way* (*sign* 1) or back along it (-1) before it meets
-    a face that looks against *way*: a wall in front of it, or the end of the wall behind it. The roof counts only for a
-    hole that is in it: its eaves go with the wall under them, or the wall goes through them. (*eaves* False: that of a
-    house whose walls and roof are one shape neither.)"""
-    shape, best = on.outline.buffer(-SAME), np.inf
+    a face that looks against *way*: a wall in front of it, or the end of the wall behind it."""
+    rows = [(a, b) if sign > 0 else (-b, -a) for a, b, _up in _met(on, near, o, way, -1)]
+    return min((max(a, 0.0) for a, b in rows if b > SAME), default=np.inf)
+
+
+def _ahead(on: Hole, near: dict, o, way) -> tuple:
+    """(how far the outline of the hole, put at *o*, can go along *way* until it meets a wall; how far until it meets
+    the underside of something, as the eaves of a house whose walls and roof are one shape; and where it is past all of
+    those that end before the wall)."""
+    rows = [(max(a, 0.0), up) for a, b, up in _met(on, near, o, way, -1) if b > SAME]
+    wall = min((a for a, up in rows if up > UNDER), default=np.inf)
+    under = min((a for a, up in rows if up <= UNDER), default=np.inf)
+    past = max((b for a, b, _up in _met(on, near, o, way, 1) if b > under and a < wall), default=np.inf)
+    return wall, under, past if past > under else np.inf
+
+
+def _met(on: Hole, near: dict, o, way, looks: int) -> list:
+    """[(from, to, how much it looks up)]: the faces that look along *way* (*looks* 1) or against it (-1) and are in
+    front of or behind the outline of the hole, put at *o*, and how far they are from it along *way*. The roof counts
+    only for a hole that is in it: its eaves go with the wall under them, or the wall goes through them."""
+    shape, out = on.outline.buffer(-SAME), []
     if shape.is_empty:
-        return best
+        return out
     straight, into = way @ on.n > 1 - 1e-9, float(way @ on.n)
     x0, y0, x1, y1 = shape.bounds
     at = on.flat(np.asarray(o)[None])[0]
     for s in [near[name] for name in {"walls", *(row[0] for row in on.wall)} if name in near]:
-        looks = s.normals() @ way < -1e-6
-        if not eaves:
-            looks &= s.normals()[:, 2] > UNDER
+        those = s.normals() @ way * looks > 1e-6
         if straight:
             lo, hi = on._boxes(s)
-            looks &= np.all((lo[:, :2] < [x1, y1]) & (hi[:, :2] > [x0, y0]), axis=1)
-        for f in np.flatnonzero(looks):
+            those &= np.all((lo[:, :2] < [x1, y1]) & (hi[:, :2] > [x0, y0]), axis=1)
+        for f in np.flatnonzero(those):
             rings = []
             for ring in s.faces[f]:
                 P = s.vertices[ring] - o
@@ -523,7 +554,6 @@ def _clear(on: Hole, near: dict, o, way, sign: int, eaves: bool = True) -> float
             over = shapely.get_coordinates(shape.intersection(Polygon(rings[0], rings[1:]).buffer(0)))
             if len(over):
                 q = o + (over - at) @ np.array([on.u, on.v])
-                far = sign * ((s.vertices[s.faces[f][0][0]] - q) @ s.normal(f)) / float(way @ s.normal(f))
-                if far.max() > SAME:
-                    best = min(best, max(float(far.min()), 0.0))
-    return best
+                far = ((s.vertices[s.faces[f][0][0]] - q) @ s.normal(f)) / float(way @ s.normal(f))
+                out.append((float(far.min()), float(far.max()), float(s.normal(f)[2])))
+    return out

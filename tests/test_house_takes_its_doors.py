@@ -803,6 +803,36 @@ def test_a_component_of_two_houses_goes_as_a_whole_when_both_are_dropped():
     assert np.allclose(p.group(group.id).matrix, was)
 
 
+def test_a_component_with_something_locked_in_it_keeps_its_place_when_it_is_lifted_and_dropped():
+    p = scene()
+    house_, (tree, car) = p.buildings[0].id, [model_of(p, lamp(p, (x, -3.0, 0.0), glue="none")) for x in (5.0, 8.0)]
+    p.make_component([house_], [tree, car], "Plot", glue="none")
+    p.copy_items([house_], [tree, car], 40.0, 0.0)
+    first, second = sorted((g for g in p.groups if g.definition == "Plot"), key=lambda g: g.id)
+    was, there = first.matrix.copy(), second.matrix.copy()
+    p.set_model_locked([tree])
+    p.move_items([house_], [tree, car], 0.0, 0.0, 2.0)
+    smart_automation.run_snap_ground(p, [house_], [tree, car])
+    assert p.building(house_).base_z == 0.0 and np.allclose(p.group(first.id).matrix, was)
+    p.push_pull_face(house_, (9.0, 0.0, 1.5), S, 0.5)
+    p.sync_definition(first.id)
+    bids, mids = p.group_items(second.id)
+    assert np.allclose(p.group(second.id).matrix, there) and [p.building(b).base_z for b in bids] == [0.0]
+    assert all(abs(p.model(m).matrix[2, 3]) < 1e-6 for m in mids)
+
+
+@pytest.mark.parametrize("roof, pitch", [("hip", 1.0), ("hip", 2.0), ("pyramid", 2.0), ("gable", 2.0)])
+def test_a_chimney_on_the_top_of_the_walls_goes_with_its_own_house(roof, pitch):
+    """It comes out through a very low roof."""
+    p = scene(box(0, 0, 12, 8), height=3.2)
+    b = p.buildings[0].id
+    chimney = lamp(p, (6.0, 2.0, 3.2), (0.0, 0.0, 1.0), size=0.5)
+    p.set_roof(b, RoofSpec(roof, pitch=pitch, overhang=0.6))
+    was = where(p, chimney)
+    p.move_items([b], [], 0.0, 10.0)
+    assert went(was, where(p, chimney), shift(0, 10))
+
+
 @pytest.mark.parametrize("glue", ["any", "horizontal"])
 @pytest.mark.parametrize("roof, pitch", [("gable", 10.0), ("gable", 17.0), ("hip", 5.0), ("shed", 5.0)])
 def test_what_stands_on_an_annex_is_not_on_the_low_roof_over_it(roof, pitch, glue):

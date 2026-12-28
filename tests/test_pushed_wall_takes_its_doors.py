@@ -422,8 +422,8 @@ def test_a_window_in_a_surround_does_not_stop_a_push_it_does_not_go_with():
                 prj.undo()
         else:  # (4 m to the wall opposite, 3.7 from the surround)
             sides = prj.hung_at(prj.buildings[0], wall, n)
-            assert wall_things.reach(sides)[1] == pytest.approx(3.69)
-            assert wall_things.reach(sides, copy=True)[1] == np.inf, "with Ctrl it stays"
+            assert wall_things.stop(sides, 5.0)[0] == pytest.approx(3.69)
+            assert wall_things.stop(sides, 5.0, copy=True) == (5.0, None), "with Ctrl it stays"
             prj.push_pull_face(bid, wall, n, 3.8, copy=True)
             assert went(prj, was) == [(0, 0, 0)]
 
@@ -615,8 +615,121 @@ def test_an_entrance_round_a_corner_goes_with_neither_wall():
             prj.undo()
 
 
+def inside(s, p) -> bool:
+    """Is point *p* in the solid? (The angles its triangles take up, seen from there.)"""
+    v, f, _ = s.triangles()
+    a, b, c = np.moveaxis(np.asarray(v)[np.asarray(f)] - p, 1, 0)
+    la, lb, lc = (np.linalg.norm(x, axis=1) for x in (a, b, c))
+    under = la * lb * lc + (a * b).sum(axis=1) * lc + (b * c).sum(axis=1) * la + (c * a).sum(axis=1) * lb
+    return abs(2 * np.arctan2((a * np.cross(b, c)).sum(axis=1), under).sum()) > 2 * np.pi
+
+
+def is_open(prj, gid) -> bool:
+    """Is there a hole behind all of a window, and nothing over it?"""
+    key, vals = next((k, v) for g, k, v in wall_designs(prj) if g.id == gid)
+    (x0, z0), (x1, z1) = (f(ds.opening_shape(key, vals), axis=0) for f in (np.min, np.max))
+    m, s = prj.group(gid).matrix, whole(prj)
+    out = np.cross(m[:3, 0], m[:3, 2])
+    return not any(inside(s, m[:3, 3] + x * m[:3, 0] + z * m[:3, 2] + d * out)
+                   for x in np.linspace(x0 + 0.013, x1 - 0.017, 6) for z in np.linspace(z0 + 0.013, z1 - 0.017, 6)
+                   for d in (0.002, -0.1))
+
+
+@pytest.mark.parametrize("over", [None, 0.8])
+@pytest.mark.parametrize("roof, pitch", [("mansard", None), ("gambrel", None), ("gable", 45.0), ("gable", None),
+                                         ("hip", None)])
+def test_a_window_does_not_stop_halfway_in_the_eaves_of_an_exploded_house(roof, pitch, over):
+    """Its hole would be cut where the wall is free only, and never be whole again. Under them or past them."""
+    prj, bare = house(h=4.0), house(h=4.0)
+    bid = prj.buildings[0].id
+    for p in (prj, bare):
+        p.set_roof(p.buildings[0].id, RoofSpec(roof, pitch=pitch, overhang=over))
+    windows, refused = [put(prj, WINDOW, (6, 0, 3.25)), put(prj, WINDOW, (9, 0, 1.2))], []
+    for p in (prj, bare):
+        p.explode_buildings([p.buildings[0].id])
+    eaves, volume = -whole(prj).bounds[0][1], whole(prj).volume()
+    was = {g: at(prj, g) for g in windows}
+    assert all(is_open(prj, g) for g in windows)
+    sides = prj.hung_at(prj.buildings[0], (4.0, 0.0, 0.5), S)
+    for d in np.linspace(0.02, eaves + 0.1, 12):
+        can, words = wall_things.stop(sides, d)
+        if abs(can - d) > 1e-6:
+            assert can < d < eaves + 0.011 and "overhang" in words
+            with pytest.raises(FaceError, match="overhang"):
+                prj.push_pull_face(bid, (4.0, 0.0, 0.5), S, d)
+            assert whole(prj).volume() == volume and went(prj, was) == [(0, 0, 0)] * 2
+            refused.append(d)
+        else:
+            prj.push_pull_face(bid, (4.0, 0.0, 0.5), S, d)
+            assert all(is_open(prj, g) for g in windows)
+            prj.undo()
+    assert refused and max(refused) < eaves
+    holes = whole(bare).volume() - volume
+    for d, y in ((eaves + 0.6, 0.0), (-eaves - 0.6, -eaves - 0.6)):
+        for p in (prj, bare):
+            p.push_pull_face(p.buildings[0].id, (4.0, y, 0.5), S, d)
+        assert all(is_open(prj, g) for g in windows) and whole(prj).is_closed()
+        assert whole(bare).volume() - whole(prj).volume() == pytest.approx(holes, abs=1e-6)
+    assert went(prj, was) == [(0, 0, 0)] * 2
+
+
+def of_section(points):
+    """A building with this section (y, z), 12 m long."""
+    prj, n = house(h=4.0), len(points)
+    v = [(x, y, z) for x in (0.0, 12.0) for y, z in points]
+    f = [[list(range(n))], [list(range(2 * n - 1, n - 1, -1))]]
+    f += [[[i, i + n, (i + 1) % n + n, (i + 1) % n]] for i in range(n)]
+    s = Solid(v, f)
+    prj._face_edit(prj.buildings[0].id, lambda _s: s if s.volume() > 0 else Solid(v, [[r[::-1] for r in g] for g in f]))
+    assert whole(prj).is_closed() and whole(prj).volume() > 0
+    return prj
+
+
+@pytest.mark.parametrize("lean, d", [(0, 2.995), (10, 2.8), (20, 2.8), (30, 2.2), (40, 2.2)])
+def test_a_wall_in_front_that_leans_over_stops_a_window(lean, d):
+    top = -3.0 + np.tan(np.radians(lean)) * 2.5
+    prj = of_section([(-6, 0), (8, 0), (8, 4), (0, 4), (0, 0.5), (-3, 0.5), (top, 3.0), (-6, 3.0)])
+    window = put(prj, WINDOW, (6, 0, 1.7))
+    with pytest.raises(FaceError, match="Offset limited to"):
+        prj.push_pull_face(prj.buildings[0].id, (1.0, 0.0, 0.8), S, d)
+    assert is_open(prj, window) and at(prj, window)[1] == pytest.approx(0.0, abs=0.03)
+    push(prj, 0.5, (1.0, 0.0, 0.8))
+    assert is_open(prj, window)
+
+
+@pytest.mark.parametrize("angle", [30.0, 45.0, 60.0])
+def test_a_push_at_an_angle_stops_under_a_slab_over_the_window(angle):
+    prj = of_section([(0, 0), (8, 0), (8, 5), (0, 5), (0, 3.3), (-1.5, 3.3), (-1.5, 3.0), (0, 3.0)])
+    window, b = put(prj, WINDOW, (6, 0, 2.2)), prj.buildings[0]
+    way = push_direction_for_angle(S, angle)
+    sides = wall_things.hung(prj, b).on([("walls", b.solid.face_at((1.0, 0.0, 0.8), S))])
+    can, words = wall_things.stop(sides, 1.0, way)
+    assert 0 < can < 0.3 and words
+    with pytest.raises(FaceError, match="Offset limited to"):
+        prj.hung_push(b, sides, 1.0, direction=way)
+    for d in (0.7, 1.5, 2.0):  # straight out it goes under it, and past it
+        prj.push_pull_face(b.id, (1.0, 0.0, 0.8), S, d)
+        assert is_open(prj, window)
+        prj.undo()
+
+
+@pytest.mark.parametrize("d", [-0.5, 1.0])
+def test_an_entrance_stays_when_one_of_its_windows_has_a_surround_drawn_round_it(d):
+    """The hole in the surround goes only when that is pushed too, so what is one thing with the window stays."""
+    prj = house()
+    bid, door, window = prj.buildings[0].id, put(prj, DOOR, (3, 0, 1.6)), put(prj, WINDOW, (7, 0, 1.6))
+    x0, z0, x1, z1 = 7 - 0.75, 1.6 - 0.85, 7 + 0.75, 1.6 + 0.85
+    prj.draw_on_face(bid, (x0 + 0.05, 0, z0 + 0.05), S, [(x0, 0, z0), (x1, 0, z0), (x1, 0, z1), (x0, 0, z1)])
+    prj.make_component([], [i for g in (door, window) for i in prj.group_items(g)[1]], "Two", glue="vertical")
+    two = next(g for g in prj.groups if g.definition == "Two")
+    two.glue_axis = prj.group(door).glue_axis
+    was = {g: at(prj, g) for g in (two.id, door, window)}
+    prj.push_pull_face(bid, (11.0, 0.0, 2.9), S, d)
+    assert went(prj, was) == [(0, 0, 0)] * 3 and is_open(prj, window) and whole(prj).is_closed()
+
+
 @pytest.mark.parametrize("roof", ["gable", "hip"])
-@pytest.mark.parametrize("d", [0.3, 0.6, 1.0, 2.0, -0.5])
+@pytest.mark.parametrize("d", [0.6, 1.0, 2.0, -0.5])
 def test_the_eaves_of_an_exploded_house_do_not_stop_a_window(roof, d):
     """Its walls and its roof are one shape: the underside of the eaves is no wall in front of the window."""
     prj, bare = house(roof, h=4.0), house(roof, h=4.0)
@@ -789,6 +902,28 @@ def test_the_mouse_stops_where_the_door_needs_the_wall(win):
     assert win._drag["t"] == pytest.approx(-7.79) and "Offset limited" in win.statusBar().currentMessage()
     send(win, "_on_left_release", (6, 7.95, 3.4))
     assert result(win, was)[0][0] == (0, 7.79, 0) and hole(win.project, list(was)[0])
+
+
+def test_the_mouse_jumps_over_the_eaves_of_an_exploded_house(win):
+    w, prj = win, house("gable", h=4.0)
+    window = put(prj, WINDOW, (9, 0, 3.25))
+    prj.explode_buildings([prj.buildings[0].id])
+    w.project = prj
+    w._after_model_change(select=[])
+    w.plotter.renderer.ResetCameraClippingRange()
+    w.plotter.render()
+    was, seen = {window: at(prj, window)}, []
+    hold(w, -.6)
+    for y in np.linspace(-.05, -1.2, 24):
+        send(w, "_on_mouse_move", (6, y, 3.4))
+        seen.append(round(w._drag["t"], 3))
+    assert all(t <= 0.16 or t >= 0.399 for t in seen), seen  # (from under the eaves it snaps to the front of them)
+    assert min(seen) < 0.1 and max(seen) > 1.0, seen
+    send(w, "_on_left_release", (6, -1.2, 3.4))
+    assert went(prj, was)[0][1] == pytest.approx(-seen[-1], abs=1e-3) and is_open(prj, window)
+    w._cmd_submit("0.3")
+    assert went(prj, was)[0][1] == pytest.approx(-.165, abs=1e-3) and is_open(prj, window)
+    assert "it can go on from 0.40 m" in w.statusBar().currentMessage()
 
 
 def test_at_an_angle_and_with_ctrl(win):

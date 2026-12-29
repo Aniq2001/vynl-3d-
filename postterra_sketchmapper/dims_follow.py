@@ -78,6 +78,9 @@ class _Moved:
         try:
             s, t = whole(old), whole(new)
             self.P, self.Q = _corners(s, t)
+            lost = ~np.isfinite(self.Q).all(axis=1)
+            if lost.any():  # (the corner of a house that was dragged, with the holes in its walls)
+                self.Q[lost] = _by_number(self.P[lost], old, new)
             self.edges = np.array(sorted({(min(i, j), max(i, j)) for face in s.faces for loop in face
                                           for i, j in zip(loop, loop[1:] + loop[:1]) if i != j}),
                                   np.int64).reshape(-1, 2)
@@ -101,6 +104,27 @@ class _Moved:
                 q = new[i]
                 return q.copy() if np.all(np.isfinite(q)) and np.linalg.norm(q - old[i]) > 1e-9 else None
         return None
+
+
+def _by_number(P, old, new) -> np.ndarray:
+    """Where the corners *P* of building *old* are on *new* when its walls kept all their corners and edges, moved or
+    folded; a row of NaN for one that can't be told."""
+    from .project import _solid_of
+
+    Q = np.full((len(P), 3), np.nan)
+    s, t = _solid_of(old), _solid_of(new)
+    if len(s.vertices) != len(t.vertices) or not _edge_set(s) <= _edge_set(t):
+        return Q
+    for k, p in enumerate(P):
+        away = np.linalg.norm(s.vertices - p, axis=1)
+        i = int(np.argmin(away))
+        if away[i] < TOUCH:
+            Q[k] = t.vertices[i]
+    return Q
+
+
+def _edge_set(s) -> set:
+    return {(min(i, j), max(i, j)) for i, j in s.edges()}
 
 
 def _corners(s, t) -> tuple:

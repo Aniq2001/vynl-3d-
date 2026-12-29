@@ -204,18 +204,24 @@ class Push:
         """What :meth:`done` made in the place of the building, and the things where they are then (the caller made the
         undo step and rebuilds the project). *paint*: the pictures on the faces of the building when the drag began. It
         goes along step by step: the wall and the back of a recess in it look the same way and are near each other."""
-        b0 = self._steps[0][0]
-        painted = prj.building_face_textures.get(b0.id) if paint is None else paint
-        steps = self._steps if painted else [self._steps[0], (self._steps[-1][0], None)]
-        for (was, _how), (b, how) in zip(steps, steps[1:]):
-            prj._put_building(was, b, paint, **({} if how is None else how(was, b)))
-            paint = None
+        put_steps(prj, self._steps, paint)
         going = [side for side, _v in self.moves]  # (the others that went with the push before stand where they were)
         for side, v in [(side, 0.0) for side in self._hung.went if side not in going] + self.moves:
             a = np.eye(4)
             a[:3, 3] = v
             prj._apply_transform(side.pose, a)
         self._hung.went = going
+
+
+def put_steps(prj, steps, paint: dict | None) -> None:
+    """The last building of *steps* [(the building, how its faces came from those of the one before)] in the place of
+    the first; its paint goes along step by step."""
+    b0 = steps[0][0]
+    painted = prj.building_face_textures.get(b0.id) if paint is None else paint
+    steps = steps if painted else [steps[0], (steps[-1][0], None)]
+    for (was, _how), (b, how) in zip(steps, steps[1:]):
+        prj._put_building(was, b, paint, **({} if how is None else how(was, b)))
+        paint = None
 
 
 def _same_numbers(was, b) -> dict:
@@ -287,8 +293,8 @@ def _found(prj, b) -> Hung:
             continue
         if g.id in doors:
             home, recess = _door_at(doors[g.id], near, shift)
-            if recess is None and room_ops.stands_in_a_room(prj, g):
-                continue  # its hole is in the wall of a room that stands by this one
+            if recess is None and (room_ops.stands_in_a_room(prj, g) or _is_anothers(prj, walls, b, doors[g.id])):
+                continue  # its hole is in the wall of a room or a block that stands by this one
         else:
             n, recess = _looks(prj, g), None
             p = None if n is None else _middle(prj, g, bids, mids) - shift
@@ -331,6 +337,17 @@ def _found(prj, b) -> Hung:
                 pose.setdefault("stickers", {})[i] = (np.array(st.center, float), np.array(st.normal, float))
                 pose.setdefault("sticker_sizes", {})[i] = (st.width, st.height)
     return Hung(out, still=[r for r in still if r is not None])
+
+
+def _is_anothers(prj, walls: Walls, b, d: Door) -> bool:
+    """Is the hole of door *d* in another building, whose wall is in line with one of *b*?"""
+    x, y, z = d.was[:3, 3]
+    for o in prj.buildings:
+        x0, y0, x1, y1 = o.polygon.bounds
+        if o.id != b.id and x0 - 1 < x < x1 + 1 and y0 - 1 < y < y1 + 1 and z > o.base_z - 1 and walls.blocks(
+                o, d, d.was):
+            return True
+    return False
 
 
 def _in_another(prj, g, bid) -> int | None:

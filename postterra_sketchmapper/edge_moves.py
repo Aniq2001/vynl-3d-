@@ -70,11 +70,13 @@ def moved(s: Solid, ids, delta) -> Solid:
     return moved_to(s, V)
 
 
-def moved_to(s: Solid, V) -> Solid:
-    """*s* with its corners at *V*; FaceError when its faces would then go through each other."""
-    out, ids = s.at_corners(V), np.flatnonzero(np.any(V != s.vertices, axis=1))
+def moved_to(s: Solid, V, came: list | None = None) -> Solid:
+    """*s* with its corners at *V*; FaceError when its faces would then go through each other, or leave it open (an edge
+    taken past a hole in the wall next to it). *came*: as in Solid.at_corners."""
+    out, ids = s.at_corners(V, came), np.flatnonzero(np.any(V != s.vertices, axis=1))
     if len(ids):  # (a drag moves the same corners at each step)
         before = s.kept(f"crossings {ids.tolist()}", lambda: crossings(s, s.vertices[ids]))
-        if out.volume() <= 1e-9 < s.volume() or crossings(out, V[ids]) > before:
+        if out.volume() <= 1e-9 < s.volume() or crossings(out, V[ids]) > before or (
+                s.is_closed() and not out.is_closed()):
             raise FaceError(INTO_ITSELF)
     return out

@@ -122,7 +122,7 @@ def test_a_niche_and_a_shape_drawn_on_the_wall_turn_with_it():
         prj.draw_on_face(b, (x, 0, 2), S, [(x - 1, 0, 1), (x + 1, 0, 1), (x + 1, 0, 2.5), (x - 1, 0, 2.5)])
     prj.push_pull_face(b, (6, 0, 2), S, -0.3)
     s = goes(prj, (-2, -3, 0))
-    n = np.array((-3, -14, 0)) / np.hypot(3, 14)  # square to the wall from (-2, -3) to (12, 0)
+    n = np.array((3, -14, 0)) / np.hypot(3, 14)  # square to the wall from (-2, -3) to (12, 0)
     way = np.array((14, 3, 0)) / np.hypot(3, 14)
     drawn, back = (np.array((12, 0, 2)) - far * way - deep * n for far, deep in ((3, 0), (6, 0.3)))
     assert [s.area(s.face_at(p, n)) for p in (drawn, back)] == pytest.approx([3, 3])

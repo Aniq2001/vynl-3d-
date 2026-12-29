@@ -3,6 +3,14 @@
 Read this first, and write your line here before you edit. One writer per file at a time.
 Auto-sync commits every 5 minutes and live update ships each commit to installed copies, so every save must leave the app working.
 
+## Done, 2026-12-29, by Claude (floor plan session): Floor plan from a picture, reviewed and fixed
+- The whole feature had its final review; the fixes are in `planpic/` and `ui/floorplan_dialog.py`. New: `planpic/edits.py`
+  (snapping hand-drawn walls, room names that stay, carrying a measured length over) and `planpic/plausible.py` (is it a plan?).
+- The first size guess comes from door widths (`Scale.from_doors`, 0.85 m), else walls of 0.20 m. `Settings.wall_m = None`
+  means "guess"; a number means the user said so.
+- `gui.closeEvent` asks `floorplan_dialog.may_close(self)` before the app closes, only when the window was used.
+- Door flips don't reach the 3D doors: the door designs have no hinge or swing option.
+
 ## Done, 2026-12-19, by Claude (tape measure session): the pencil shows parallel lines of the same length, and the angle
 - New `ui/line_refs.py` (mixin `LineRefs`, in `ui/more_tools.PARTS`) and `tests/test_line_refs.py`. `_lr_point` moves the
   end of a piece to where it matches (hooks in `ui/inge_line.py`; walls: `_line_point`), `_lr_show` draws the dashes and the

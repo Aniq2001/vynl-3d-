@@ -107,7 +107,7 @@ straightened picture has every black wall top square to the frame.
    - window or door: a gap in an exterior wall (one side is outside the building) with something drawn across it
      inside the wall band (thin lines or glass) is a window; every other gap is a door (**Call**). Doors wider than
      1.2 m are double doors (drawn with two leaves).
-   - Metric limits use the scale at the time of detection (default: T is 0.20 m). Changing the scale later only
+   - Metric limits use the scale at the time of detection (default: T is 0.20 m). Changing the scale later only works the rooms out again and
      changes the numbers (lengths, areas, the DXF); it does not run detection again (**Call**).
 7. **Rooms** (`model.py`, shapely): wall rectangles ∪ opening closures (a rectangle across each gap) = the wall mass.
    The footprint is the wall mass with its holes filled, together with the picture's not-outside area (the render's
@@ -124,7 +124,9 @@ straightened picture has every black wall top square to the frame.
 
 ### Scale (**Call**)
 
-- Default: walls are 0.20 m thick (the typical measured thickness T maps to 0.20 m), shown as a guess.
+- Default: ordinary doors are 0.85 m wide (the most common door width found, at least 3 doors that agree), shown as a
+  guess. With fewer doors: walls are 0.20 m thick (T maps to 0.20 m). (Changed 29 Dec: with 0.20 m walls the owner's
+  picture came out at 345 m² instead of about 72.)
 - "Wall thickness is __ m": T maps to that.
 - "A length I know": drag along anything on the straightened picture, type its metres. A second length roughly
   square to the first gives the up-down scale separately (fixes proportions a slanted picture can leave a few %
@@ -205,7 +207,7 @@ the final whole-feature review.
   outside / 0.12 m inside, windows as triple lines, door swings, furniture outlines, room names as text, dimension
   lines) with its truth in `line_apartment.json` (walls, doors, windows, rooms and areas).
 - `tests/test_planpic_detect.py`: straighten (vanishing points, square walls after), wall/opening/room counts and
-  areas on both fixtures (line plan: exact room count, areas within 5 %; render: 7–14 rooms, ≥ 15 walls, no room
+  areas on both fixtures (line plan: exact room count, areas within 5 %; render: 5–8 rooms, ≥ 15 walls, no room
   over half the footprint), furniture/text not walls, runtime < 5 s each.
 - `tests/test_planpic_dxf.py`: round trip read back with ezdxf: the six layers exist, entity counts match the plan,
   audit clean, units metres, room texts present with areas; and `dxf_import.read_dxf` reads it.

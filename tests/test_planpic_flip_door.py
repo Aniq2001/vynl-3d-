@@ -145,6 +145,41 @@ def test_door_swing_sign_reverses_when_flipped():
     assert door_swing_sign_px(plan, door) == +1
 
 
+def _two_rooms_with_door() -> tuple[Plan, Opening]:
+    """A 2 m and a 5 m wide room with a door in the wall between them."""
+    t = 20.0
+    walls = [Wall(100, 100, 800, 100, t), Wall(100, 400, 800, 400, t), Wall(100, 100, 100, 400, t),
+             Wall(800, 100, 800, 400, t), Wall(300, 100, 300, 200, t), Wall(300, 290, 300, 400, t)]
+    door = Opening("door", 300, 200, 300, 290, t)
+    plan = Plan(walls, [door], [], Scale(0.01, 0.01, False), t, (90.0, 410.0))
+    plan.recompute_rooms()
+    return plan, door
+
+
+@pytest.mark.parametrize("flips", [1, 2])
+def test_a_door_the_user_flipped_keeps_its_side(flips):
+    """The larger room decides only until the user has: after that a new wall doesn't turn the door round again."""
+    plan, door = _two_rooms_with_door()
+    assert door_swing_sign_px(plan, door) == +1  # into the larger room, on the right
+    for _ in range(flips):
+        plan.flip_door_swing(door)
+    side = door_swing_sign_px(plan, door)
+    assert side == (-1 if flips == 1 else +1)
+    plan.add_wall((400, 100), (400, 400))  # the room on the right is the smaller one now
+    assert default_door_swing_sign_px(plan, door) == -1
+    assert door_swing_sign_px(plan, door) == side
+    plan.set_state(plan.state())
+    assert door_swing_sign_px(plan, plan.openings[0]) == side
+    plan.flip_door_swing(plan.openings[0])  # and it still turns when asked
+    assert door_swing_sign_px(plan, plan.openings[0]) == -side
+
+
+def test_a_door_nobody_flipped_follows_the_rooms():
+    plan, door = _two_rooms_with_door()
+    plan.add_wall((400, 100), (400, 400))
+    assert door_swing_sign_px(plan, door) == -1
+
+
 # ============================================================================== DXF & 2D 1:1 geometry tests
 @pytest.mark.parametrize("horiz_door", [True, False])
 def test_dxf_and_canvas_match_1_to_1_across_all_four_states(qapp, tmp_path, horiz_door):

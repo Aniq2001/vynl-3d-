@@ -12,32 +12,36 @@ import shapely
 
 from . import openings as _openings
 from . import picture as _picture
+from . import plausible as _plausible
 from . import straighten as _straighten
 from . import walls as _walls
-from .model import DEFAULT_WALL_M, Plan, Scale, rooms_from
+from .model import DEFAULT_WALL_M, DOOR_M, Plan, Scale, rooms_from
 
 MIN_WALLS = 3  # fewer walls than this means the picture does not hold a readable floor plan
 MIN_PLAN_LEN_SHARE = 1.2  # without any room, total wall length must reach this * long side to count as a floor plan
+MIN_PLAN_M = 5.0  # doors are looked for as if the plan were at least this long (very thick walls: 0.20 m is too little)
+GUESS_NOTE = "Scale is a guess"  # how the note about a guessed scale starts
 NO_WALLS_MSG = (
     "No walls found in this picture. Is it a floor plan? "
-    "Try a clearer picture, or move the Wall darkness slider."
+    "Try a clearer picture, or move the Wall darkness slider and press Find again."
 )
 
 
 @dataclass
 class Settings:
     """Knobs for :func:`convert`: darkness threshold override (None = automatic), whether to straighten perspective
-    and tilt, and the wall thickness in metres used for the initial guessed scale."""
+    and tilt, and the typical wall thickness in metres when the user knows it (None = the scale is guessed, from the
+    ordinary doors or else from 0.20 m walls)."""
 
     threshold: float | None = None
     straighten: bool = True
-    wall_m: float = DEFAULT_WALL_M
+    wall_m: float | None = None
 
 
 def convert(source, settings: Settings | None = None) -> Plan:
     """Turn a floor-plan picture (path or array) into a :class:`Plan` of walls, openings and rooms."""
     cfg = settings if settings is not None else Settings()
-    if cfg.wall_m <= 0:
+    if cfg.wall_m is not None and cfg.wall_m <= 0:
         raise ValueError("The wall thickness in metres must be more than zero.")
 
     rgb = _picture.load(source)
@@ -61,7 +65,11 @@ def convert(source, settings: Settings | None = None) -> Plan:
 
     T = _walls.typical_thickness(mask)
     found_walls = _walls.find_walls(mask, T) if T > 0 else []
-    if len(found_walls) < MIN_WALLS:
+    if len(found_walls) < MIN_WALLS and T > _walls.MAX_RUN_PX:  # the thick strokes were no walls: try the thinner ones
+        T = _walls.typical_thickness(mask, big=False)
+        found_walls = _walls.find_walls(mask, T) if T > 0 else []
+    share = _plausible.wall_share(mask, found_walls, T)
+    if len(found_walls) < MIN_WALLS or _plausible.only_scraps(share, found_walls):
         raise ValueError(NO_WALLS_MSG)
 
     # When hollow/double-line CAD walls were consolidated into solid walls, use their true wall thickness for scale.
@@ -69,24 +77,39 @@ def convert(source, settings: Settings | None = None) -> Plan:
     if wall_T > 1.5 * T:
         T = wall_T
 
-    scale = Scale.from_thickness(T, cfg.wall_m, guessed=True)
-    found_openings = _openings.find_openings(found_walls, out_rgb, mask, outside, scale)
-
     wall_bounds = shapely.union_all([w.polygon() for w in found_walls]).bounds
     origin_px = (float(wall_bounds[0]), float(wall_bounds[3]))  # left edge, bottom edge (y down) -> metres (0, 0)
 
+    if cfg.wall_m is not None:
+        scale = search = Scale.from_thickness(T, cfg.wall_m, guessed=False)
+    else:
+        scale = Scale.from_thickness(T, DEFAULT_WALL_M, guessed=True)
+        longest = max(wall_bounds[2] - wall_bounds[0], wall_bounds[3] - wall_bounds[1])
+        search = scale if longest * scale.sx >= MIN_PLAN_M else Scale(MIN_PLAN_M / longest, MIN_PLAN_M / longest)
+    found_openings = _openings.find_openings(found_walls, out_rgb, mask, outside, search)
+    outside = _openings.closed_outside(found_walls, found_openings, outside)
+
+    guess = f"walls taken as {DEFAULT_WALL_M:.2f} m thick"
+    if cfg.wall_m is None:
+        by_doors = Scale.from_doors(found_openings, T)
+        if by_doors is not None:
+            scale, guess = by_doors, f"ordinary doors taken as {DOOR_M:.2f} m wide"
     found_rooms = rooms_from(found_walls, found_openings, outside, scale)
     long_side = float(max(out_rgb.shape[:2]))
     total_wall_len = sum(w.length for w in found_walls)
     if not found_rooms and total_wall_len < MIN_PLAN_LEN_SHARE * long_side:
         raise ValueError(NO_WALLS_MSG)
+    verdict = _plausible.judge(share, found_walls, found_openings, found_rooms)
+    if verdict == "refuse":
+        raise ValueError(NO_WALLS_MSG)
 
     doors = sum(1 for o in found_openings if o.kind == "door")
     windows = sum(1 for o in found_openings if o.kind == "window")
-    notes: list[str] = []
+    notes: list[str] = [_plausible.DOUBT_NOTE] if verdict == "doubt" else []
     if straighten_note:
         notes.append(straighten_note)
-    notes.append(f"Scale is a guess (walls {cfg.wall_m:.2f} m thick): type a length you know.")
+    if scale.guessed:
+        notes.append(f"{GUESS_NOTE} ({guess}): measure a length you know.")
     notes.append(f"Found {len(found_walls)} walls, {doors} doors, {windows} windows, {len(found_rooms)} rooms.")
 
     return Plan(

@@ -47,6 +47,7 @@ MIN_FILL = 0.5                 # a segment has at least this many pixels per pix
 MIN_VOTES_SHARE = 0.7          # a Hough peak needs this share of min_len votes to be looked at (slanted pixel lines)
 MAX_LINES = 80                 # segments per family at most
 MAX_PICKS = 3 * MAX_LINES      # Hough peaks looked at per family at most
+MAX_POINTS = 300_000           # edge pixels looked at, at most: a picture with more is mostly speckle (an even sample)
 MAX_BOW_PX = 1.0               # pixels bowing away from a straight line by more than this are a curve, not a line
 BOW_SHARE = 0.004              # ... unless the bow is under this share of the length (long lines in photos bow a bit)
 TRIM_PX = 1.5                  # the line is fitted again without the pixels farther than this from the first fit
@@ -127,6 +128,8 @@ def segments(mask: np.ndarray, min_len: float = MIN_LEN_PX) -> list[Segment]:
     edge = mask & ~ndimage.binary_erosion(mask, np.ones((3, 3), bool))
     ys, xs = np.nonzero(edge)
     pts = np.column_stack([xs, ys]).astype(np.float64)
+    if len(pts) > MAX_POINTS:
+        pts = pts[np.sort(np.random.default_rng(0).choice(len(pts), MAX_POINTS, replace=False))]
     main = _main_angle(mask)
     steps = np.deg2rad(np.arange(-FAMILY_SPAN_DEG, FAMILY_SPAN_DEG + HOUGH_STEP_DEG / 2, HOUGH_STEP_DEG))
     reach = math.hypot(*mask.shape) + 2.0

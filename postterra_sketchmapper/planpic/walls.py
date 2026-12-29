@@ -17,7 +17,9 @@ from .model import Wall
 
 # Typical thickness
 MIN_RUN_PX = 2                   # shortest dark run considered for wall thickness
-MAX_RUN_PX = 60                  # longest dark run considered for wall thickness
+MAX_RUN_PX = 60                  # longest dark run considered for wall thickness, unless
+MAX_RUN_SHARE = 0.075            # ... runs up to this share of the picture's long side (a small plan's thick walls)
+BIG_RUN_LEAD = 2.0               # ... carry this many times more pixels (so a few solid black shapes never win)
 THIN_PEAK_MAX = 3                # if the primary thickness peak is <= this, check for a distinct thick-wall peak
 THICK_PEAK_MIN = 5               # earliest run length considered for a structural wall peak over thin clutter
 THICK_PEAK_REL = 0.35            # thick peak height must be at least this fraction of the thin peak
@@ -34,6 +36,7 @@ MAX_WALL_THICK_T = 2.8           # runs thicker than this * T are crossings or s
 JUMP_T = 0.5                     # split a ribbon where its middle or thickness jumps by more than this * T
 MIN_WALL_LEN_T = 1.5             # drop wall pieces shorter than this * T
 MIN_ASPECT = 1.5                 # drop blob-like pieces whose length is less than this * their own thickness
+MAX_PIECES = 5000                # more pieces than this are noise (a big floor of a real building has a few hundred)
 
 # Joining and corner closing (multiples of T)
 COLLINEAR_OFFSET_T = 0.5         # two pieces count as on the same line when their centres are within this * T
@@ -60,30 +63,41 @@ STUB_PERP_DIST_T = 2.5           # stub is kept if any perpendicular wall lies w
 STUB_COLLINEAR_GAP_T = 18.0      # stub is kept if any collinear wall lies within opening reach (this * T)
 
 
-def typical_thickness(mask: np.ndarray) -> float:
+def typical_thickness(mask: np.ndarray, big: bool = True) -> float:
     """The typical wall thickness in pixels: the dominant dark-run length in :data:`MIN_RUN_PX`..:data:`MAX_RUN_PX`
     across rows and columns, weighted by the pixels each run length accounts for (so thick walls beat thin drawing
     lines). When heavy 2-3 px text/hatching/furniture dominates the histogram over a distinct sharp structural-wall
-    peak at >= 5 px, the structural peak is chosen. Returns ``0.0`` when the mask has no runs in range."""
+    peak at >= 5 px, the structural peak is chosen. With *big*, longer runs (up to :data:`MAX_RUN_SHARE` of the
+    picture) are chosen when they clearly outweigh those. Returns ``0.0`` when the mask has no runs in range."""
     m = np.asarray(mask, dtype=bool)
     if m.ndim != 2 or not m.any():
         return 0.0
-    counts = np.zeros(MAX_RUN_PX + 1, dtype=np.int64)
+    longest = max(MAX_RUN_PX, int(MAX_RUN_SHARE * max(m.shape))) if big else MAX_RUN_PX
+    all_counts = np.zeros(longest + 1, dtype=np.int64)
     for arr in (m, m.T):
         padded = np.pad(arr, ((0, 0), (1, 1)), constant_values=False)
         diff = np.diff(padded.astype(np.int8), axis=1)
         starts = np.flatnonzero(diff == 1)
         ends = np.flatnonzero(diff == -1)
         lens = ends - starts
-        lens = lens[(lens >= MIN_RUN_PX) & (lens <= MAX_RUN_PX)]
+        lens = lens[(lens >= MIN_RUN_PX) & (lens <= longest)]
         if lens.size:
-            counts += np.bincount(lens, minlength=MAX_RUN_PX + 1)
-    weights = counts * np.arange(MAX_RUN_PX + 1, dtype=np.float64)
-    total_weight = float(weights[MIN_RUN_PX:].sum())
-    if total_weight <= 0:
+            all_counts += np.bincount(lens, minlength=longest + 1)
+    all_weights = all_counts * np.arange(longest + 1, dtype=np.float64)
+    if all_weights.sum() <= 0:
         return 0.0
     # Smooth lightly over +/-1 px so anti-aliased edge jitter merges into one peak.
-    smooth = np.convolve(weights, np.array([0.25, 0.5, 0.25]), mode="same")
+    smoothing = np.array([0.25, 0.5, 0.25])
+    if longest > MAX_RUN_PX:
+        all_smooth = np.convolve(all_weights, smoothing, mode="same")
+        peak = int(np.argmax(all_smooth))
+        if peak > MAX_RUN_PX and all_smooth[peak] >= BIG_RUN_LEAD * all_smooth[:MAX_RUN_PX + 1].max():
+            return _around(all_weights, peak)
+    weights = all_weights[:MAX_RUN_PX + 1]
+    total_weight = float(weights.sum())
+    if total_weight <= 0:
+        return 0.0
+    smooth = np.convolve(weights, smoothing, mode="same")
     peak = int(np.argmax(smooth[MIN_RUN_PX:])) + MIN_RUN_PX
     if peak <= THIN_PEAK_MAX and MAX_RUN_PX >= THICK_PEAK_MIN:
         peak_thick = int(np.argmax(smooth[THICK_PEAK_MIN:MAX_RUN_PX + 1])) + THICK_PEAK_MIN
@@ -96,8 +110,13 @@ def typical_thickness(mask: np.ndarray) -> float:
             and valley < THICK_VALLEY_RATIO * smooth[peak_thick]
         ):
             peak = peak_thick
+    return _around(weights, peak)
+
+
+def _around(weights: np.ndarray, peak: int) -> float:
+    """The mean run length within 1 px of a peak, by weight."""
     lo = max(MIN_RUN_PX, peak - 1)
-    hi = min(MAX_RUN_PX, peak + 1)
+    hi = min(len(weights) - 1, peak + 1)
     win = weights[lo:hi + 1]
     if win.sum() <= 0:
         return float(peak)
@@ -105,7 +124,8 @@ def typical_thickness(mask: np.ndarray) -> float:
 
 
 def find_walls(mask: np.ndarray, thickness: float) -> list[Wall]:
-    """Extract horizontal and vertical :class:`Wall` rectangles from a straightened stroke mask."""
+    """Extract horizontal and vertical :class:`Wall` rectangles from a straightened stroke mask. None at all when
+    there are more than :data:`MAX_PIECES` candidates: that is noise, and sorting it out would take minutes."""
     m = np.asarray(mask, dtype=bool)
     if m.ndim != 2 or thickness <= 0 or not m.any():
         return []
@@ -125,8 +145,10 @@ def find_walls(mask: np.ndarray, thickness: float) -> list[Wall]:
     h_mask = ndimage.binary_opening(h_clean, np.ones((1, line_len), dtype=bool))
     v_mask = ndimage.binary_opening(v_clean, np.ones((line_len, 1), dtype=bool))
 
-    hor = _extract_horizontal(h_mask, T)
-    ver = [_transpose_wall(w) for w in _extract_horizontal(v_mask.T, T)]
+    hor = _extract_horizontal(h_mask, T, MAX_PIECES)
+    ver = [_transpose_wall(w) for w in _extract_horizontal(v_mask.T, T, MAX_PIECES - len(hor))]
+    if len(hor) + len(ver) > MAX_PIECES:
+        return []
 
     hor = _merge_collinear(hor, T, JOIN_GAP_T * T)
     ver = _merge_collinear(ver, T, JOIN_GAP_T * T)
@@ -151,8 +173,9 @@ def _transpose_wall(w: Wall) -> Wall:
     return Wall(w.y0, w.x0, w.y1, w.x1, w.thickness, exterior=w.exterior)
 
 
-def _extract_horizontal(mask: np.ndarray, T: float) -> list[Wall]:
-    """Turn horizontal wall strips into rectangles, splitting wherever the middle or thickness jumps by > 0.5 T."""
+def _extract_horizontal(mask: np.ndarray, T: float, most: int = MAX_PIECES) -> list[Wall]:
+    """Turn horizontal wall strips into rectangles, splitting wherever the middle or thickness jumps by > 0.5 T.
+    Stops as soon as there are more than *most* of them."""
     if not mask.any():
         return []
     # Find every vertical True-run (col, y0, y1) across the mask in one vectorised pass.
@@ -167,6 +190,7 @@ def _extract_horizontal(mask: np.ndarray, T: float) -> list[Wall]:
     max_thick = MAX_WALL_THICK_T * T
     jump = JUMP_T * T
     min_len = MIN_WALL_LEN_T * T
+    min_thick = MIN_WALL_THICK_T * T
 
     # Group runs by column index.
     thicks = (rows_e - rows_s).astype(np.float64)
@@ -182,7 +206,16 @@ def _extract_horizontal(mask: np.ndarray, T: float) -> list[Wall]:
     # Track active ribbons across consecutive columns.
     # Each ribbon: [last_col, ref_mid, ref_thick, xs_list, mids_list, thicks_list]
     active: list[list] = []
-    finished: list[tuple[list[int], list[float], list[float]]] = []
+    walls: list[Wall] = []
+
+    def _finish(rib: list) -> None:
+        x0, x1 = float(rib[3][0]), float(rib[3][-1] + 1)
+        if x1 - x0 < min_len:
+            return
+        thick = float(np.median(rib[5]))
+        if thick >= min_thick and x1 - x0 >= MIN_ASPECT * thick:
+            y = float(np.median(rib[4]))
+            walls.append(Wall(x0, y, x1, y, thick, exterior=False))
 
     col_changes = np.flatnonzero(np.diff(cols_s)) + 1
     starts = np.r_[0, col_changes]
@@ -193,8 +226,10 @@ def _extract_horizontal(mask: np.ndarray, T: float) -> list[Wall]:
         col = int(cols_s[s0])
         if col != prev_col + 1:
             for rib in active:
-                finished.append((rib[3], rib[4], rib[5]))
+                _finish(rib)
             active.clear()
+        if len(walls) > most:
+            return walls
         col_runs = [(float(mids[i]), float(thicks[i]), float(rows_s[i]), float(rows_e[i])) for i in range(s0, e0)]
         used_runs = [False] * len(col_runs)
         next_active: list[list] = []
@@ -226,7 +261,7 @@ def _extract_horizontal(mask: np.ndarray, T: float) -> list[Wall]:
                 rib[2] = float(np.median(rib[5][-tail:]))
                 next_active.append(rib)
             else:
-                finished.append((rib[3], rib[4], rib[5]))
+                _finish(rib)
 
         for j, (mid, th, _, _) in enumerate(col_runs):
             if not used_runs[j]:
@@ -236,19 +271,7 @@ def _extract_horizontal(mask: np.ndarray, T: float) -> list[Wall]:
         prev_col = col
 
     for rib in active:
-        finished.append((rib[3], rib[4], rib[5]))
-
-    min_thick = MIN_WALL_THICK_T * T
-    walls: list[Wall] = []
-    for xs, ms, ts in finished:
-        x0 = float(xs[0])
-        x1 = float(xs[-1] + 1)
-        length = x1 - x0
-        thick = float(np.median(ts))
-        if thick < min_thick or length < min_len or length < MIN_ASPECT * thick:
-            continue
-        y = float(np.median(ms))
-        walls.append(Wall(x0, y, x1, y, thick, exterior=False))
+        _finish(rib)
     return walls
 
 
@@ -591,7 +614,7 @@ def _consolidate_hollow_walls(
 
     max_dim = float(max(mask.shape[:2]))
     sep_min = max(4.0, 1.8 * T)
-    sep_max = min(60.0, max(24.0, 0.06 * max_dim), HOLLOW_MAX_PLAN_SHARE * min(plan_w, plan_h))
+    sep_max = min(max(24.0, 0.06 * max_dim), HOLLOW_MAX_PLAN_SHARE * min(plan_w, plan_h))
     if sep_max < sep_min:
         return hor, ver, T
 

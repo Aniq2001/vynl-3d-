@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import itertools
 import math
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -19,13 +21,16 @@ from PySide6.QtCore import Qt
 from shapely.geometry import Point
 
 from .. import features
-from ..planpic import detect
+from ..planpic import detect, edits
 from ..planpic import picture as _picture
-from ..planpic.model import DEFAULT_WALL_M, Opening, Plan, Room, Scale, Wall, door_swing_sign_px
+from ..planpic.model import DEFAULT_WALL_M, Opening, Plan, Room, Scale, Wall, door_swing_sign_px, with_length
 from .facade_dialog import PHOTO_FILTER, qimage
 
 MENU_LABEL = "Floor plan from a picture… (to DXF)"
 CONFIRM_REPLACE_MSG = "Find again? Your corrections will be replaced."
+CLOSE_MSG = "Your floor plan corrections aren't saved. Close anyway?"
+DRAG_ALONG_MSG = "Drag along the wall, from one side of the opening to the other."
+UNDO_STEPS = 50
 FOLDER_KEY = "floorplan/folder"
 TOOLS = ("select", "wall", "door", "window", "measure")
 TOOL_LABELS = {
@@ -90,14 +95,15 @@ def add_menu_entry(menu, win) -> QtGui.QAction | None:
 
 
 def open_floorplan_dialog(win, path: str | None = None) -> "FloorPlanDialog":
-    """Return the main window's non-modal FloorPlanDialog, asking for a picture when *path* is None."""
+    """Show the main window's non-modal FloorPlanDialog. Without a *path* it comes back as it was when a picture is
+    loaded (Open… in it takes another one); with nothing loaded yet it asks for a picture."""
     dlg = getattr(win, "_floorplan_dialog", None)
     if dlg is None:
         dlg = FloorPlanDialog(win)
         if win is not None:
             win._floorplan_dialog = dlg
     chosen = path
-    if chosen is None:
+    if chosen is None and not dlg.has_picture():
         parent = win if isinstance(win, QtWidgets.QWidget) else dlg
         chosen, _ = QtWidgets.QFileDialog.getOpenFileName(
             parent,
@@ -112,6 +118,18 @@ def open_floorplan_dialog(win, path: str | None = None) -> "FloorPlanDialog":
     dlg.raise_()
     dlg.activateWindow()
     return dlg
+
+
+def may_close(win) -> bool:
+    """Asked before the app closes: False when the user wants to keep floor plan corrections that aren't saved yet."""
+    dlg = getattr(win, "_floorplan_dialog", None)
+    if dlg is None or getattr(win, "synchronous", False) or not dlg.has_unsaved_corrections():
+        return True
+    if dlg.confirm(CLOSE_MSG):
+        return True
+    dlg.show()  # back in view, to save them
+    dlg.raise_()
+    return False
 
 
 def _seg_hit_dist(px: float, py: float, x0: float, y0: float, x1: float, y1: float,
@@ -153,6 +171,7 @@ class PlanCanvas(QtWidgets.QWidget):
         self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
 
         self.plan: Plan | None = None
+        self.backdrop: np.ndarray | None = None  # the picture shown while there is no plan
         self.tool: str = "select"
         self.selected: Wall | Opening | Room | None = None
         self.measure_lines: list[tuple[tuple[float, float], tuple[float, float], float]] = []
@@ -184,8 +203,8 @@ class PlanCanvas(QtWidgets.QWidget):
         self.selectionChanged.emit(None)
 
     def sync_plan(self) -> None:
-        """Refresh the cached pixmap if the plan's picture changed (e.g. after undo/redo or Find again)."""
-        pic = None if self.plan is None else self.plan.picture
+        """Refresh the cached pixmap if the picture changed (e.g. after undo/redo or Find again)."""
+        pic = self.backdrop if self.plan is None else self.plan.picture
         if pic is None:
             self._pixmap = None
             self._pic_id = None
@@ -195,6 +214,21 @@ class PlanCanvas(QtWidgets.QWidget):
             self._pic_id = id(pic)
             self._pic_size = (int(pic.shape[1]), int(pic.shape[0]))
         self.update()
+
+    def cancel_drag(self) -> bool:
+        """Forget the wall, opening or length being drawn; False when nothing is."""
+        if self._drag_start is None:
+            return False
+        self._drag_start = None
+        self._drag_end = None
+        self.update()
+        return True
+
+    def drag_wall(self) -> Wall | None:
+        """The wall the drag in progress would make."""
+        if self.plan is None or self._drag_start is None or self._drag_end is None:
+            return None
+        return self.plan.snapped_wall(self._drag_start, self._drag_end)
 
     def reset_view(self) -> None:
         self._zoom = 1.0
@@ -380,7 +414,7 @@ class PlanCanvas(QtWidgets.QWidget):
         try:
             p.setRenderHint(QtGui.QPainter.Antialiasing)
             p.fillRect(self.rect(), QtGui.QColor("#23262b"))
-            if self.plan is None:
+            if self.plan is None and self._pixmap is None:
                 p.setPen(QtGui.QColor("#9aa0a6"))
                 p.drawText(self.rect(), Qt.AlignCenter, "Open a floor plan picture to begin")
                 return
@@ -393,6 +427,8 @@ class PlanCanvas(QtWidgets.QWidget):
                 p.setPen(QtGui.QPen(QtGui.QColor("#444a54"), 1))
                 p.setBrush(Qt.NoBrush)
                 p.drawRect(pic_rect)
+            if self.plan is None:
+                return
 
             self._paint_rooms(p)
             self._paint_walls(p)
@@ -604,16 +640,8 @@ class PlanCanvas(QtWidgets.QWidget):
             return
         a, b = self._drag_start, self._drag_end
         if self.tool == "wall":
-            dx, dy = b[0] - a[0], b[1] - a[1]
-            h = self.plan.thickness / 2.0
-            if abs(dx) >= abs(dy):
-                y = (a[1] + b[1]) / 2.0
-                r0 = self.to_widget(min(a[0], b[0]), y - h)
-                r1 = self.to_widget(max(a[0], b[0]), y + h)
-            else:
-                x = (a[0] + b[0]) / 2.0
-                r0 = self.to_widget(x - h, min(a[1], b[1]))
-                r1 = self.to_widget(x + h, max(a[1], b[1]))
+            x0, y0, x1, y1 = self.drag_wall().polygon().bounds
+            r0, r1 = self.to_widget(x0, y0), self.to_widget(x1, y1)
             p.setBrush(QtGui.QColor(239, 68, 68, 90))
             p.setPen(QtGui.QPen(QtGui.QColor("#ef4444"), 2, Qt.DashLine))
             p.drawRect(QtCore.QRectF(r0, r1))
@@ -625,6 +653,24 @@ class PlanCanvas(QtWidgets.QWidget):
             }.get(self.tool, QtGui.QColor("#ffffff"))
             p.setPen(QtGui.QPen(col, 2.5, Qt.DashLine))
             p.drawLine(self.to_widget(*a), self.to_widget(*b))
+
+
+@dataclass
+class _Snapshot:
+    """One undo step: the plan and everything about the picture it came from. Pictures are shared, never copied."""
+
+    plan: Plan | None
+    state: dict | None
+    edited: bool
+    lengths: list
+    typed_wall_m: float | None
+    version: int             # which version of the plan this is, to know the saved ones again
+    found: int               # which detection it came from: the controls below only come back with another one
+    path: Path | None
+    rgb: np.ndarray | None
+    auto_threshold: float | None
+    controls: tuple[int, bool, bool]  # Wall darkness, whether the user moved it, Straighten picture
+    note: str | None         # why there is no plan
 
 
 class FloorPlanDialog(QtWidgets.QDialog):
@@ -647,9 +693,16 @@ class FloorPlanDialog(QtWidgets.QDialog):
         self._auto_threshold: float | None = None
         self._threshold_overridden: bool = False
         self._edited: bool = False
-        self._undo_stack: list[tuple[dict, bool, list]] = []
-        self._redo_stack: list[tuple[dict, bool, list]] = []
+        self._undo_stack: list[_Snapshot] = []
+        self._redo_stack: list[_Snapshot] = []
         self._known_lengths: list[tuple[tuple[float, float], tuple[float, float], float]] = []
+        self._typed_wall_m: float | None = None  # the wall thickness the user typed; None = the box only shows it
+        self._thick_text_typed: bool = False
+        self._versions = itertools.count(1)
+        self._version: int = 0
+        self._saved_versions: set[int] = set()
+        self._found: int = 0
+        self._found_controls: tuple[int, bool, bool] = (128, False, True)
         self._status_note: str | None = None
         self._busy: bool = False
 
@@ -743,6 +796,8 @@ class FloorPlanDialog(QtWidgets.QDialog):
         self.wall_thick_spin.setValue(DEFAULT_WALL_M)
         self.wall_thick_spin.setKeyboardTracking(False)
         self.wall_thick_spin.valueChanged.connect(self._on_wall_thick_spin)
+        self.wall_thick_spin.lineEdit().textEdited.connect(self._on_wall_thick_text)
+        self.wall_thick_spin.editingFinished.connect(self._on_wall_thick_finished)
         self.scale_thick_radio.toggled.connect(self._on_scale_radio_toggled)
         thick_row.addWidget(self.scale_thick_radio)
         thick_row.addWidget(self.wall_thick_spin)
@@ -857,6 +912,10 @@ class FloorPlanDialog(QtWidgets.QDialog):
 
         outer.addWidget(panel)
 
+        for btn in self.findChildren(QtWidgets.QPushButton):  # Enter in a number box presses no button
+            btn.setAutoDefault(False)
+            btn.setDefault(False)
+
     @staticmethod
     def _hline() -> QtWidgets.QFrame:
         line = QtWidgets.QFrame()
@@ -874,6 +933,9 @@ class FloorPlanDialog(QtWidgets.QDialog):
             return False
 
     def _wire_shortcuts(self) -> None:
+        for box in (self.wall_thick_spin, self.wall_height_spin):
+            box.installEventFilter(self)
+            box.lineEdit().installEventFilter(self)
         self._sc_undo = QtGui.QShortcut(QtGui.QKeySequence("Ctrl+Z"), self)
         self._sc_undo.activated.connect(self.undo)
         self._sc_redo = QtGui.QShortcut(QtGui.QKeySequence("Ctrl+Y"), self)
@@ -890,7 +952,44 @@ class FloorPlanDialog(QtWidgets.QDialog):
         self._sc_flip_hinge.setContext(Qt.WidgetWithChildrenShortcut)
         self._sc_flip_hinge.activated.connect(self.flip_door_hinge_selected)
 
+    def eventFilter(self, obj, e: QtCore.QEvent) -> bool:
+        """Ctrl+Z / Ctrl+Y in a number box undo and redo the plan, unless the box holds typing of its own to undo."""
+        if e.type() in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress):
+            box = obj if isinstance(obj, QtWidgets.QDoubleSpinBox) else obj.parent()
+            undo, redo = e.matches(QtGui.QKeySequence.Undo), e.matches(QtGui.QKeySequence.Redo)
+            redo = redo or (e.key() == Qt.Key_Z and e.modifiers() == Qt.ControlModifier | Qt.ShiftModifier)
+            if (undo or redo) and isinstance(box, QtWidgets.QDoubleSpinBox) and not self._typing_in(box):
+                if e.type() == QtCore.QEvent.ShortcutOverride:
+                    e.ignore()  # not the box's: the window's shortcut takes it
+                elif undo:
+                    self.undo()
+                else:
+                    self.redo()
+                return True
+        return super().eventFilter(obj, e)
+
+    @staticmethod
+    def _typing_in(box: QtWidgets.QDoubleSpinBox) -> bool:
+        """True while the box's text is not (yet) its value."""
+        return box.text() != box.prefix() + box.textFromValue(box.value()) + box.suffix()
+
+    def _on_escape(self) -> None:
+        """Esc: first what is being typed or drawn, then the selection and the tool. It never closes the window."""
+        box = self.focusWidget()
+        self._thick_text_typed = False  # given up: leaving the box must not take its number as typed
+        if isinstance(box, QtWidgets.QDoubleSpinBox) and self._typing_in(box):
+            box.setValue(box.value())  # typing not entered yet: the box shows its number again
+            return
+        if self.canvas.cancel_drag():
+            return
+        self.canvas.set_selected(None)
+        self.set_tool("select")
+
     def keyPressEvent(self, e: QtGui.QKeyEvent) -> None:
+        if e.key() == Qt.Key_Escape:
+            self._on_escape()
+            e.accept()
+            return
         if e.key() == Qt.Key_F and (e.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) == Qt.NoModifier:
             if e.modifiers() & Qt.ShiftModifier:
                 if self.flip_door_hinge_selected():
@@ -903,8 +1002,9 @@ class FloorPlanDialog(QtWidgets.QDialog):
         super().keyPressEvent(e)
 
     def _ask_confirm(self, message: str) -> bool:
+        parent = self.win if not self.isVisible() and isinstance(self.win, QtWidgets.QWidget) else self
         ans = QtWidgets.QMessageBox.question(
-            self,
+            parent,
             "Floor plan from a picture",
             message,
             QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
@@ -913,40 +1013,94 @@ class FloorPlanDialog(QtWidgets.QDialog):
         return ans == QtWidgets.QMessageBox.Yes
 
     # ---- undo/redo helpers
-    def _push_undo(self, mark_edited: bool = True) -> None:
-        if self.plan is None:
+    def has_picture(self) -> bool:
+        """True once a picture is loaded, also when no plan was found in it."""
+        return self.plan is not None or self._source_rgb is not None
+
+    def has_unsaved_corrections(self) -> bool:
+        """True when the plan was corrected (or its scale set) and not saved or added to the 3D model since."""
+        corrected = self._edited or bool(self._known_lengths) or self._typed_wall_m is not None
+        return self.plan is not None and corrected and self._version not in self._saved_versions
+
+    def _controls(self) -> tuple[int, bool, bool]:
+        return self.darkness_slider.value(), self._threshold_overridden, self.straighten_cb.isChecked()
+
+    def _set_controls(self, controls: tuple[int, bool, bool]) -> None:
+        slider, overridden, straighten = controls
+        self._busy = True
+        try:
+            self.darkness_slider.setValue(slider)
+            self.darkness_value_label.setText(str(slider))
+            self.straighten_cb.setChecked(straighten)
+        finally:
+            self._busy = False
+        self._threshold_overridden = overridden
+
+    def _snapshot(self) -> _Snapshot:
+        return _Snapshot(
+            plan=self.plan,
+            state=None if self.plan is None else self.plan.state(),
+            edited=self._edited,
+            lengths=list(self._known_lengths),
+            typed_wall_m=self._typed_wall_m,
+            version=self._version,
+            found=self._found,
+            path=self._source_path,
+            rgb=self._source_rgb,
+            auto_threshold=self._auto_threshold,
+            controls=self._controls(),
+            note=self._status_note if self.plan is None else None,
+        )
+
+    def _push_undo(self, mark_edited: bool = True, before: _Snapshot | None = None) -> None:
+        """Remember the plan as it is now, or as it was *before* a change already made, as one step to undo."""
+        if before is None:
+            before = self._snapshot()
+        if before.plan is None:
             return
-        self._undo_stack.append((self.plan.state(), self._edited, list(self._known_lengths)))
+        self._undo_stack.append(before)
+        del self._undo_stack[:-UNDO_STEPS]
         self._redo_stack.clear()
+        self._version = next(self._versions)
         if mark_edited:
             self._edited = True
 
-    def undo(self) -> bool:
-        if not self._undo_stack or self.plan is None:
-            return False
-        self._redo_stack.append((self.plan.state(), self._edited, list(self._known_lengths)))
-        state, edited, lengths = self._undo_stack.pop()
-        self.plan.set_state(state)
-        self._edited = edited
-        self._known_lengths = lengths
-        self._status_note = None
+    def _go_back_to(self, snap: _Snapshot) -> None:
+        self.plan = snap.plan
+        if snap.plan is not None:
+            snap.plan.set_state(snap.state)
+        self._edited = snap.edited
+        self._known_lengths = list(snap.lengths)
+        self._typed_wall_m = snap.typed_wall_m
+        self._version = snap.version
+        self._status_note = snap.note
+        if snap.found != self._found:
+            self._found = snap.found
+            self._found_controls = snap.controls
+            self._set_source(snap.path, snap.rgb, snap.auto_threshold)
+            self._set_controls(snap.controls)
+        self.canvas.backdrop = snap.rgb
+        self.canvas.plan = snap.plan
+        self.canvas.cancel_drag()
         self.canvas.set_selected(None)
         self.canvas.sync_plan()
         self._refresh_ui()
+
+    def undo(self) -> bool:
+        if not self._undo_stack:
+            return False
+        snap = self._undo_stack.pop()
+        self._redo_stack.append(self._snapshot())
+        self._go_back_to(snap)
         return True
 
     def redo(self) -> bool:
-        if not self._redo_stack or self.plan is None:
+        if not self._redo_stack:
             return False
-        self._undo_stack.append((self.plan.state(), self._edited, list(self._known_lengths)))
-        state, edited, lengths = self._redo_stack.pop()
-        self.plan.set_state(state)
-        self._edited = edited
-        self._known_lengths = lengths
-        self._status_note = None
-        self.canvas.set_selected(None)
-        self.canvas.sync_plan()
-        self._refresh_ui()
+        snap = self._redo_stack.pop()
+        if self.plan is not None:
+            self._undo_stack.append(self._snapshot())
+        self._go_back_to(snap)
         return True
 
     # ---- picture loading & re-detection
@@ -962,7 +1116,16 @@ class FloorPlanDialog(QtWidgets.QDialog):
         _remember_folder(path)
         return self.load_picture(path)
 
+    def _set_source(self, path: Path | None, rgb: np.ndarray | None, auto_threshold: float | None) -> None:
+        self._source_path = path
+        self._source_rgb = rgb
+        self._auto_threshold = auto_threshold
+        self.picture_label.setText(f"Picture: {path.name}" if path is not None else "Picture: (none)")
+        self.picture_label.setToolTip(str(path) if path is not None else "")
+
     def load_picture(self, path: str | Path) -> bool:
+        """Open a picture and look for the plan in it. When there is none the picture stays loaded, so another Wall
+        darkness can be tried, and a plan from before is one undo away. A file that can't be read changes nothing."""
         if self._edited and self.plan is not None:
             if not self.confirm(CONFIRM_REPLACE_MSG):
                 return False
@@ -970,79 +1133,78 @@ class FloorPlanDialog(QtWidgets.QDialog):
         try:
             with _waiting():
                 rgb = _picture.load(p)
-                st0 = _picture.strokes(rgb)
-                auto_t = float(st0.threshold)
-                cfg = detect.Settings(
-                    threshold=None,
-                    straighten=self.straighten_cb.isChecked(),
-                    wall_m=self.wall_thick_spin.value(),
-                )
-                new_plan = detect.convert(rgb, cfg)
+                auto_t = float(_picture.strokes(rgb).threshold)
         except ValueError as exc:
             self._status_note = str(exc)
             self._refresh_ui()
             return False
 
-        if self.plan is not None:
-            self._push_undo(mark_edited=False)
-        else:
-            self._undo_stack.clear()
-            self._redo_stack.clear()
-
-        self.plan = new_plan
-        self._source_path = p
-        self._source_rgb = rgb
-        self._auto_threshold = auto_t
-        self._threshold_overridden = False
-        self._edited = False
-        self._known_lengths = []
-        self._status_note = None
-
-        self._busy = True
+        # A thickness typed before there was any picture is meant for this one; one typed for another picture is not.
+        typed = None if self.has_picture() else self._typed_wall_m
+        cfg = detect.Settings(threshold=None, straighten=self.straighten_cb.isChecked(), wall_m=typed)
+        note, new_plan = None, None
         try:
-            slider_val = int(round(min(255.0, max(0.0, auto_t))))
-            self.darkness_slider.setValue(slider_val)
-            self.darkness_value_label.setText(str(slider_val))
-            self.scale_thick_radio.setChecked(True)
-        finally:
-            self._busy = False
+            with _waiting():
+                new_plan = detect.convert(rgb, cfg)
+        except ValueError as exc:
+            note = str(exc)
 
-        self.picture_label.setText(f"Picture: {p.name}")
-        self.picture_label.setToolTip(str(p))
-        self.canvas.set_plan(self.plan, reset_view=True)
+        self._push_undo(mark_edited=False)
+        self._redo_stack.clear()
+        self._set_source(p, rgb, auto_t)
+        self._set_controls((int(round(min(255.0, max(0.0, auto_t)))), False, self.straighten_cb.isChecked()))
+        self._show_found(new_plan, typed, [], reset_view=True)
+        self._status_note = note
         self._refresh_ui()
-        return True
+        return new_plan is not None
+
+    def _show_found(self, plan: Plan | None, typed_wall_m: float | None, lengths: list, reset_view: bool) -> None:
+        """Take over what a detection gave (None = no plan in the picture)."""
+        self.plan = plan
+        self._found = self._version = next(self._versions)
+        self._found_controls = self._controls()
+        self._edited = False
+        self._typed_wall_m = typed_wall_m
+        self._known_lengths = lengths
+        self._status_note = None
+        self.canvas.backdrop = self._source_rgb
+        self.canvas.set_plan(plan, reset_view=reset_view)
 
     def find_again(self) -> bool:
-        if self._source_rgb is None and self._source_path is None:
+        """Look for the plan again with the Wall darkness and Straighten picture as they are now. A scale the user set
+        stays: known lengths move along to the new straightened picture, a typed wall thickness is used again."""
+        if self._source_rgb is None:
             return False
         if self._edited and self.plan is not None:
             if not self.confirm(CONFIRM_REPLACE_MSG):
                 return False
-        source = self._source_rgb if self._source_rgb is not None else self._source_path
-        thresh = float(self.darkness_slider.value()) if self._threshold_overridden else None
         cfg = detect.Settings(
-            threshold=thresh,
+            threshold=float(self.darkness_slider.value()) if self._threshold_overridden else None,
             straighten=self.straighten_cb.isChecked(),
-            wall_m=self.wall_thick_spin.value(),
+            wall_m=self._typed_wall_m,
         )
         try:
             with _waiting():
-                new_plan = detect.convert(source, cfg)
+                new_plan = detect.convert(self._source_rgb, cfg)
         except ValueError as exc:
             self._status_note = str(exc)
             self._refresh_ui()
             return False
 
+        lengths: list = []
+        if self._known_lengths and self.plan is not None:
+            try:
+                lengths = edits.carry_lengths(self._known_lengths, self.plan.homography, new_plan.homography)
+                new_plan.set_scale(Scale.from_lengths(lengths))
+            except (ValueError, np.linalg.LinAlgError):  # they can't be placed in the new picture: a guess it is
+                lengths = []
+
         old_shape = None if self.plan is None or self.plan.picture is None else self.plan.picture.shape[:2]
         new_shape = None if new_plan.picture is None else new_plan.picture.shape[:2]
-        if self.plan is not None:
-            self._push_undo(mark_edited=False)
-        self.plan = new_plan
-        self._edited = False
-        self._known_lengths = []
-        self._status_note = None
-        self.canvas.set_plan(self.plan, reset_view=(old_shape != new_shape))
+        before = self._snapshot()
+        before.controls = self._found_controls  # undo brings back what the old plan was found with
+        self._push_undo(mark_edited=False, before=before)
+        self._show_found(new_plan, self._typed_wall_m, lengths, reset_view=(old_shape != new_shape))
         self._refresh_ui()
         return True
 
@@ -1060,34 +1222,33 @@ class FloorPlanDialog(QtWidgets.QDialog):
     def set_wall_thickness_m(self, metres: float) -> None:
         if metres <= 0:
             raise ValueError("Wall thickness must be more than zero.")
-        self._busy = True
-        try:
-            self.wall_thick_spin.setValue(float(metres))
-            self.scale_thick_radio.setChecked(True)
-        finally:
-            self._busy = False
-        if self.plan is None:
+        if self.plan is None:  # for the picture still to come
+            self._typed_wall_m = float(metres)
+            self._refresh_ui()
             return
         self._push_undo(mark_edited=False)
+        self._typed_wall_m = float(metres)
         self._known_lengths = []
-        self.plan.scale = Scale.from_thickness(self.plan.thickness, float(metres), guessed=False)
+        self.plan.set_scale(Scale.from_thickness(self.plan.thickness, float(metres), guessed=False))
         self._status_note = None
-        self._refresh_ui()
+        self._after_scale_change()
 
     def add_known_length(self, a: tuple[float, float], b: tuple[float, float], metres: float) -> None:
         if self.plan is None:
             return
-        candidate = self._known_lengths + [((float(a[0]), float(a[1])), (float(b[0]), float(b[1])), float(metres))]
-        new_scale = Scale.from_lengths(candidate)
+        new = ((float(a[0]), float(a[1])), (float(b[0]), float(b[1])), float(metres))
+        lengths = with_length(self._known_lengths, new)
+        new_scale = Scale.from_lengths(lengths)
         self._push_undo(mark_edited=False)
-        self._known_lengths = candidate
-        self.plan.scale = new_scale
+        self._typed_wall_m = None
+        self._known_lengths = lengths
+        self.plan.set_scale(new_scale)
         self._status_note = None
-        self._busy = True
-        try:
-            self.scale_length_radio.setChecked(True)
-        finally:
-            self._busy = False
+        self._after_scale_change()
+
+    def _after_scale_change(self) -> None:
+        if isinstance(self.canvas.selected, Room):  # the rooms were worked out again
+            self.canvas.set_selected(None)
         self._refresh_ui()
 
     def delete_selected(self) -> bool:
@@ -1173,15 +1334,27 @@ class FloorPlanDialog(QtWidgets.QDialog):
             self._threshold_overridden = True
 
     def _on_wall_thick_spin(self, value: float) -> None:
-        if self._busy or self.plan is None:
+        if self._busy:
             return
+        self._thick_text_typed = False
         self.set_wall_thickness_m(value)
+
+    def _on_wall_thick_text(self, _text: str) -> None:
+        self._thick_text_typed = self.wall_thick_spin.hasAcceptableInput()  # an emptied box says nothing
+
+    def _on_wall_thick_finished(self) -> None:
+        """Typing the very thickness the box already showed confirms a guess (the box itself reports no change). A
+        measured length stays: it is more exact than the rounded number in the box."""
+        typed, self._thick_text_typed = self._thick_text_typed, False
+        known = self.plan is not None and not self.plan.scale.guessed
+        if typed and not known and not self._busy and self._typed_wall_m != self.wall_thick_spin.value():
+            self.set_wall_thickness_m(self.wall_thick_spin.value())
 
     def _on_scale_radio_toggled(self, thick_checked: bool) -> None:
         if self._busy:
             return
         if thick_checked:
-            if self.plan is not None:
+            if self.plan is not None and self._known_lengths:
                 self.set_wall_thickness_m(self.wall_thick_spin.value())
         else:
             if not self._known_lengths:
@@ -1193,16 +1366,14 @@ class FloorPlanDialog(QtWidgets.QDialog):
     def _on_wall_drawn(self, a: tuple[float, float], b: tuple[float, float]) -> None:
         if self.plan is None:
             return
-        self._push_undo(mark_edited=True)
+        before = self._snapshot()
         try:
             wall = self.plan.add_wall(a, b)
         except ValueError as exc:
-            state, edited, lengths = self._undo_stack.pop()
-            self._edited = edited
-            self._known_lengths = lengths
             self._status_note = str(exc)
             self._refresh_ui()
             return
+        self._push_undo(mark_edited=True, before=before)
         self._status_note = None
         self.canvas.set_selected(wall)
         self._refresh_ui()
@@ -1210,15 +1381,13 @@ class FloorPlanDialog(QtWidgets.QDialog):
     def _on_opening_drawn(self, a: tuple[float, float], b: tuple[float, float], kind: str) -> None:
         if self.plan is None:
             return
-        self._push_undo(mark_edited=True)
+        before = self._snapshot()
         op = self.plan.add_opening(a, b, kind)
         if op is None:
-            _state, edited, lengths = self._undo_stack.pop()
-            self._edited = edited
-            self._known_lengths = lengths
-            self._status_note = f"Drag across a wall to add a {kind}."
+            self._status_note = DRAG_ALONG_MSG
             self._refresh_ui()
             return
+        self._push_undo(mark_edited=True, before=before)
         self._status_note = None
         self.canvas.set_selected(op)
         self._refresh_ui()
@@ -1244,6 +1413,8 @@ class FloorPlanDialog(QtWidgets.QDialog):
             except ValueError as exc:
                 self._status_note = str(exc)
                 self._refresh_ui()
+        else:
+            self._refresh_ui()
 
     def _on_room_double_clicked(self, room: Room) -> None:
         text, ok = QtWidgets.QInputDialog.getText(self, "Rename room", "Room name:", text=room.name)
@@ -1294,6 +1465,7 @@ class FloorPlanDialog(QtWidgets.QDialog):
 
         if from_dialog:
             _remember_folder(written)
+        self._saved_versions.add(self._version)
         self._status_note = f"Saved DXF: {written}"
         self._refresh_ui()
         return True
@@ -1333,6 +1505,7 @@ class FloorPlanDialog(QtWidgets.QDialog):
 
         if from_dialog:
             _remember_folder(written)
+        self._saved_versions.add(self._version)
         self._status_note = f"Saved DWG: {written}"
         self._refresh_ui()
         return True
@@ -1362,6 +1535,7 @@ class FloorPlanDialog(QtWidgets.QDialog):
             self._refresh_ui()
             return False
 
+        self._saved_versions.add(self._version)
         if hasattr(self.win, "_after_model_change"):
             self.win._after_model_change()
 
@@ -1397,17 +1571,20 @@ class FloorPlanDialog(QtWidgets.QDialog):
         self.flip_door_swing_btn.setEnabled(is_door)
         self.flip_door_hinge_btn.setEnabled(is_door)
         self.delete_btn.setEnabled(has_plan and sel is not None)
-        self.undo_btn.setEnabled(has_plan and bool(self._undo_stack))
-        self.redo_btn.setEnabled(has_plan and bool(self._redo_stack))
+        self.undo_btn.setEnabled(bool(self._undo_stack))
+        self.redo_btn.setEnabled(bool(self._redo_stack))
 
-    def _refresh_ui(self) -> None:
-        has_plan = self.plan is not None
-        self.find_again_btn.setEnabled(self._source_rgb is not None or self._source_path is not None)
-        self.save_dxf_btn.setEnabled(has_plan)
-        self.save_dwg_btn.setEnabled(has_plan)
-        self.add_model_btn.setVisible(self._can_add_to_3d())
-        self.add_model_btn.setEnabled(has_plan and getattr(self.win, "project", None) is not None)
-
+    def _sync_scale_controls(self) -> None:
+        """The scale's box, buttons and label follow the plan's scale; what the box shows does not count as typed."""
+        metres = self._typed_wall_m
+        if metres is None and self.plan is not None:
+            metres = self.plan.thickness * math.sqrt(self.plan.scale.sx * self.plan.scale.sy)
+        self._busy = True
+        try:
+            self.wall_thick_spin.setValue(DEFAULT_WALL_M if metres is None else metres)
+            (self.scale_length_radio if self._known_lengths else self.scale_thick_radio).setChecked(True)
+        finally:
+            self._busy = False
         if self._known_lengths:
             n = len(self._known_lengths)
             last_m = self._known_lengths[-1][2]
@@ -1415,12 +1592,22 @@ class FloorPlanDialog(QtWidgets.QDialog):
         else:
             self.scale_length_label.setText("use Measure tool")
 
+    def _refresh_ui(self) -> None:
+        has_plan = self.plan is not None
+        self.find_again_btn.setEnabled(self._source_rgb is not None)
+        self.save_dxf_btn.setEnabled(has_plan)
+        self.save_dwg_btn.setEnabled(has_plan)
+        self.add_model_btn.setVisible(self._can_add_to_3d())
+        self.add_model_btn.setEnabled(has_plan and getattr(self.win, "project", None) is not None)
+
+        self._sync_scale_controls()
+
         if self._status_note is not None:
             self.notes_label.setText(self._status_note)
         elif self.plan is not None:
             notes = list(self.plan.notes)
             if not self.plan.scale.guessed:
-                notes = [n for n in notes if not n.startswith("Scale is a guess")]
+                notes = [n for n in notes if not n.startswith(detect.GUESS_NOTE)]
             self.notes_label.setText("\n".join(notes))
         else:
             self.notes_label.setText("")

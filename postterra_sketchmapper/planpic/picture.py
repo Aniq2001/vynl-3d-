@@ -24,6 +24,9 @@ ILLUM_GRID = 140               # coarse grid long side for fast illumination-fie
 ILLUM_MIN_RANGE = 18.0         # p95 - p05 of the paper envelope needed to treat lighting as uneven
 ILLUM_MIN_P10 = 60.0           # 10th-percentile floor so dark scenes are never stretched
 ILLUM_BG_FLOOR = 40.0          # divisor floor during multiplicative normalization
+CROP_PAPER_SHARE = 0.5         # a plan cropped along its walls: at least this much of the rest is plain paper,
+CROP_BAND_SHARE = 0.10         # ... the dark band along the border is nowhere wider than this share of the picture,
+CROP_DARKER_SHARE = 0.005      # ... and thick strokes darker than that band (walls on a dark page) cover less than this
 ERROR_START = "Can't read that picture"
 
 
@@ -112,18 +115,17 @@ class Strokes:
 
 
 def strokes(rgb: np.ndarray, threshold: float | None = None) -> Strokes:
-    """Find the wall strokes. ``threshold`` overrides the automatic darkness level (the "Wall darkness" slider)."""
+    """Find the wall strokes. ``threshold`` overrides the automatic darkness level (the "Wall darkness" slider); it
+    counts, like the automatic one, on the picture with its shadows evened out."""
     gray = np.asarray(rgb, dtype=np.float64).mean(axis=2)
-    normalized = False
-    if threshold is None:
-        gray, normalized = _normalize_illumination(gray, inplace=True)
+    gray, normalized = _normalize_illumination(gray, inplace=True)
     border = np.concatenate([gray[0], gray[-1], gray[:, 0], gray[:, -1]])
     background = float(np.median(border))
     outside = _outside(gray, background)
     inside = gray[~outside]
-    # A line plan cropped right along its outer black walls has a pure-black border taken as background:
-    # recognise bright paper inside and drop the bogus outside mask so the outer walls stay strokes.
-    if background <= OUTSIDE_TOLERANCE and inside.size > 0 and float(np.median(inside)) >= LIGHT_BACKGROUND:
+    # A line plan cropped right along its outer walls has a border of wall, taken as background: recognise it and
+    # drop the bogus outside mask so the outer walls stay strokes.
+    if _cropped_along_walls(gray, background, outside, inside):
         outside = np.zeros_like(outside)
         inside = gray.ravel()
         background = float(np.median(inside))
@@ -253,6 +255,27 @@ def _outside(gray: np.ndarray, background: float) -> np.ndarray:
     touches[edge] = True
     touches[0] = False
     return touches[labels]
+
+
+def _cropped_along_walls(gray: np.ndarray, background: float, outside: np.ndarray, inside: np.ndarray) -> bool:
+    """True when the dark "background" along the border is really the outer walls of a tightly cropped line plan:
+    bright paper inside, and for grey walls also plain paper, a band no wider than walls, nothing thick and darker."""
+    from scipy import ndimage
+
+    if background >= LIGHT_BACKGROUND or inside.size == 0:
+        return False
+    paper = float(np.median(inside))
+    if paper < LIGHT_BACKGROUND:
+        return False
+    if background <= OUTSIDE_TOLERANCE:
+        return True
+    if float((np.abs(inside - paper) <= OUTSIDE_TOLERANCE).mean()) < CROP_PAPER_SHARE:
+        return False
+    darker = ndimage.binary_erosion(gray < background - OUTSIDE_TOLERANCE, np.ones((5, 5), dtype=bool))
+    if float(darker.mean()) > CROP_DARKER_SHARE:
+        return False
+    half_width = ndimage.distance_transform_edt(np.pad(outside, 1, constant_values=True)).max()
+    return float(half_width) <= CROP_BAND_SHARE * max(gray.shape)
 
 
 def _auto_threshold(inside: np.ndarray, background: float, dark: bool) -> float:

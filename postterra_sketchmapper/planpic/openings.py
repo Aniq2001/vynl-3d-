@@ -10,16 +10,21 @@ its outside mask and the current pixel-to-metre scale, :func:`find_openings` fin
 It also marks each wall's ``exterior`` flag (outside on one side, building on the other). An exterior gap with a
 quarter-circle door swing arc stays a ``"door"`` even when a thin threshold line crosses the wall band; otherwise an
 exterior gap with something drawn across at least 25 % of its length inside the wall band (glazing lines or a dark
-window cut) is a ``"window"``; every other gap is a ``"door"``. No Qt here.
+window cut) is a ``"window"``; every other gap is a ``"door"``. What is outside is judged from the closed outline of
+the walls with their gaps: when the front door is a plain gap in a line plan, the paper inside runs on into the paper
+outside and the picture's own outside mask covers the rooms too. No Qt here.
 """
 from __future__ import annotations
 
 import math
 
 import numpy as np
+import shapely
+from PIL import Image, ImageDraw
 from scipy import ndimage
+from shapely.geometry import Polygon
 
-from .model import Opening, Scale, Wall
+from .model import Opening, Scale, Wall, _polys
 
 # Gap geometry limits (metres, evaluated at detection-time scale)
 COLLINEAR_MIN_M = 0.45
@@ -65,13 +70,6 @@ def find_openings(
     T = float(np.median([w.thickness for w in walls])) or 1.0
     wall_map = _rasterise_walls(walls, mask_b.shape)
 
-    for w in walls:
-        o_neg, o_pos = _both_sides_outside(w.horizontal, w.y0 if w.horizontal else w.x0,
-                                           w.x0 if w.horizontal else w.y0,
-                                           w.x1 if w.horizontal else w.y1,
-                                           w.thickness, out_b, wall_map, T)
-        w.exterior = o_neg != o_pos
-
     openings: list[Opening] = []
     used_ends: set[tuple[int, str]] = set()
     id_of = {id(w): idx for idx, w in enumerate(walls)}
@@ -105,7 +103,7 @@ def find_openings(
                 th = 0.5 * (a.thickness + b.thickness)
                 if _collinear_blocked(a, b, group, perp, horiz, pos, a1, b0, collinear_tol):
                     continue
-                op = _make_opening(horiz, pos, a1, b0, th, gray, mask_b, out_b, wall_map, T)
+                op = _gap(horiz, pos, a1, b0, th)
                 if not _overlaps_existing(op, openings, T):
                     openings.append(op)
                     used_ends.add((id_of[id(a)], "hi"))
@@ -147,47 +145,75 @@ def find_openings(
                 g0, g1 = (face, end) if side == "lo" else (end, face)
                 if _span_has_collinear_wall(w, same, horiz, pos, g0, g1, collinear_tol):
                     continue
-                op = _make_opening(horiz, pos, g0, g1, w.thickness, gray, mask_b, out_b, wall_map, T)
+                op = _gap(horiz, pos, g0, g1, w.thickness)
                 if not _overlaps_existing(op, openings, T):
                     openings.append(op)
                     used_ends.add((wid, side))
 
+    outside_b = closed_outside(walls, openings, out_b)
+    _mark_exterior(walls, outside_b, wall_map, T)
+
     # 3. Exterior L-corner gaps (corner windows / cutaway balcony corners where two perpendicular walls stop short)
+    along_walls = len(openings)
     hor_all = [w for w in walls if w.horizontal]
     ver_all = [w for w in walls if not w.horizontal]
+    ver_ends = [(id_of[id(v)], v, side, y) for v in ver_all for side, y in (("lo", v.y0), ("hi", v.y1))
+                if not _end_touches_perp(False, v.x0, y, v.thickness, hor_all, touch)]
     for h in hor_all:
         hid = id_of[id(h)]
         for h_side, hx in (("lo", h.x0), ("hi", h.x1)):
             if (hid, h_side) in used_ends or _end_touches_perp(True, h.y0, hx, h.thickness, ver_all, touch):
                 continue
-            for v in ver_all:
-                if not (h.exterior or v.exterior):
+            for vid, v, v_side, vy in ver_ends:
+                if not (h.exterior or v.exterior) or (vid, v_side) in used_ends:
                     continue
-                vid = id_of[id(v)]
-                for v_side, vy in (("lo", v.y0), ("hi", v.y1)):
-                    if (vid, v_side) in used_ends or _end_touches_perp(False, v.x0, vy, v.thickness, hor_all, touch):
-                        continue
-                    dx = (hx - v.x0) if h_side == "lo" else (v.x0 - hx)
-                    dy = (vy - h.y0) if v_side == "lo" else (h.y0 - vy)
-                    if not (END_TO_FACE_MIN_M <= dx * scale.sx <= CORNER_GAP_MAX_M
-                            and END_TO_FACE_MIN_M <= dy * scale.sy <= CORNER_GAP_MAX_M):
-                        continue
-                    hx0, hx1 = (v.x0, hx) if h_side == "lo" else (hx, v.x0)
-                    vy0, vy1 = (h.y0, vy) if v_side == "lo" else (vy, h.y0)
-                    if _span_has_collinear_wall(h, hor_all, True, h.y0, hx0, hx1, COLLINEAR_TOL_T * T):
-                        continue
-                    if _span_has_collinear_wall(v, ver_all, False, v.x0, vy0, vy1, COLLINEAR_TOL_T * T):
-                        continue
-                    op_h = _make_opening(True, h.y0, hx0, hx1, h.thickness, gray, mask_b, out_b, wall_map, T)
-                    op_v = _make_opening(False, v.x0, vy0, vy1, v.thickness, gray, mask_b, out_b, wall_map, T)
-                    if not _overlaps_existing(op_h, openings, T):
-                        openings.append(op_h)
-                        used_ends.add((hid, h_side))
-                    if not _overlaps_existing(op_v, openings, T):
-                        openings.append(op_v)
-                        used_ends.add((vid, v_side))
+                dx = (hx - v.x0) if h_side == "lo" else (v.x0 - hx)
+                dy = (vy - h.y0) if v_side == "lo" else (h.y0 - vy)
+                if not (END_TO_FACE_MIN_M <= dx * scale.sx <= CORNER_GAP_MAX_M
+                        and END_TO_FACE_MIN_M <= dy * scale.sy <= CORNER_GAP_MAX_M):
+                    continue
+                hx0, hx1 = (v.x0, hx) if h_side == "lo" else (hx, v.x0)
+                vy0, vy1 = (h.y0, vy) if v_side == "lo" else (vy, h.y0)
+                if _span_has_collinear_wall(h, hor_all, True, h.y0, hx0, hx1, COLLINEAR_TOL_T * T):
+                    continue
+                if _span_has_collinear_wall(v, ver_all, False, v.x0, vy0, vy1, COLLINEAR_TOL_T * T):
+                    continue
+                op_h = _gap(True, h.y0, hx0, hx1, h.thickness)
+                op_v = _gap(False, v.x0, vy0, vy1, v.thickness)
+                if not _overlaps_existing(op_h, openings, T):
+                    openings.append(op_h)
+                    used_ends.add((hid, h_side))
+                if not _overlaps_existing(op_v, openings, T):
+                    openings.append(op_v)
+                    used_ends.add((vid, v_side))
 
+    if len(openings) > along_walls:  # the corners close the outline further
+        outside_b = closed_outside(walls, openings, out_b)
+        _mark_exterior(walls, outside_b, wall_map, T)
+    for op in openings:
+        _classify(op, gray, mask_b, outside_b, wall_map, T)
     return openings
+
+
+def closed_outside(walls: list[Wall], openings: list[Opening], outside: np.ndarray) -> np.ndarray:
+    """The outside mask without the part inside the closed outline of the walls and openings."""
+    bodies = [w.polygon() for w in walls] + [o.polygon() for o in openings]
+    filled = shapely.union_all([Polygon(p.exterior) for p in _polys(shapely.union_all(bodies))])
+    inside = Image.new("L", (outside.shape[1], outside.shape[0]), 0)
+    draw = ImageDraw.Draw(inside)
+    for p in _polys(filled.buffer(-1.0, join_style="mitre")):  # not a pixel outside the walls' outer faces
+        draw.polygon([(x, y) for x, y in p.exterior.coords], fill=1)
+    return np.asarray(outside, dtype=bool) & (np.asarray(inside) == 0)
+
+
+def _mark_exterior(walls: list[Wall], outside: np.ndarray, wall_map: np.ndarray, T: float) -> None:
+    """Set each wall's ``exterior`` flag: outside on one side of it only."""
+    for w in walls:
+        o_neg, o_pos = _both_sides_outside(w.horizontal, w.y0 if w.horizontal else w.x0,
+                                           w.x0 if w.horizontal else w.y0,
+                                           w.x1 if w.horizontal else w.y1,
+                                           w.thickness, outside, wall_map, T)
+        w.exterior = o_neg != o_pos
 
 
 def _rasterise_walls(walls: list[Wall], shape: tuple[int, int]) -> np.ndarray:
@@ -353,29 +379,25 @@ def _span_has_collinear_wall(
     return False
 
 
-def _make_opening(
-    horiz: bool,
-    pos: float,
-    g0: float,
-    g1: float,
-    thick: float,
-    gray: np.ndarray,
-    mask: np.ndarray,
-    outside: np.ndarray,
-    wall_map: np.ndarray,
-    T: float,
-) -> Opening:
+def _gap(horiz: bool, pos: float, g0: float, g1: float, thick: float) -> Opening:
+    """The gap from g0 to g1 along a line, a door until :func:`_classify` has looked at it."""
+    if horiz:
+        return Opening("door", g0, pos, g1, pos, thick)
+    return Opening("door", pos, g0, pos, g1, thick)
+
+
+def _classify(op: Opening, gray: np.ndarray, mask: np.ndarray, outside: np.ndarray, wall_map: np.ndarray,
+              T: float) -> None:
+    """Set an opening's ``exterior`` flag and tell a window from a door."""
+    horiz, thick = op.horizontal, op.thickness
+    pos, g0, g1 = (op.y0, op.x0, op.x1) if horiz else (op.x0, op.y0, op.y1)
     o_neg, o_pos = _both_sides_outside(horiz, pos, g0, g1, thick, outside, wall_map, T)
-    exterior = o_neg != o_pos
-    kind = "door"
-    if exterior:
+    op.exterior = o_neg != o_pos
+    if op.exterior:
         inside_sign = +1 if o_neg else -1
         if not _has_door_swing(horiz, pos, g0, g1, thick, inside_sign, gray, mask, wall_map, T):
             if _has_window_drawing(horiz, pos, g0, g1, thick, inside_sign, gray, mask, T):
-                kind = "window"
-    if horiz:
-        return Opening(kind, g0, pos, g1, pos, thick, exterior=exterior)
-    return Opening(kind, pos, g0, pos, g1, thick, exterior=exterior)
+                op.kind = "window"
 
 
 def _side_floor_level(

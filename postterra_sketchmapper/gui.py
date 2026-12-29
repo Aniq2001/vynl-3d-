@@ -7900,6 +7900,14 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         if not self._may_close():
             e.ignore()  # the window stays, with the work in it
             return
+        try:  # corrections in the floor plan window live there only
+            if getattr(self, "_floorplan_dialog", None) is not None:
+                from .ui import floorplan_dialog
+                if not floorplan_dialog.may_close(self):
+                    e.ignore()
+                    return
+        except Exception:  # a fault there never keeps the app open
+            pass
         try:
             self._save_panel_layout()  # each side open or folded, and its width, for the next start
         except Exception:  # never let a settings problem stop the window from closing

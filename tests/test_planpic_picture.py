@@ -127,3 +127,42 @@ def test_strokes_tightly_cropped_plan():
     assert not s.outside.any()
     assert s.mask[5, 50] and not s.mask[60, 70]
 
+
+
+def test_slider_keeps_the_shadow_correction():
+    """The slider's value counts on the picture with its shadows evened out, not on the shaded one."""
+    rgb = picture.load(os.path.join(DATA, "line_apartment.png")).astype(float)
+    h, w = rgb.shape[:2]
+    light = np.linspace(1.0, 0.45, w)[None, :, None] * np.linspace(1.0, 0.75, h)[:, None, None]
+    shaded = np.clip(rgb * light, 0, 255).astype(np.uint8)
+    auto = picture.strokes(shaded)
+    assert auto.normalized
+    moved = picture.strokes(shaded, threshold=auto.threshold + 1)
+    assert moved.normalized and moved.threshold == auto.threshold + 1
+    assert (moved.mask != auto.mask).mean() < 0.002
+    assert (picture.stroke_mask(shaded, moved) != moved.mask).mean() < 0.002
+
+
+def _cropped_at_the_walls(grey: int) -> np.ndarray:
+    """Two rooms with a door between them, walls 14 px thick, the picture cropped along the outer walls."""
+    img = np.full((420, 600, 3), 255, dtype=np.uint8)
+    img[:14, :] = img[-14:, :] = img[:, :14] = img[:, -14:] = grey
+    img[:180, 290:304] = img[250:, 290:304] = grey
+    img[100:102, 60:200] = 0  # a thin black drawing line
+    return img
+
+
+@pytest.mark.parametrize("grey", [0, 60, 100])
+def test_strokes_of_a_plan_cropped_along_its_grey_walls(grey):
+    s = picture.strokes(_cropped_at_the_walls(grey))
+    assert not s.dark_background and s.background > 200
+    assert not s.outside.any()
+    assert s.mask[5, 50] and s.mask[100, 296] and not s.mask[60, 100]
+
+
+def test_a_render_with_a_narrow_dark_margin_is_not_a_cropped_plan():
+    rgb = picture.load(os.path.join(DATA, "render_apartment.png"))
+    s = picture.strokes(rgb)
+    rows, cols = np.nonzero(~s.outside)
+    crop = rgb[max(0, rows.min() - 6):rows.max() + 6, max(0, cols.min() - 6):cols.max() + 6]
+    assert picture.strokes(crop).dark_background

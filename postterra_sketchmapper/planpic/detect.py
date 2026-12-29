@@ -5,7 +5,7 @@ Runs the full offline pipeline from :mod:`picture` through :mod:`straighten`, :m
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import shapely
@@ -25,6 +25,7 @@ NO_WALLS_MSG = (
     "No walls found in this picture. Is it a floor plan? "
     "Try a clearer picture, or move the Wall darkness slider and press Find again."
 )
+FAINT_SHARE = 0.2  # how far from the walls' darkness to the paper's the lighter level for faint thin walls is
 
 
 @dataclass
@@ -36,6 +37,12 @@ class Settings:
     threshold: float | None = None
     straighten: bool = True
     wall_m: float | None = None
+
+
+def _lighter(st: _picture.Strokes) -> _picture.Strokes:
+    """*st* with a lighter threshold: part of the way from the walls' level to the paper's (walls.find_walls)."""
+    paper = float(np.median(st.gray[~st.outside])) if (~st.outside).any() else 255.0
+    return replace(st, threshold=st.threshold + FAINT_SHARE * max(0.0, paper - st.threshold))
 
 
 def convert(source, settings: Settings | None = None) -> Plan:
@@ -56,15 +63,17 @@ def convert(source, settings: Settings | None = None) -> Plan:
         # Re-threshold the straightened picture with the same threshold (and illumination normalisation when active);
         # keep the warped outside mask (Ruling R3).
         mask = _picture.stroke_mask(out_rgb, st0)
+        faint = _picture.stroke_mask(out_rgb, _lighter(st0))
     else:
         out_rgb = rgb
         outside = st0.outside
         H = np.eye(3, dtype=np.float64)
         straighten_note = ""
         mask = st0.mask
+        faint = _picture.stroke_mask(out_rgb, _lighter(st0))
 
     T = _walls.typical_thickness(mask)
-    found_walls = _walls.find_walls(mask, T) if T > 0 else []
+    found_walls = _walls.find_walls(mask, T, faint) if T > 0 else []
     if len(found_walls) < MIN_WALLS and T > _walls.MAX_RUN_PX:  # the thick strokes were no walls: try the thinner ones
         T = _walls.typical_thickness(mask, big=False)
         found_walls = _walls.find_walls(mask, T) if T > 0 else []
@@ -87,6 +96,8 @@ def convert(source, settings: Settings | None = None) -> Plan:
         longest = max(wall_bounds[2] - wall_bounds[0], wall_bounds[3] - wall_bounds[1])
         search = scale if longest * scale.sx >= MIN_PLAN_M else Scale(MIN_PLAN_M / longest, MIN_PLAN_M / longest)
     found_openings = _openings.find_openings(found_walls, out_rgb, mask, outside, search)
+    if _walls.close_small_gaps(found_walls, found_openings, T):  # what is outside depends on them
+        found_openings = _openings.find_openings(found_walls, out_rgb, mask, outside, search)
     outside = _openings.closed_outside(found_walls, found_openings, outside)
 
     guess = f"walls taken as {DEFAULT_WALL_M:.2f} m thick"

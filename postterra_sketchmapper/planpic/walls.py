@@ -61,6 +61,13 @@ STUB_MIN_WALLS = 6               # only drop isolated stubs when total wall coun
 STUB_MAX_LEN_T = 3.5             # floating pieces shorter than this * T are stub candidates
 STUB_PERP_DIST_T = 2.5           # stub is kept if any perpendicular wall lies within this * T
 STUB_COLLINEAR_GAP_T = 18.0      # stub is kept if any collinear wall lies within opening reach (this * T)
+NUB_OUT_T = 0.7                  # a piece sticking out of a wall across it by no more than this * T is part of it
+
+# Faint thin walls: in a blurred picture only the middle line of a thin wall is as dark as the threshold
+FAINT_MIN_T = 0.35               # such a wall, measured at the lighter level, is this * T to ...
+FAINT_MAX_T = 1.3                # ... this * T thick
+FAINT_MIN_LEN_T = 4.0            # and at least this * T long
+FAINT_CORE = 0.7                 # with the threshold's own strokes along this share of it
 
 
 def typical_thickness(mask: np.ndarray, big: bool = True) -> float:
@@ -123,9 +130,10 @@ def _around(weights: np.ndarray, peak: int) -> float:
     return float(np.dot(np.arange(lo, hi + 1, dtype=np.float64), win) / win.sum())
 
 
-def find_walls(mask: np.ndarray, thickness: float) -> list[Wall]:
+def find_walls(mask: np.ndarray, thickness: float, faint: np.ndarray | None = None) -> list[Wall]:
     """Extract horizontal and vertical :class:`Wall` rectangles from a straightened stroke mask. None at all when
-    there are more than :data:`MAX_PIECES` candidates: that is noise, and sorting it out would take minutes."""
+    there are more than :data:`MAX_PIECES` candidates: that is noise, and sorting it out would take minutes. *faint*:
+    the strokes at a lighter level, in which thin walls that the blur of the picture made too light are looked for."""
     m = np.asarray(mask, dtype=bool)
     if m.ndim != 2 or thickness <= 0 or not m.any():
         return []
@@ -152,6 +160,9 @@ def find_walls(mask: np.ndarray, thickness: float) -> list[Wall]:
 
     hor = _merge_collinear(hor, T, JOIN_GAP_T * T)
     ver = _merge_collinear(ver, T, JOIN_GAP_T * T)
+    hor, ver = _drop_nubs(hor, ver, T)
+    if faint is not None and hor and ver:
+        hor, ver = _add_faint_walls(hor, ver, m, np.asarray(faint, dtype=bool), T)
 
     hor, ver = _snap_corners(hor, ver, T)
     hor, ver = _snap_corners(hor, ver, T)
@@ -167,6 +178,83 @@ def find_walls(mask: np.ndarray, thickness: float) -> list[Wall]:
     hor, ver = _drop_isolated_stubs(hor, ver, T_eff)
 
     return hor + ver
+
+
+def _drop_nubs(hor: list[Wall], ver: list[Wall], T: float) -> tuple[list[Wall], list[Wall]]:
+    """Without the pieces that lie across a longer wall and hardly stick out of it: the uneven side of a thick wall or
+    of a dark window, not a wall. Corners were stretched to them, which hid the window's gap."""
+    out = NUB_OUT_T * T
+
+    def _nub(w: Wall, across: list[Wall], horiz: bool) -> bool:
+        a0, a1, pos = _wall_span(w, horiz)
+        for c in across:
+            c0, c1, at = _wall_span(c, not horiz)
+            half = 0.5 * c.thickness
+            if c1 - c0 > a1 - a0 and c0 <= pos <= c1 and a0 >= at - half - out and a1 <= at + half + out:
+                return True
+        return False
+
+    return [h for h in hor if not _nub(h, ver, True)], [v for v in ver if not _nub(v, hor, False)]
+
+
+def _add_faint_walls(hor: list[Wall], ver: list[Wall], mask: np.ndarray, faint: np.ndarray,
+                     T: float) -> tuple[list[Wall], list[Wall]]:
+    """With the thin walls that only show in *faint*: as thick as a wall there, a stroke of *mask* along the middle,
+    an end at a wall across them, and no wall found there already."""
+    line = np.ones((1, max(3, int(round(LINE_OPEN_SHARE * T)))), dtype=bool)
+
+    def _new(m: np.ndarray, f: np.ndarray, same: list[Wall], across: list[Wall]) -> list[Wall]:
+        """Horizontal ones (the vertical ones come here turned)."""
+        out = []
+        for w in _merge_collinear(_extract_horizontal(ndimage.binary_opening(f, line), T), T, OVERLAP_JOIN_T * T):
+            half = 0.5 * w.thickness
+            if not FAINT_MIN_T * T <= w.thickness <= FAINT_MAX_T * T or w.length < FAINT_MIN_LEN_T * T:
+                continue
+            if any(abs(s.y0 - w.y0) < half + 0.5 * s.thickness + 0.5 * T and min(s.x1, w.x1) - max(s.x0, w.x0) > 0.5 * T
+                   for s in same):
+                continue
+            if not any(v.y0 - T <= w.y0 <= v.y1 + T and min(abs(w.x0 - v.x0), abs(w.x1 - v.x0)) <= 0.5 * v.thickness + T
+                       for v in across):
+                continue
+            core = m[max(0, int(w.y0 - half)):int(math.ceil(w.y0 + half)), int(w.x0):int(w.x1)]
+            if core.size and float(core.any(axis=0).mean()) >= FAINT_CORE:
+                out.append(w)
+        return out
+
+    more_h = _new(mask, faint, hor, ver)
+    more_v = [_transpose_wall(w) for w in _new(mask.T, faint.T, [_transpose_wall(v) for v in ver],
+                                               [_transpose_wall(h) for h in hor])]
+    return hor + more_h, ver + more_v
+
+
+def close_small_gaps(walls: list[Wall], openings: list, T: float) -> bool:
+    """Stretch wall ends (in place) over the gaps to the next wall on their line that are too small for a door or
+    window (:data:`JOIN_GAP_T`) and were left because the two differ in thickness. A gap one of *openings* covers
+    stays. Whether there was any."""
+    closed = False
+    for a in walls:
+        horiz = a.horizontal
+        _, a1, ap = _wall_span(a, horiz)
+        ahead = None
+        for b in walls:
+            if b is a or b.horizontal != horiz:
+                continue
+            b0, _, bp = _wall_span(b, horiz)
+            if 0.0 < b0 - a1 <= JOIN_GAP_T * T and abs(ap - bp) < 0.5 * (a.thickness + b.thickness):
+                if ahead is None or b0 < ahead[0]:
+                    ahead = (b0, b)
+        if ahead is None:
+            continue
+        b0, b = ahead
+        mid = 0.5 * (a1 + b0)
+        if any(o.horizontal == horiz and _wall_span(o, horiz)[0] <= mid <= _wall_span(o, horiz)[1]
+               and abs(_wall_span(o, horiz)[2] - ap) <= 0.5 * (a.thickness + o.thickness) for o in openings):
+            continue
+        thin, end = (a, b0) if a.thickness <= b.thickness else (b, a1)  # the thinner one is stretched
+        name = ("x" if horiz else "y") + ("1" if thin is a else "0")
+        setattr(thin, name, end)
+        closed = True
+    return closed
 
 
 def _transpose_wall(w: Wall) -> Wall:

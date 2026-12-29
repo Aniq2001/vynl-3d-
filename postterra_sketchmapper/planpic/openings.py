@@ -29,6 +29,8 @@ from .model import Opening, Scale, Wall, _polys
 # Gap geometry limits (metres, evaluated at detection-time scale)
 COLLINEAR_MIN_M = 0.45
 COLLINEAR_MAX_M = 3.0
+BAR_GAP_MAX_M = 4.5              # ... and this with a dark window drawn in it as a thick bar
+BAR_MIN_SHARE = 0.6              # the bar fills at least this share of its gap
 END_TO_FACE_MIN_M = 0.45
 END_TO_FACE_MAX_M = 2.6          # allows ~1.0-1.6 m doors even when guessed wall-thickness scale runs ~1.6x high
 CORNER_GAP_MAX_M = 1.6           # max leg length of an exterior L-corner opening (corner window / cutaway balcony)
@@ -38,7 +40,7 @@ COLLINEAR_TOL_T = 0.6            # two walls share a line when their centre line
 THICK_RATIO_MAX = 1.8            # collinear walls pair up when their thicknesses are within this factor
 TOUCH_TOL_T = 0.6                # a wall end within this * T of a perpendicular wall is already joined, not free
 OUTSIDE_PROBE_T = 1.5            # immediate outside probe distance (from wall face)
-OUTSIDE_FACADE_T = 7.0           # max march distance across a render's white exterior wall side to reach outside
+OUTSIDE_FACADE_T = 9.0           # max march distance across a render's white exterior wall side to reach outside
 OUTSIDE_SHARE = 0.5              # fraction of sample rays that must reach outside for a side to count as outside
 OUTSIDE_SAMPLES = 15
 
@@ -80,6 +82,7 @@ def find_openings(
         perp = [w for w in walls if w.horizontal != horiz]
         sc = scale.sx if horiz else scale.sy
         collinear_tol = COLLINEAR_TOL_T * T
+        bars: list[Wall] = []
 
         # Sort by perpendicular position then start along the line.
         for i in range(len(group)):
@@ -97,17 +100,26 @@ def find_openings(
                     a, b, a0, a1, b0, b1 = b, a, b0, b1, a0, a1
                 gap = b0 - a1
                 gap_m = gap * sc
-                if not (COLLINEAR_MIN_M <= gap_m <= COLLINEAR_MAX_M):
+                if not (COLLINEAR_MIN_M <= gap_m <= BAR_GAP_MAX_M):
                     continue
                 pos = 0.5 * (pa + pb)
                 th = 0.5 * (a.thickness + b.thickness)
+                bar = _window_bar(a, b, group, horiz, pos, a1, b0)
+                if bar is None and gap_m > COLLINEAR_MAX_M:
+                    continue
                 if _collinear_blocked(a, b, group, perp, horiz, pos, a1, b0, collinear_tol):
                     continue
                 op = _gap(horiz, pos, a1, b0, th)
                 if not _overlaps_existing(op, openings, T):
                     openings.append(op)
+                    if bar is not None:
+                        bars.append(bar)
                     used_ends.add((id_of[id(a)], "hi"))
                     used_ends.add((id_of[id(b)], "lo"))
+        for bar in bars:  # the window itself, not a wall
+            if any(w is bar for w in walls):
+                walls[:] = [w for w in walls if w is not bar]
+    wall_map = _rasterise_walls(walls, mask_b.shape)
 
     # 2. End-to-face gaps (free wall ends facing a perpendicular wall)
     touch = TOUCH_TOL_T * T
@@ -191,7 +203,7 @@ def find_openings(
         outside_b = closed_outside(walls, openings, out_b)
         _mark_exterior(walls, outside_b, wall_map, T)
     for op in openings:
-        _classify(op, gray, mask_b, outside_b, wall_map, T)
+        _classify(op, gray, mask_b, outside_b, wall_map, T, out_b)
     return openings
 
 
@@ -313,6 +325,20 @@ def _both_sides_outside(
     return o_neg, o_pos
 
 
+def _window_bar(a: Wall, b: Wall, same: list[Wall], horiz: bool, pos: float, g0: float, g1: float) -> Wall | None:
+    """The bar much thicker than the walls *a* and *b* that fills most of the gap between them without touching them:
+    the dark glass of a window in a 3D render."""
+    thick = max(a.thickness, b.thickness)
+    for c in same:
+        if c is a or c is b or c.thickness <= THICK_RATIO_MAX * thick:
+            continue
+        c0, c1, pc = (c.x0, c.x1, c.y0) if horiz else (c.y0, c.y1, c.x0)
+        if abs(pc - pos) < 0.5 * (c.thickness + thick) and c0 > g0 + 2.0 and c1 < g1 - 2.0 \
+                and c1 - c0 >= BAR_MIN_SHARE * (g1 - g0):
+            return c
+    return None
+
+
 def _collinear_blocked(
     a: Wall,
     b: Wall,
@@ -371,7 +397,7 @@ def _span_has_collinear_wall(
         if c is w:
             continue
         pc = c.y0 if horiz else c.x0
-        if abs(pc - pos) > tol:
+        if abs(pc - pos) > max(tol, 0.5 * (c.thickness + w.thickness) - 1.0):  # (a thicker wall beside its line, too)
             continue
         c0, c1 = (c.x0, c.x1) if horiz else (c.y0, c.y1)
         if c1 > g0 + 2.0 and c0 < g1 - 2.0:
@@ -387,8 +413,9 @@ def _gap(horiz: bool, pos: float, g0: float, g1: float, thick: float) -> Opening
 
 
 def _classify(op: Opening, gray: np.ndarray, mask: np.ndarray, outside: np.ndarray, wall_map: np.ndarray,
-              T: float) -> None:
-    """Set an opening's ``exterior`` flag and tell a window from a door."""
+              T: float, background: np.ndarray) -> None:
+    """Set an opening's ``exterior`` flag and tell a window from a door. *background*: the picture's own outside, which
+    is no drawing of a window however dark it is (an entrance on a black page)."""
     horiz, thick = op.horizontal, op.thickness
     pos, g0, g1 = (op.y0, op.x0, op.x1) if horiz else (op.x0, op.y0, op.y1)
     o_neg, o_pos = _both_sides_outside(horiz, pos, g0, g1, thick, outside, wall_map, T)
@@ -396,7 +423,7 @@ def _classify(op: Opening, gray: np.ndarray, mask: np.ndarray, outside: np.ndarr
     if op.exterior:
         inside_sign = +1 if o_neg else -1
         if not _has_door_swing(horiz, pos, g0, g1, thick, inside_sign, gray, mask, wall_map, T):
-            if _has_window_drawing(horiz, pos, g0, g1, thick, inside_sign, gray, mask, T):
+            if _has_window_drawing(horiz, pos, g0, g1, thick, inside_sign, gray, mask, T, background):
                 op.kind = "window"
 
 
@@ -567,6 +594,7 @@ def _has_window_drawing(
     gray: np.ndarray,
     mask: np.ndarray,
     T: float,
+    background: np.ndarray,
 ) -> bool:
     """True when at least :data:`WINDOW_DRAWN_SHARE` of the gap's length has drawn pixels inside the wall band."""
     h, wd = gray.shape
@@ -588,6 +616,7 @@ def _has_window_drawing(
             return False
         band_g = gray[p0:p1, a:b]
         band_m = mask[p0:p1, a:b]
+        band_b = background[p0:p1, a:b]
         axis = 0
     else:
         a, b = max(0, a), min(h, b)
@@ -596,10 +625,11 @@ def _has_window_drawing(
             return False
         band_g = gray[a:b, p0:p1]
         band_m = mask[a:b, p0:p1]
+        band_b = background[a:b, p0:p1]
         axis = 1
 
     floor_level = _side_floor_level(horiz, pos, a, b, half, inside_sign, gray, T)
-    drawn = band_m | (band_g < floor_level - WINDOW_DARK_DELTA)
+    drawn = (band_m | (band_g < floor_level - WINDOW_DARK_DELTA)) & ~band_b
     return float(drawn.any(axis=axis).mean()) >= WINDOW_DRAWN_SHARE
 
 

@@ -1677,16 +1677,22 @@ class Solid:
     def move_vertices(self, ids, delta) -> "Solid":
         """Move vertices (an edge, a corner); faces that bend are folded into triangles, as SketchUp does."""
         V = self.vertices.copy()
-        ids = sorted({int(i) for i in ids})
-        V[ids] += np.asarray(delta, float)
+        V[sorted({int(i) for i in ids})] += np.asarray(delta, float)
+        return self.at_corners(V)
+
+    def at_corners(self, V, came: list | None = None) -> "Solid":
+        """The solid with its vertices at *V*, folded as in :meth:`move_vertices`. *came* gets the number that each
+        face of it had here."""
+        ids = set(np.flatnonzero(np.any(V != self.vertices, axis=1)).tolist())
         moved = Solid(V, self.faces)
-        faces = []
+        faces, was = [], []
         for f, face in enumerate(moved.faces):
-            if not set(ids) & {i for loop in face for i in loop} or moved._planar(f):
-                faces.append(face)
-                continue
-            faces += [[list(t)] for t in self._bent(f, V)]
-        out = Solid._cleaned(V, faces, drop_degenerate=True)
+            flat = not ids & {i for loop in face for i in loop} or moved._planar(f)
+            faces += [face] if flat else [[list(t)] for t in self._bent(f, V)]
+            was += [f] * (len(faces) - len(was))
+        out = Solid._cleaned(V, faces, drop_degenerate=True, came=was)
+        if came is not None:
+            came[:] = was
         out._check("move it that far")
         return out
 
@@ -1776,9 +1782,9 @@ class Solid:
                 raise FaceError(f"Can't {what}: faces would pass through each other.")
 
     @staticmethod
-    def _cleaned(vertices, faces, drop_degenerate: bool = False) -> "Solid":
+    def _cleaned(vertices, faces, drop_degenerate: bool = False, came: list | None = None) -> "Solid":
         """Weld vertices that touch, put vertices that lie on an edge into that edge (no gaps between faces), drop
-        loops that collapsed, and drop unused vertices."""
+        loops that collapsed, and drop unused vertices. *came*: one entry for each face; those of dropped ones go."""
         V = np.asarray(vertices, float).reshape(-1, 3)
         n = len(V)
         parent = np.arange(n)
@@ -1820,6 +1826,8 @@ class Solid:
             return out
 
         faces = [[tidy(loop) for loop in face] for face in faces]
+        if came is not None:
+            came[:] = [c for c, face in zip(came, faces) if len(face[0]) >= 3]
         faces = [[face[0]] + [h for h in face[1:] if len(h) >= 3] for face in faces if len(face[0]) >= 3]
         used = np.array(sorted({i for face in faces for loop in face for i in loop}), np.int64)
         if len(used):  # every edge at once: only the vertices near an edge are tested exactly against it
@@ -1850,6 +1858,8 @@ class Solid:
         if drop_degenerate:
             twice_area = np.linalg.norm(_newells(V, [face[0] for face in solid.faces]), axis=1)
             solid = Solid(V, [face for face, a in zip(solid.faces, twice_area) if a > 1e-9])
+            if came is not None:
+                came[:] = [c for c, a in zip(came, twice_area) if a > 1e-9]
         return solid._compact()
 
     def _strip_collinear(self, tol: float = 1e-6) -> "Solid":

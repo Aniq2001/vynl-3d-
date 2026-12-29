@@ -50,9 +50,7 @@ class _Turn:
 class _Within:
     """Corners within a face, away from its edges: of a recess, a niche and the window in it, a drawn shape."""
     corners: set
-    openings: list = field(default_factory=list)  # [(face, the corners round an opening in it)], in order
     mouths: dict = field(default_factory=dict)  # {face: the corners there}, the wall's own: two for a hole right through
-    turn: _Turn | None = None  # how it goes; None: it stays
 
 
 @dataclass(eq=False)
@@ -80,11 +78,12 @@ class Stretch:
         self._to[sorted(self._ids)] += np.asarray(delta, float)
         self._turns = {}  # {corner within a wall: the _Turn it goes by}
         self._far = set()  # the corners where a hole comes out on the other side of the wall: they are put in its plane
+        self._doors = [h for side in hung.sides.values() for h in side.holes]
+        self._rims = self._corners_round([*self._doors, *hung.still])
         self._came = []  # the number each face of :meth:`moved` had before
         self._walls = self._turned() if np.any(np.asarray(delta, float)) else {}
         self._things = list({frozenset(w.corners): w for wall in self._walls.values() if wall.turn
                              for w in wall.within}.values())
-        self._homes = self._found()
         for w in self._things:
             self._take(w)
         self._fits()
@@ -117,7 +116,7 @@ class Stretch:
     def _within(self, f: int, ring) -> _Within | None:
         """What the opening *ring* in face *f* leads to; None when that reaches the edge of the face, or the edge that
         moves, or goes on into the house: through an inner wall, or as a passage."""
-        s, out = self._s, _Within(set(ring))
+        s, out, openings = self._s, _Within(set(ring)), {}
         faces_at, edge, todo = s.kept("faces_at", lambda: _faces_at(s)), self._ids.union(s.faces[f][0]), list(ring)
         while todo:
             i = todo.pop()
@@ -129,12 +128,11 @@ class Stretch:
                 else:
                     loops = [loop for loop in s.faces[g][1:] if i in loop]
                     more = {j for loop in loops for j in loop}
-                    out.openings += [(g, loop) for loop in loops if (g, loop) not in out.openings]
+                    openings.setdefault(g, set()).update(more)
                 todo += more - out.corners
                 out.corners |= more
-        for g, loop in out.openings:
-            if not out.corners.issuperset(s.faces[g][0]):  # (the back of a niche has the window in it, and goes too)
-                out.mouths.setdefault(g, set()).update(loop)
+        # (the back of a niche has the window in it, and goes too)
+        out.mouths = {g: its for g, its in openings.items() if not out.corners.issuperset(s.faces[g][0])}
         o, n = s.vertices[ring[0]], s.normal(f)
         for g, its in out.mouths.items():
             if abs(float(s.normal(g) @ n)) < SQUARE or np.abs((s.vertices[sorted(its)] - o) @ n).max() > DEEP:
@@ -170,66 +168,79 @@ class Stretch:
 
     def _take(self, w: _Within) -> None:
         """The corners *w* go with their wall. Where a hole goes right through, those on its other side stay in the plane
-        of that."""
-        s, f = self._s, self._front(w)
+        of that, or go as that does when another door looks out there; what is on its sides halfway (the hole of a round
+        window far from 0,0 has such corners) stays halfway."""
+        s, V, (f, own) = self._s, self._s.vertices, self._front(w)
         turn, ids = self._walls[f].turn if f in self._walls else None, sorted(w.corners)
-        w.turn = turn
-        self._to[ids] = s.vertices[ids] if turn is None else turn.of(s.vertices[ids])
+        self._to[ids] = V[ids] if turn is None else turn.of(V[ids])
         self._turns.update(dict.fromkeys(ids, turn))
-        n = s.normal(f) if turn is None else turn.r @ s.normal(f)
-        o = self._to[next(iter(w.mouths[f]))]
+        m, o = s.normal(f), V[next(iter(w.mouths[f]))]
+        n, sides = m if turn is None else turn.r @ m, self._between(w, f) if len(w.mouths) > 1 else []
         for g in w.mouths.keys() - {f}:
-            wall, ring = self._walls.get(g), sorted(w.mouths[g])
-            p, m = s.vertices[s.faces[g][0][0]], s.normal(g)
-            if wall is not None and wall.turn:
-                p, m = wall.turn.of(p), wall.turn.r @ m
-            if abs(float(m @ n)) < SQUARE:
+            ring, way = sorted(w.mouths[g]), self._walls[g].turn if g in self._walls else None
+            P, p0, m0 = V[ring + sides], V[s.faces[g][0][0]], s.normal(g)
+            front = P + ((o - P) @ m)[:, None] * m  # as seen square to the wall: on this side of it, and on the other
+            deep = ((front - p0) @ m0) / float(m @ m0)
+            back = front - deep[:, None] * m
+            share = ((front - P) @ m) / deep
+            front = front if turn is None else turn.of(front)
+            if g in own:
+                back = back if way is None else way.of(back)
+            else:
+                p1, m1 = (p0, m0) if way is None else (way.of(p0), way.r @ m0)
+                if abs(float(m1 @ n)) < SQUARE:
+                    raise FaceError(NO_ROOM)
+                back = front + (((p1 - front) @ m1) / float(n @ m1))[:, None] * n
+            if ((front - back) @ n * np.sign(deep))[:len(ring)].min() < EDGE:
                 raise FaceError(NO_ROOM)
-            q = self._to[ring]
-            q = q + (((p - q) @ m) / float(n @ m))[:, None] * n
-            side = np.sign((s.vertices[ring[0]] - s.vertices[next(iter(w.mouths[f]))]) @ s.normal(f))
-            if ((q - o) @ n * side).min() < EDGE:
-                raise FaceError(NO_ROOM)
-            self._to[ring] = q
-            self._far.update(ring)
+            self._to[ring + sides] = front + share[:, None] * (back - front)
+            if g in own:
+                self._to[ring] = V[ring] if way is None else way.of(V[ring])
+                self._turns.update(dict.fromkeys(ring, way))
+            self._far.update(sides if g in own else ring + sides)
+            sides = []
 
-    def _is_of(self, r, f: int, ring) -> bool:
-        """Is the opening *ring* in face *f* the one of the door with wall_things.Recess *r*? (It can be more than that:
-        a sill drawn under a window makes one opening with it.)"""
-        s, h = self._s, r.on
-        if s.normal(f) @ h.n < LOOKS:
-            return False
-        P = s.vertices[ring] - h.shift
-        return bool(np.abs((P - h.o) @ h.n).max() < SAME
-                    and Polygon(h.flat(P)).buffer(0).intersection(h.outline).area > h.outline.area / 2)
+    def _between(self, w: _Within, f: int) -> list:
+        """The corners *w* at no mouth of the hole that are only on the sides of it, seen from its mouth in face *f*, or
+        in the plane of another: not those on the back of a recess in it."""
+        s, faces_at = self._s, self._s.kept("faces_at", lambda: _faces_at(self._s))
+        side = np.abs(s.normals() @ s.normal(f)) < SQUARE
+        rest = sorted(w.corners.difference(*w.mouths.values()))
+        ends = np.array([np.abs((s.vertices[rest] - s.vertices[s.faces[g][0][0]]) @ s.normal(g)) < SAME
+                         for g in w.mouths if g != f])
+        return [i for i, end in zip(rest, ends.any(axis=0)) if end or all(side[g] for g in faces_at[i])]
+
+    def _corners_round(self, holes) -> dict:
+        """{id of a wall_hole.Hole: the corners of the building round it}: of the whole opening that it is in when that
+        is bigger all round; none when the wall has no hole there."""
+        if not holes:
+            return {}
+        from scipy.spatial import cKDTree  # (not at the start of the program: it is slow to load)
+
+        s, out = self._s, {}
+        tree = cKDTree(s.vertices)
+        for h in holes:
+            its = {i for near in tree.query_ball_point(h.points + h.shift, SAME) for i in near}
+            for f in np.flatnonzero(s.normals() @ h.n > LOOKS) if not its else ():
+                for ring in s.faces[f][1:]:
+                    P = s.vertices[ring] - h.shift
+                    if np.abs((P - h.o) @ h.n).max() < SAME and Polygon(h.flat(P)).buffer(0).covers(h.middle):
+                        its.update(ring)
+            out[id(h)] = its
+        return out
 
     def _holds_still(self, w: _Within | None) -> bool:
         """Is the hole of a door that stays, as a locked one does, in it?"""
-        return w is not None and any(self._is_of(r, f, ring) for r in self._hung.still for f, ring in w.openings)
+        return w is not None and not all(w.corners.isdisjoint(self._rims[id(h)]) for h in self._hung.still)
 
-    def _found(self) -> dict:
-        """{id of a wall_things.Recess: the _Within that it is in}."""
-        out, rows = {}, [(w, f, ring) for w in self._things for f, ring in w.openings]
-        if not rows:
-            return out
-        P = [self._s.vertices[ring] for _w, _f, ring in rows]
-        lo, hi = np.array([p.min(axis=0) for p in P]), np.array([p.max(axis=0) for p in P])
-        for r in (r for side in self._hung.sides.values() for r in side.recesses):
-            Q = r.on.points + r.on.shift
-            for k in np.flatnonzero(np.all((lo <= Q.max(axis=0) + SAME) & (hi >= Q.min(axis=0) - SAME), axis=1)):
-                w, f, ring = rows[k]
-                if self._is_of(r, f, ring):
-                    out[id(r)] = w
-                    break
-        return out
-
-    def _front(self, w: _Within) -> int:
-        """The face with a mouth of *w* that its door looks out of; the first that turns when it has none."""
+    def _front(self, w: _Within) -> tuple:
+        """(the face with a mouth of *w* that it goes with, the faces that a door in it looks out of): one of those, and
+        one that turns, if there is."""
+        own = set()
         if len(w.mouths) > 1:
-            for r in (r for side in self._hung.sides.values() for r in side.recesses):
-                if self._homes.get(id(r)) is w:
-                    return max(w.mouths, key=lambda f: float(self._s.normal(f) @ r.on.n))
-        return min(w.mouths, key=lambda f: (not (f in self._walls and self._walls[f].turn), f))
+            own = {max(w.mouths, key=lambda f: float(self._s.normal(f) @ h.n)) for h in self._doors
+                   if not w.corners.isdisjoint(self._rims[id(h)])}
+        return min(own or w.mouths, key=lambda f: (not (f in self._walls and self._walls[f].turn), f)), own
 
     def _fits(self) -> None:
         """FaceError when something within a wall would come nearer to its edge than a hole may be, or over it."""
@@ -248,11 +259,19 @@ class Stretch:
     # ------------------------------------------------------------------ for Project._face_edit
     def moved(self, _s) -> Solid:
         """The solid of ``start`` with the edge moved, and all that goes with it."""
-        out = edge_moves.moved_to(self._s, self._to, self._came)
+        out = edge_moves.moved_to(self._s, self._to, self._came, self._pieces())
         if self._s.marks:
             out = out.with_marks(self._marks(out))
         if self._s.zones:  # the shapes cut in the walls that turn (Solid.zones)
             out = out.with_zones([self._zone(z) for z in self._s.zones])
+        return out
+
+    def _pieces(self) -> np.ndarray:
+        """A number for each corner, the same for those that go by the same _Turn; -1: on its own, or it stays."""
+        out, numbers = np.full(len(self._to), -1), {}
+        for i, turn in self._turns.items():
+            if turn is not None and i not in self._far:
+                out[i] = numbers.setdefault(id(turn), len(numbers))
         return out
 
     def _marks(self, out: Solid) -> dict:
@@ -286,7 +305,8 @@ class Stretch:
         return z
 
     def done(self, b):
-        self._b = b
+        self._b, was, now = b, self._s.vertices.copy(), self._to.copy()
+        b.solid.kept("moved", lambda: (was, now))  # for the dimensions on it (dims_follow.py)
         return b
 
     def put(self, prj, paint: dict | None) -> None:
@@ -311,9 +331,9 @@ class Stretch:
 
     def _goes(self, side) -> _Turn | None:
         """How what hangs on *side* goes; None: it stays. Doors go with their holes."""
-        if side.recesses:
-            homes = [self._homes.get(id(r)) for r in side.recesses]
-            return _one(None if w is None else w.turn for w in homes)
+        rims = [i for h in side.holes for i in self._rims[id(h)]]
+        if rims:
+            return _one(self._turns.get(i) for i in rims)
         faces = next(faces for (faces, _only), other in self._hung.sides.items() if other is side)
         return _one(self._way_of(f) if name == "walls" else None for name, f in faces)
 

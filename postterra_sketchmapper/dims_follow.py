@@ -77,10 +77,7 @@ class _Moved:
         self.P = self.Q = np.zeros((0, 3))  # old corners, and where each is now (a row of NaN: not known)
         try:
             s, t = whole(old), whole(new)
-            self.P, self.Q = _corners(s, t)
-            lost = ~np.isfinite(self.Q).all(axis=1)
-            if lost.any():  # (the corner of a house that was dragged, with the holes in its walls)
-                self.Q[lost] = _by_number(self.P[lost], old, new)
+            self.P, self.Q = _corners(s, t, _dragged(old, new))
             self.edges = np.array(sorted({(min(i, j), max(i, j)) for face in s.faces for loop in face
                                           for i, j in zip(loop, loop[1:] + loop[:1]) if i != j}),
                                   np.int64).reshape(-1, 2)
@@ -106,36 +103,46 @@ class _Moved:
         return None
 
 
-def _by_number(P, old, new) -> np.ndarray:
-    """Where the corners *P* of building *old* are on *new* when its walls kept all their corners and edges, moved or
-    folded; a row of NaN for one that can't be told."""
+def _dragged(old, new) -> tuple | None:
+    """(the corners of the walls of building *old*, where each is on *new*) when Move on an edge or a corner made *new*
+    of *old*, or both of one building: two steps of a drag (edge_things.Stretch.done says where every corner went)."""
     from .project import _solid_of
 
-    Q = np.full((len(P), 3), np.nan)
     s, t = _solid_of(old), _solid_of(new)
-    if len(s.vertices) != len(t.vertices) or not _edge_set(s) <= _edge_set(t):
-        return Q
-    for k, p in enumerate(P):
-        away = np.linalg.norm(s.vertices - p, axis=1)
-        i = int(np.argmin(away))
-        if away[i] < TOUCH:
-            Q[k] = t.vertices[i]
-    return Q
-
-
-def _edge_set(s) -> set:
-    return {(min(i, j), max(i, j)) for i, j in s.edges()}
-
-
-def _corners(s, t) -> tuple:
-    """(corners of solid *s*, where each is on solid *t*; NaN when that can't be told)."""
-    P, T = np.asarray(s.vertices, float), np.asarray(t.vertices, float)
-    Q = P.copy()
-    if len(P) > MAX_CORNERS or len(T) > MAX_CORNERS:
-        if len(P) == len(T) and s.faces == t.faces:
-            return P, T.copy()
-        Q[:] = np.nan
+    went = [x.kept("moved", lambda: None) for x in (s, t)]
+    if went == [None, None]:
+        return None
+    (a, P), (b, Q) = (w or (x.vertices, x.vertices) for w, x in zip(went, (s, t)))
+    if np.array_equal(a, b):
         return P, Q
+    return (b, Q) if np.array_equal(s.vertices, b) else None
+
+
+def _corners(s, t, dragged=None) -> tuple:
+    """(corners of solid *s*, where each is on solid *t*; NaN when that can't be told). *dragged*: what is known of them
+    already (_dragged)."""
+    P, T = np.asarray(s.vertices, float), np.asarray(t.vertices, float)
+    if dragged is None:
+        Q = _shifted(P, T)
+    else:
+        from scipy.spatial import cKDTree  # (not at the start of the program: it is slow to load)
+
+        was, now = dragged
+        off, i = cKDTree(was).query(P)
+        Q, rest = now[i], off >= TOUCH  # (a roof piece has corners of its own)
+        Q[rest] = _shifted(P[rest], T[cKDTree(now).query(T)[0] >= TOUCH])
+    lost = np.isnan(Q).any(axis=1)
+    if lost.any() and len(P) == len(T) and s.faces == t.faces:  # the same corners in the same order (a shaped roof
+        Q = T.copy() if dragged is None else np.where(lost[:, None], T, Q)  # stretched)
+    return P, Q
+
+
+def _shifted(P, T) -> np.ndarray:
+    """Where the corners *P* are among *T*, when those that are gone all went the same way; NaN for them when not."""
+    Q = P.copy()
+    if max(len(P), len(T)) > MAX_CORNERS:
+        Q[:] = np.nan
+        return Q
 
     def on(A, B):  # which of A are in B
         return (np.linalg.norm(A[:, None] - B[None], axis=2) < TOUCH).any(axis=1) if len(A) and len(B) \
@@ -144,15 +151,13 @@ def _corners(s, t) -> tuple:
     gone = ~on(P, T)
     fresh = T[~on(T, P)]
     if not gone.any():
-        return P, Q  # every corner is still there (a recess or a window was added)
+        return Q  # every corner is still there (a recess or a window was added)
     G = P[gone]
     if len(fresh):  # one shift that takes every corner that went to a new one: a height, a wall, a corner
         shifts = fresh - G[0]
         for d in shifts[np.argsort(np.linalg.norm(shifts, axis=1), kind="stable")]:
             if on(G + d, fresh).all():
                 Q[gone] = G + d
-                return P, Q
-    if len(P) == len(T) and s.faces == t.faces:  # the same corners in the same order (a shaped roof stretched)
-        return P, T.copy()
+                return Q
     Q[gone] = np.nan
-    return P, Q
+    return Q

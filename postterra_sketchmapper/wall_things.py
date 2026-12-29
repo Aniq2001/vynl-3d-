@@ -55,6 +55,7 @@ class Side:
     solid: str  # the one that the face is of: "walls" or "roof"
     near: dict  # the solids of the building, near the origin
     recesses: list = field(default_factory=list)
+    holes: list = field(default_factory=list)  # [Hole] of all its doors and windows, also of one without a Recess
     pose: dict = field(default_factory=dict)  # Project.item_pose of the things, where they were
     room: dict = field(default_factory=dict)  # {way: reach, ("eaves", which recess): to_eaves}
 
@@ -102,7 +103,7 @@ class Hung:
     sides: dict = field(default_factory=dict)  # {({(which solid, face)}: all to be pushed, moves_only): Side}
     filled: dict = field(default_factory=dict)  # {the doors: the building without their holes}
     went: list = field(default_factory=list)  # the sides whose things the last push from here took along
-    still: list = field(default_factory=list)  # the recesses of doors that stay where they are: locked ones
+    still: list = field(default_factory=list)  # the holes of doors that stay where they are: locked ones
 
     def on(self, faces) -> list:
         """The sides that go when *faces* are pushed."""
@@ -273,9 +274,11 @@ def _found(prj, b) -> Hung:
         name, f = min(home[0])  # (a surround and the wall round it look the same way)
         return out.setdefault(home, Side(near[name].normal(f), home[1], name, near))
 
-    def take(home, recess, bids, mids):
+    def take(home, recess, hole, bids, mids):
         if recess is not None:
             side(home).recesses.append(recess)
+        if hole is not None:
+            side(home).holes.append(hole)
         held = items.setdefault(home, (set(), set()))
         held[0].update(bids - locked[0])
         held[1].update(mids - locked[1])
@@ -286,17 +289,17 @@ def _found(prj, b) -> Hung:
     locked = prj.locked_items()
     for g in close:
         if prj._stays(g, *locked):
-            still += [_door_at(doors[g.id], near, shift)[1]] if g.id in doors else []
+            still += [_door_at(doors[g.id], near, shift)[2]] if g.id in doors else []
             continue
         bids, mids = prj.group_items(g.id)
         if b.id in bids:
             continue
         if g.id in doors:
-            home, recess = _door_at(doors[g.id], near, shift)
+            home, recess, hole = _door_at(doors[g.id], near, shift)
             if recess is None and (room_ops.stands_in_a_room(prj, g) or _is_anothers(prj, walls, b, doors[g.id])):
                 continue  # its hole is in the wall of a room or a block that stands by this one
         else:
-            n, recess = _looks(prj, g), None
+            n, recess, hole = _looks(prj, g), None, None
             p = None if n is None else _middle(prj, g, bids, mids) - shift
             home = None if n is None else _on(_face_at(near, p, n))
             if home is None and n is not None and _face_at(near, p, n, _floors) is None:
@@ -304,7 +307,10 @@ def _found(prj, b) -> Hung:
         if home is not None:
             if g.parent not in other:
                 other[g.parent] = _in_another(prj, g, b.id)
-            (found if other[g.parent] is None else parts).append((home, recess, bids, mids, other[g.parent]))
+            row = home, recess, hole, bids, mids, other[g.parent]
+            (found if other[g.parent] is None else parts).append(row)
+        else:
+            still.append(hole)
     for *row, _whole in found:
         take(*row)
     if loose:  # what goes with the building because it sits on it goes with the face it sits on
@@ -313,19 +319,19 @@ def _found(prj, b) -> Hung:
             if mids and mids <= here:
                 home = _on(_sits_on(near, g.matrix[:3, 3] - shift, n, prj._items_points(bids, mids) - shift))
                 if home is not None:
-                    take(home, None, set(), mids)
-    for home, recess, _bids, mids, a in parts:  # a component with a door in another wall too can't go with this one
+                    take(home, None, None, set(), mids)
+    for home, recess, _hole, _bids, mids, a in parts:  # a component with a door in another wall too can't go with this one
         if recess is not None:
             for held in [held for key, held in items.items() if not home[0] <= key[0]]:
                 if mids - locked[1] <= held[1]:
                     held[0].difference_update(prj.group_items(a)[0])
                     held[1].difference_update(prj.group_items(a)[1])
     along = {i for _bids, mids in items.values() for i in mids}
-    for home, recess, bids, mids, _whole in parts:
+    for home, recess, hole, bids, mids, _whole in parts:
         if mids - locked[1] <= along:  # the component it is a part of goes, and its hole must too
-            take(home, recess, bids, mids)
+            take(home, recess, hole, bids, mids)
         else:
-            still.append(recess)
+            still.append(hole)
     for home, (bids, mids) in items.items():
         side(home).pose = prj.item_pose(bids, mids, holes=False)
     for i, st in enumerate(prj.stickers):
@@ -336,7 +342,7 @@ def _found(prj, b) -> Hung:
                 pose = side(home).pose
                 pose.setdefault("stickers", {})[i] = (np.array(st.center, float), np.array(st.normal, float))
                 pose.setdefault("sticker_sizes", {})[i] = (st.width, st.height)
-    return Hung(out, still=[r for r in still if r is not None])
+    return Hung(out, still=[hole for hole in still if hole is not None])
 
 
 def _is_anothers(prj, walls: Walls, b, d: Door) -> bool:
@@ -425,11 +431,11 @@ def _on(*faces, moves_only: bool = False) -> tuple | None:
 
 
 def _door_at(d: Door, near: dict, shift) -> tuple:
-    """(the key in Hung.sides of what door *d* is on, its Recess or None): (None, None) when it is in no wall."""
+    """(the key in Hung.sides of what door *d* is on, or None when it is in no wall; its Recess or None; its Hole)."""
     hole = Hole(d.shape, d.depth, d.was, shift)
     on = tried(hole.on_wall, near)
     if on is None:
-        return tried(_in_a_surround, hole, near) or (None, None)
+        return *(tried(_in_a_surround, hole, near) or (None, None)), hole
     face = _home(on)
     band = _band(on, face, near)
     home = _on(face) if band is None else _on(face, band)
@@ -439,14 +445,14 @@ def _door_at(d: Door, near: dict, shift) -> tuple:
     if walls:
         idx = np.flatnonzero(_corners(on, s, 0.0, min(room, _clear(on, near, on.o, on.n, -1))))
     if not blocks and not len(idx):
-        return home, None  # nothing behind the frame but the wall
+        return home, None, on  # nothing behind the frame but the wall
     usual = d.depth * float(np.linalg.norm(d.was[:3, 1]))
     deepest = max([deep for _k, _p, deep in blocks] + ([float(((on.o - s.vertices[idx]) @ on.n).max())]
                                                        if len(idx) else []))
     door = replace(d, depth=d.depth * deepest / usual)  # (one made deeper by hand stays that deep)
     back = s.vertices[idx] + shift if len(idx) and _whole(s, idx, on.n) else None
     crosses = any((name, f) != face for name, f, _p in on.wall)
-    return home, Recess(door, on, deepest, bool(np.isfinite(room)), walls, back, crosses)
+    return home, Recess(door, on, deepest, bool(np.isfinite(room)), walls, back, crosses), on
 
 
 def _band(on: Hole, face: tuple, near: dict) -> tuple | None:
@@ -465,8 +471,8 @@ def _band(on: Hole, face: tuple, near: dict) -> tuple | None:
 
 
 def _in_a_surround(on: Hole, near: dict) -> tuple | None:
-    """As _door_at for a door whose surround was pulled out of the wall (or pushed in): all there is in that opening of
-    the wall goes along."""
+    """The first two of _door_at for a door whose surround was pulled out of the wall (or pushed in): all there is in
+    that opening of the wall goes along."""
     s = near["walls"]
     for f in np.flatnonzero(s.normals() @ on.n > LOOKS):
         if abs(float((s.vertices[s.faces[f][0][0]] - on.o) @ on.n)) > FLUSH:

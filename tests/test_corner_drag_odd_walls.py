@@ -3,6 +3,8 @@ frames with a window inside, thin walls, courtyards, passages, walls that fold; 
 hidden lines, dimensions, cut zones (edge_things.py)."""
 from __future__ import annotations
 
+import time
+
 import numpy as np
 import pytest
 from shapely.affinity import rotate, translate
@@ -353,3 +355,162 @@ def test_the_window_of_a_neighbour_in_line_stays_in_its_wall():
     corner(prj, (0, -3, 0))
     assert np.array_equal(at(prj, window), was) and at(prj, own)[1] < -1
     assert edge_moves.through_itself(walls(prj)) == 0
+
+
+# ---------------------------------------------------------------------------------------------- whose hole is it
+def line_over(prj, z=None, y=0.0, x=(2.5, 5.5)):
+    """A line drawn over the window at x = 4: level at *z*, or upright."""
+    b = prj.buildings[0].id
+    if z is None:
+        return prj.split_face(b, (2.7, y, 2.8), S, (4, y, .5), (4, y, 3))
+    return prj.split_face(b, (2.7, y, z + .1), S, (x[0], y, z), (x[1], y, z))
+
+
+@pytest.mark.parametrize("a, b, d", [((0, 0, 0), (0, 0, 3.2), (0, -2, 0)), ((0, 0, 0), (0, 0, 3.2), (0, .5, 0)),
+                                     ((0, 0, 0), (12, 0, 0), (0, -.5, 0))])
+@pytest.mark.parametrize("z", [None, 1.6, .9])
+@pytest.mark.parametrize("made, y", [(in_a_bay, -.3), (in_a_niche, .3), (framed, 0)])
+def test_a_window_with_a_line_over_it_stays_in_its_hole(made, y, z, a, b, d):
+    prj = house()
+    window = made(prj)
+    line_over(prj, z, y)
+    was, h = at(prj, window), its_hole(prj, window)
+    edge(prj, a, b, d)
+    assert its_hole(prj, window) == h and whole(prj).is_closed() and edge_moves.through_itself(walls(prj)) == 0
+    assert made is framed or np.linalg.norm(at(prj, window) - was) > .1, "the bay and all in it turns"
+
+
+def test_a_locked_window_with_a_line_over_it_holds_the_wall_of_its_bay():
+    prj = house()
+    window = in_a_bay(prj)
+    line_over(prj, None, -.3)
+    prj.group(window).locked = True
+    was, h = at(prj, window), its_hole(prj, window)
+    corner(prj, (0, -1.5, 0), h=3.2)
+    assert np.array_equal(at(prj, window), was) and its_hole(prj, window) == h and whole(prj).is_closed()
+
+
+@pytest.mark.parametrize("made, y", [(in_a_bay, -.3), (in_a_niche, .3)])
+def test_a_window_in_a_bay_whose_front_has_folded(made, y):
+    prj = house()
+    window = made(prj)
+    edge(prj, (2.5, y, 3), (2.5, y, 3), (0, np.sign(y) * .1, 0))
+    h = its_hole(prj, window)
+    corner(prj, (0, -1.5, 0), h=3.2)
+    assert its_hole(prj, window) == h and whole(prj).is_closed()
+
+
+@pytest.mark.parametrize("lock", [False, True])
+def test_a_window_in_an_opening_that_was_made_bigger_all_round(lock):
+    """There is no corner of the wall at the window itself any more."""
+    prj = house()
+    window = put(prj, WINDOW, (4, 0, 1.6))
+    draw(prj, 3.2, 4.8, .7, 2.5, -.2, at_=(3.3, 0, 1.6))
+    was, (mid,) = at(prj, window), openings(walls(prj), S)
+    prj.group(window).locked = lock
+    corner(prj, (0, -1.5, 0), h=3.2)
+    s, now = walls(prj), at(prj, window)
+    assert s.is_closed() and edge_moves.through_itself(s) == 0
+    if lock:  # the wall folds round it
+        assert np.array_equal(now, was) and len(s.vertices[np.abs(s.vertices[:, 1]) < 1e-9]) >= 4
+    else:
+        (new,) = openings(s, np.array((1.5, -12, 0)) / np.hypot(1.5, 12))
+        assert np.linalg.norm(now - was) > .9 and np.linalg.norm(new - now) == pytest.approx(np.linalg.norm(mid - was))
+
+
+def shell(w, x=10, y=7):
+    return box(0, 0, x, y).difference(box(w, w, x - w, y - w))
+
+
+@pytest.mark.parametrize("d", [(0, -.5, 0), (0, -1.5, 0), (-1, -.2, 0), (0, .05, 0)])
+@pytest.mark.parametrize("w, key, dx", [(.3, "window_sliding", 0), (.4, WINDOW, 0), (.4, WINDOW, .5), (.3, WINDOW, 0),
+                                        (.2, "window_sliding", 0), (.5, WINDOW, 0)])
+def test_windows_on_both_sides_of_a_wall_each_stay_on_theirs(w, key, dx, d):
+    """Their recesses meet in the middle of the wall. Only its outer side turns."""
+    prj = house(shape=shell(w), h=3.0)
+    out, inside = put(prj, key, (5, 0, 1.5)), put(prj, key, (5 + dx, w, 1.5), N)
+    was, h = at(prj, inside), [mouth(prj, g) for g in (out, inside)]
+    corner(prj, d)
+    assert whole(prj).is_closed() and edge_moves.through_itself(walls(prj)) == 0
+    assert np.array_equal(at(prj, inside), was) and [mouth(prj, g) for g in (out, inside)] == h
+    assert at(prj, out)[1] * np.sign(d[1]) > .005 and in_the_wall(prj, out) < 1e-6
+
+
+def mouth(prj, gid) -> set:
+    """As its_hole, only at its front."""
+    return {p for p in its_hole(prj, gid) if abs(p[1]) < 1e-9}
+
+
+ROOMS = box(0, 0, 9, 6).difference(box(.15, .15, 4, 5.85)).difference(box(4.15, .15, 8.85, 5.85))
+UP = ((0, 0, 0), (0, 0, 3))
+
+
+@pytest.mark.parametrize("shape, key, x, moves", [
+    (box(0, 0, 8, .2), DOOR, 3, [((0, 0, 3), (0, 0, 3)), ((8, 0, 0), (8, 0, 3))]),
+    (ROOMS, WINDOW, 3, [((0, 0, 3), (0, 0, 3)), ((9, 0, 0), (9, 0, 3))]),
+    (ROOMS, WINDOW, 4.1, [UP, ((0, -1, 0), (0, -1, 3)), ((9, 0, 0), (9, 0, 3))]),
+    (ROOMS, DOOR, 4.6, [UP, ((0, -1, 0), (0, -1, 3)), ((9, 0, 0), (9, 0, 3))])])
+def test_a_door_in_a_thin_wall_that_has_folded_stays_in_its_hole(shape, key, x, moves):
+    prj = house(shape=shape, h=3.0)
+    door = put(prj, key, (x, 0, 1.4))
+    h, was = mouth(prj, door), at(prj, door)
+    for a, b in moves:
+        edge(prj, a, b, (0, -1, 0))
+        assert mouth(prj, door) == h and whole(prj).is_closed()
+    assert np.array_equal(at(prj, door), was)
+
+
+def test_a_lamp_goes_with_a_part_of_a_wall_that_has_folded():
+    prj = house()
+    put(prj, WINDOW, (6, 0, 1.6))
+    edge(prj, (0, 0, 3.2), (0, 0, 3.2), (0, -1, 0))
+    light = lamp(prj, (11.9, 0, .2))
+    was = at(prj, light)
+    edge(prj, (12, 0, 0), (12, 0, 3.2), (0, -1, 0))
+    assert at(prj, light)[1] < was[1] - .5 and in_the_wall(prj, light) < 1e-6
+
+
+# ---------------------------------------------------------------------------------------------- far from 0,0
+FAR = (612000, 172000)
+
+
+@pytest.mark.parametrize("shape", [box(0, 0, 8, .15), box(0, 0, 8, .2), ROOMS])
+@pytest.mark.parametrize("key", ["window_round", "window_arched", "door_arched", WINDOW])
+def test_far_from_0_0_a_window_through_a_thin_wall_does_not_stop_the_drag(key, shape):
+    """Its hole has corners halfway through the wall there."""
+    prj = house(shape=translate(shape, *FAR), h=3.0)
+    window = put(prj, key, (FAR[0] + 2.5, FAR[1], 1.5))
+    b, h = prj.buildings[0].id, len(mouth(prj, window))
+    base, was = prj.building_pose([b]), at(prj, window)
+    for d in [(0, -.05 * k, 0) for k in range(1, 21, 3)] + [(-.8, -.6, 0), (.05, -.3, 0), (.1, .02, 0), (-1, 0, 0)]:
+        prj.move_edge(b, (*FAR, 0), (*FAR, 3), d, base=base, checkpoint=False)
+        assert whole(prj).is_closed() and edge_moves.through_itself(walls(prj)) == 0
+        assert len(mouth(prj, window)) == h and in_the_wall(prj, window) < 1e-6
+    prj.move_edge(b, (*FAR, 0), (*FAR, 3), (0, -1, 0), base=base, checkpoint=False)
+    assert at(prj, window)[1] < was[1] - .5
+
+
+# ---------------------------------------------------------------------------------------------- many windows
+def test_a_wall_full_of_round_windows_is_not_slow():
+    """The time of a step does not go up with the square of the number of windows (it was ten times that of the plain
+    move, and more with more of them)."""
+    prj = house(shape=box(0, 0, 40, 12), h=12.0)
+    for z in (1.6, 4.6, 7.6):
+        for x in range(3, 38, 5):
+            put(prj, "window_round", (x, 0, z))
+    b, s = prj.buildings[0].id, walls(prj)
+    ids = np.flatnonzero(np.hypot(*s.vertices[:, :2].T) < 1e-9)
+    base = prj.building_pose([b])
+    steps = [(0, -.1 * k, 0) for k in range(1, 6)]
+
+    def times(fn):
+        out = []
+        for d in steps:
+            t = time.perf_counter()
+            fn(d)
+            out.append(time.perf_counter() - t)
+        return min(out[1:])
+
+    plain = times(lambda d: edge_moves.moved(s, ids, d))
+    full = times(lambda d: prj.move_edge(b, (0, 0, 0), (0, 0, 12), d, base=base, checkpoint=False))
+    assert full < 5 * plain + .1

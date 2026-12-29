@@ -12,20 +12,20 @@ INTO_ITSELF = "It can't go that far: the faces would pass through each other"
 def crossings(s: Solid, points, pieces=None) -> int:
     """How many places the faces that have one of *points* as a corner go through the other faces of *s*. *pieces*: a
     number for each of the points, the same (0 or more) for those that move as one shape, like all the windows of a
-    wall that turns. The faces within one such shape are not compared: they can't come to cross by that."""
+    wall that turns. The triangles within one such shape are not compared: they can't come to cross by that."""
     from scipy.spatial import cKDTree  # (not at the start of the program: it is slow to load)
 
-    V, F, _owner = s.triangles()
+    V, F, owner = s.triangles()
     if not len(F):
         return 0
-    P = np.asarray(points, float).reshape(-1, 3)
+    owner, P = np.asarray(owner), np.asarray(points, float).reshape(-1, 3)
     away, at = cKDTree(P).query(V, distance_upper_bound=1e-6)
     near = away < 1e-6
     of = np.full(len(V), -1)
     if pieces is not None:
         of[near] = np.asarray(pieces, int)[at[near]]
     of = np.where((of[F] == of[F[:, :1]]).all(axis=1), of[F[:, 0]], -1)  # the shape that each triangle is all in
-    moved = near[F].any(axis=1)
+    moved = np.isin(owner, owner[near[F].any(axis=1)])  # (one of such a face may have other corners: put on its edges)
     T = V[F]
     lo, hi = T.min(axis=1), T.max(axis=1)
     count = 0
@@ -38,6 +38,7 @@ def crossings(s: Solid, points, pieces=None) -> int:
             r = rows[k:k + step]
             i, j = np.nonzero(((lo[r][:, None] <= hi[others]) & (hi[r][:, None] >= lo[others])).all(axis=2))
             i, j = r[i], others[j]
+            i, j = i[owner[i] != owner[j]], j[owner[i] != owner[j]]
             apart = (F[i][:, :, None] == F[j][:, None]).sum(axis=(1, 2)) < 2  # (two with a side in common only touch)
             i, j = i[apart], j[apart]
             a, b = _cross(T[i], T[j])

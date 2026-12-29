@@ -346,6 +346,23 @@ def test_what_hangs_in_the_side_of_a_short_opening_goes_along():
     assert at(prj, light)[1] < -.5 and in_the_wall(prj, light) < 1e-6
 
 
+@pytest.mark.parametrize("moves", [
+    [((0, 0), (0, -1.5)), ((.2, .2), (0, -1.5))], [((0, 0), (0, -3)), ((.2, .2), (0, -3))],
+    [((.2, .2), (0, 1.5)), ((0, 0), (0, 1.5))], [((0, 0), (0, -1.5)), ((12, 0), (.1, 0))],
+    [((0, 0), (0, -.8)), ((0, -.8), (0, -.8)), ((0, -1.6), (0, -.8))]])
+@pytest.mark.parametrize("key", [WINDOW, DOOR, "window_round"])
+def test_the_hole_of_a_door_is_no_passage_however_thick_the_wall_gets(key, moves):
+    """One side of the wall is dragged, then the other after it: the hole is more than a metre deep in between."""
+    prj = house(shape=shell(.2, 12, 8))
+    door = put(prj, key, (4, 0, 1.6))
+    faces, h = len(walls(prj).faces), mouth(prj, door)
+    for (x, y), (dx, dy) in moves:
+        edge(prj, (x, y, 0), (x, y, 3.2), (dx, dy, 0))
+        s = walls(prj)
+        assert s.is_closed() and edge_moves.through_itself(s) == 0 and len(s.faces) == faces, "no wall folds"
+        assert mouth(prj, door) == h and in_the_wall(prj, door) < 1e-6
+
+
 def test_the_window_of_a_neighbour_in_line_stays_in_its_wall():
     prj = house()
     other = prj.add_building(box(6, 0, 20, 5), 7.0, base_z=0.0).id
@@ -488,6 +505,54 @@ def test_far_from_0_0_a_window_through_a_thin_wall_does_not_stop_the_drag(key, s
         assert len(mouth(prj, window)) == h and in_the_wall(prj, window) < 1e-6
     prj.move_edge(b, (*FAR, 0), (*FAR, 3), (0, -1, 0), base=base, checkpoint=False)
     assert at(prj, window)[1] < was[1] - .5
+
+
+@pytest.mark.parametrize("turned", [35, 66, 78])
+def test_far_from_0_0_the_triangles_of_one_face_do_not_stop_the_drag(turned):
+    """There are splinters round the hole of a round window there, and they touch each other."""
+    def there(x, y):
+        c, s = np.cos(np.radians(turned)), np.sin(np.radians(turned))
+        return FAR[0] + x * c - y * s, FAR[1] + x * s + y * c
+
+    out = np.subtract(there(0, 1), FAR)
+    prj = house(shape=translate(rotate(box(0, 0, 8, .12), turned, origin=(0, 0)), *FAR))
+    windows = [put(prj, WINDOW, (*there(3.7, .12), 1.6), (*out, 0)),
+               put(prj, "window_round", (*there(5.8, 0), 1.6), (*-out, 0))]
+    h, p = [mouth(prj, g) for g in windows], there(0, .12)
+    p = min(walls(prj).vertices[:, :2], key=lambda q: np.hypot(*(q - p)))
+    edge(prj, (*p, 0), (*p, 3.2), (*.5 * out, 0))
+    assert walls(prj).is_closed() and edge_moves.through_itself(walls(prj)) == 0
+    assert [len(mouth(prj, g)) for g in windows] == [len(m) for m in h]
+
+
+# ---------------------------------------------------------------------------------------------- too far
+@pytest.mark.parametrize("w, d", [(.1, (.095, .02, 0)), (.1, (.1, -.1, 0)), (.15, (.145, -.1, 0)), (.2, (.2, 0, 0))])
+def test_a_house_without_doors_may_get_a_thin_wall(w, d):
+    prj = house(shape=shell(w))
+    corner(prj, d)
+    assert walls(prj).is_closed() and edge_moves.through_itself(walls(prj)) == 0
+
+
+@pytest.mark.parametrize("shape", [shell(.1), COURT])
+@pytest.mark.parametrize("d", [(5, 5, 0), (4.5, 6, 0)])
+def test_a_corner_that_goes_into_a_room_does_not_speak_of_doors(shape, d):
+    prj = house(shape=shape)
+    with pytest.raises(FaceError) as e:
+        corner(prj, d)
+    assert "door" not in str(e.value)
+
+
+@pytest.mark.parametrize("off", [(0, 0), (-6.55e-6, -7.53e-6), (3e-6, 0), (0, 8e-6), (2e-5, -2e-5)])
+def test_a_corner_that_lands_on_a_corner_of_a_recess_goes_into_the_house(off):
+    """Right on it, or a hair beside it: that corner then lies on the edges of the faces that fold."""
+    prj = house(h=4, shape=Polygon([(0, 0), (12, 0), (12, 5), (6, 5), (6, 9), (0, 9)]))
+    door = put(prj, DOOR, (4, 0, 1.6))
+    P = walls(prj).vertices
+    x, y = P[(np.abs(P[:, 0] - 3.5) < 1e-6) & (P[:, 1] > .01) & (P[:, 1] < 1)][0, :2]
+    was = walls(prj)
+    with pytest.raises(FaceError):
+        edge(prj, (12, 5, 0), (12, 5, 4), (x - 12 + off[0], y - 5 + off[1], 0))
+    assert walls(prj) is was and mouth(prj, door)
 
 
 # ---------------------------------------------------------------------------------------------- many windows

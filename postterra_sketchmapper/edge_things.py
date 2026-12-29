@@ -25,7 +25,7 @@ FOUND = 1e-4  # m: a corner this near a point is the one meant
 FLAT = 1e-6  # m: a face whose corners go less than this out of its plane is still in it
 STEEP = 0.7  # cosine: a face that looks up or down less than this is a wall, with a foot; the others are roofs, floors
 SQUARE = 0.2  # cosine: a hole goes through to a face that looks at least this much its way
-DEEP = 1.0  # m: a hole right through that is deeper than this is a passage through the house: it stays
+DEEP = 1.0  # m: a hole right through that is deeper than this, and not a door's, is a passage: it stays
 TOO_SHORT = "It can't go that far: a door, a window or something else on the wall would not fit on it any more"
 NO_ROOM = "It can't go that far: a door or window needs the wall behind it"
 
@@ -135,7 +135,11 @@ class Stretch:
         out.mouths = {g: its for g, its in openings.items() if not out.corners.issuperset(s.faces[g][0])}
         o, n = s.vertices[ring[0]], s.normal(f)
         for g, its in out.mouths.items():
-            if abs(float(s.normal(g) @ n)) < SQUARE or np.abs((s.vertices[sorted(its)] - o) @ n).max() > DEEP:
+            if abs(float(s.normal(g) @ n)) < SQUARE:
+                return None
+            if np.abs((s.vertices[sorted(its)] - o) @ n).max() > DEEP and not any(
+                    abs(float(h.n @ n)) > SQUARE and not out.corners.isdisjoint(self._rims[id(h)])
+                    for h in (*self._doors, *self._hung.still)):  # (a wall gets this thick when one side of it goes)
                 return None
         return out
 
@@ -243,16 +247,18 @@ class Stretch:
         return min(own or w.mouths, key=lambda f: (not (f in self._walls and self._walls[f].turn), f)), own
 
     def _fits(self) -> None:
-        """FaceError when something within a wall would come nearer to its edge than a hole may be, or over it."""
+        """FaceError when something within a wall would come nearer to its edge than a hole may be, or over it. In a
+        floor or a flat roof it is a room or a courtyard, with walls of its own: that may be any distance from it."""
         s, V = self._s, self._to
         flat = {f for f, wall in self._walls.items() if wall.flat} | {f for w in self._things for f in w.mouths}
         for f in sorted(f for f in flat if len(s.faces[f]) > 1):
             turn = self._walls[f].turn if f in self._walls else None
             n = s.normal(f) if turn is None else turn.r @ s.normal(f)
             was, now = _rings(s.vertices, s.faces[f], s.normal(f)), _rings(V, s.faces[f], n)
+            level = abs(s.normal(f)[2]) >= STEEP
             if not _whole(now) and _whole(was):
-                raise FaceError(TOO_SHORT)
-            for a, b in zip(was[1:], now[1:]):
+                raise FaceError(edge_moves.INTO_ITSELF if level else TOO_SHORT)
+            for a, b in () if level else zip(was[1:], now[1:]):
                 if now[0].exterior.distance(b) < min(EDGE, was[0].exterior.distance(a)) - FLAT:
                     raise FaceError(TOO_SHORT)
 

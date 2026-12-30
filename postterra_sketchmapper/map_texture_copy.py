@@ -303,22 +303,38 @@ def _model_fingerprint(model) -> tuple:
     return (mid, src, mat_bytes, v.shape, v_key, uv_key, img_key)
 
 
-def photo_of(model) -> str:
-    """Which photo the ground map / GeoTIFF *model* is: the same one after it was moved, saved and opened or (a TIF) had
-    its colours changed. The map laid for the next house takes the place of the last one, number and all, but it is
-    another photo: for a map, what it shows counts too (the mean colours of 8 x 8 parts of it, see _among). Where the
-    photo came from on this PC is not told: textures are shared."""
+def photo_of(model, rgb=None) -> str:
+    """Which photo the ground map / GeoTIFF *model* is, as "number|file" (no file: a pasted picture): the same one after
+    it was moved, saved and opened or (a TIF) had its colours changed. The map laid for the next house takes the place
+    of the last one, number and all, but it is another photo: for a map, "|" and what it shows come after that (the mean
+    colours of 8 x 8 parts of it, see _among). Where the photo came from on this PC is not told: textures are shared.
+    *rgb*: its picture, if that was read already."""
+    from PIL import Image
+
     src = str(getattr(model, "source", "") or "")
-    name = f"{int(getattr(model, 'id', 0) or 0)}|{hashlib.sha1(src.encode('utf-8', 'replace')).hexdigest()[:16]}"
+    file = "" if not src or src.endswith(":") else hashlib.sha1(src.encode("utf-8", "replace")).hexdigest()[:16]
+    name = f"{int(getattr(model, 'id', 0) or 0)}|{file}"
     if _is_map_source(src) is None:
         return name
-    img = np.asarray(model.parts[0].image)
-    few = np.atleast_3d(img[::max(1, img.shape[0] // 512), ::max(1, img.shape[1] // 512)])[..., :3].astype(np.float32)
-    for axis in (0, 1):
-        at = np.linspace(0, few.shape[axis], 9).astype(int)
-        parts = np.maximum(np.diff(at), 1).reshape((-1, 1, 1) if axis == 0 else (1, -1, 1))
-        few = np.add.reduceat(few, at[:-1], axis=axis) / parts
-    return f"{name}|{few.round().astype(np.uint8).tobytes().hex()}"
+    rgb = _to_rgb_uint8(model.parts[0].image) if rgb is None else rgb
+    return f"{name}|{Image.fromarray(rgb).resize((8, 8), Image.BOX).tobytes().hex()}"
+
+
+def name_photos(project) -> None:
+    """A file from before roofs said which photo they were cut from: say it, as long as nothing has moved since."""
+    todo = [(bid, t) for bid, surfs in project.geotiff_follow_surfaces.items()
+            for t in (project.building_textures.get(bid, {}).get(s) for s in surfs) if t is not None and t.photo is None]
+    samples = []
+    for m in find_ground_map_models(project) if todo else ():
+        at = np.asarray(m.world_parts()[0][1], float)[:, :2]
+        samples.append(MapTextureSample("projected_map", "", bounds=(*at.min(axis=0), *at.max(axis=0)),
+                                        photo=photo_of(m)))
+    for bid, t in todo if samples else ():
+        b = project.building(bid)
+        bounds = _building_roof_bounds(b) if b is not None else None
+        chosen = _best_sample_for_bounds(samples, bounds)
+        if bounds is not None and chosen.overlap_area(bounds) > 0.0:
+            t.photo = chosen.photo  # (the same texture: copies go on sharing it)
 
 
 def _among(photo: str, photos) -> bool:
@@ -332,7 +348,7 @@ def _among(photo: str, photos) -> bool:
                 a, b = (np.frombuffer(bytes.fromhex(s), np.uint8).astype(int) for s in (look, p[len(name) + 1:]))
             except ValueError:  # a damaged file
                 continue
-            if np.abs(a - b).max() <= 2:
+            if len(a) == len(b) and np.abs(a - b).max() <= 4:
                 return True
     return False
 
@@ -431,7 +447,7 @@ def sample_from_ground_model(model) -> MapTextureSample | None:
         fit=False,
         color=_mean_rgb(rgb),
         model_id=int(getattr(model, "id", 0) or 0) or None,
-        photo=photo_of(model),
+        photo=photo_of(model, rgb),
         _fingerprint=_model_fingerprint(model),
     )
 
@@ -1127,11 +1143,14 @@ def _covers(sample: MapTextureSample, bounds_xy, slack: float = 0.02) -> bool:
 
 def _photo_gone(tex, photos, chosen: MapTextureSample, bounds) -> bool:
     """Is the photo that the roof picture *tex* was cut from no longer among *photos* (deleted, hidden, or replaced by
-    the map of another place)? A picture that doesn't say (an older file): when *chosen* lies nowhere under the roof."""
-    if tex is None:
+    the map of another place)? Not when *chosen*, the one under the roof, is the same file under another number (cut and
+    pasted, imported again), or when the picture doesn't say its photo."""
+    if tex is None or tex.photo is not None and _among(tex.photo, photos):
         return False
-    photo = getattr(tex, "photo", None)
-    return not _among(photo, photos) if photo is not None else chosen.overlap_area(bounds) <= 0.0
+    if chosen.overlap_area(bounds) <= 0.0:
+        return True
+    file = (tex.photo or "").partition("|")[2]
+    return tex.photo is not None and not (file and _among(file, {chosen.photo.partition("|")[2]}))
 
 
 def refresh_geotiff_textures(

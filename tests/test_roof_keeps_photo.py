@@ -533,6 +533,116 @@ def test_an_older_file_with_the_photo_hidden_follows_it_again_when_it_is_shown(t
     _follows(prj, a.id, -45, 15)
 
 
+@pytest.mark.parametrize("gap, reach", [(20.0, -14.0), (24.0, -10.0), (60.0, 26.0)])
+def test_in_an_older_file_roofs_from_the_map_as_the_first_thing_done_leaves_the_other_house_its_photo(
+        gap, reach, tmp_path):
+    prj, a, b = _houses(gap)
+    _from_the_map(prj, a, 100, margin=4.0)
+    prj.save(tmp_path / "d.ptsm")
+    _as_before(tmp_path / "d.ptsm")
+    prj = Project.open(tmp_path / "d.ptsm")
+    a, b = prj.buildings
+    _from_the_map(prj, b, 200, margin=gap - 10.0 - reach)  # the new map's west edge is at x = reach
+    _shows(prj, a.id, 100)
+    _shows(prj, b.id, 200)
+
+
+def test_in_an_older_file_a_house_moved_off_its_photo_as_the_first_thing_done_is_plain(tmp_path):
+    prj, a, t = _on_a_tif()
+    prj.save(tmp_path / "d.ptsm")
+    _as_before(tmp_path / "d.ptsm")
+    prj = Project.open(tmp_path / "d.ptsm")
+    prj.move_items([a.id], [], 90.0, 0.0)
+    assert _plain_part(prj, a) > 0.99
+
+
+def test_opening_an_older_file_keeps_the_very_pictures_it_has(tmp_path):
+    prj, a, t = _on_a_tif()
+    prj.move_items([], [t.id], 3.0, 0.0)
+    had = prj.building_textures[a.id]["roof"]
+    prj.save(tmp_path / "d.ptsm")
+    _as_before(tmp_path / "d.ptsm")
+    prj = Project.open(tmp_path / "d.ptsm")
+    has = prj.building_textures[a.id]["roof"]
+    assert has.photo == had.photo and (has.tile_w, has.tile_h, has.name) == (had.tile_w, had.tile_h, had.name)
+    assert np.array_equal(has.image[..., :3], had.image[..., :3])
+    assert not prj.has_unsaved_changes and not prj.can_undo
+
+
+# --------------------------------------------------------------------------- the same photo under another number
+def _cut_and_pasted(prj, a, t):
+    from postterra_sketchmapper.ui import clipboard_tools
+
+    held = clipboard_tools.snapshot_selection(prj, [], [t.id])
+    prj.remove_items([], [t.id])
+    clipboard_tools.paste_snapshot(prj, held, offset=(0.0, 0.0, 0.0))
+    prj._rebuild()
+
+
+def _imported_again(prj, a, t):
+    prj.remove_items([], [t.id])
+    prj._rebuild()
+    _tif(prj, -45, -30, -14, 30, 100)
+    prj._rebuild()
+
+
+def _numbered_anew(prj, a, t):  # as a TIF in a component is when another copy of it was edited
+    t.id = prj._next_model_id()
+
+
+@pytest.mark.parametrize("how", [_cut_and_pasted, _imported_again, _numbered_anew], ids=lambda f: f.__name__.strip("_"))
+def test_a_photo_that_only_got_another_number_is_still_followed(how):
+    prj, a, t = _on_a_tif((-45, -30, -14, 30))  # the house is x -20 .. -10: half past its edge
+    _tif(prj, 200, 0, 260, 60, 200, "other")  # so that the photo's number is not given out again
+    how(prj, a, t)
+    a, t = prj.buildings[-1], next(m for m in prj.models if m.source.endswith("site.tif"))
+    prj.move_items([a.id], [], 3.0, 0.0)
+    _follows(prj, a.id, -45, -14)
+    prj.move_items([a.id], [t.id], 0.0, 20.0)
+    P, px = _points(prj, a.id)
+    on, past = P[:, 0] < -14.3, P[:, 0] > -13.7
+    assert np.hypot(*(px[on, :2] / 2.0 - 64.0 - P[on, :2] + (0.0, 20.0)).T).max() < 1.0
+    assert np.abs(px[past] - np.array(mtc.plain_colour(prj, "roof"))).max() <= 2
+    prj.move_items([a.id], [], 90.0, 0.0)
+    assert _plain_part(prj, a) > 0.99
+
+
+def test_photos_without_a_file_are_told_apart_by_their_number():
+    prj, a, t = _on_a_tif()
+    for source in ("", "placed-image:"):  # as a pasted picture has it
+        t.source = source
+        s = mtc.sample_from_ground_model(t)
+        other = replace(s, photo=mtc.photo_of(replace(t, id=t.id + 5)))
+        roof = replace(prj.building_textures[a.id]["roof"], photo=s.photo)
+        assert not mtc._photo_gone(roof, {s.photo}, s, (-20, -5, -10, 5))
+        assert mtc._photo_gone(roof, {other.photo}, other, (-20, -5, -10, 5))
+
+
+@pytest.mark.parametrize("n, size", [(700, 1024), (1500, 1024), (3000, 1024), (3000, 2048)])
+def test_a_map_full_of_fine_detail_is_known_again_in_a_compact_file(n, size):
+    import io
+
+    from PIL import Image
+
+    from postterra_sketchmapper import compact
+
+    r = np.random.default_rng(n)
+    im = np.repeat(r.normal(0, 25, (n, n, 1)), 3, axis=2)  # grain: tree crowns, gravel
+    im += np.kron(r.normal(90, 40, (5, 5, 3)), np.ones((n // 5, n // 5, 1)))  # fields
+    for _ in range(n // 3):  # roofs, cars, white lines
+        (x, y), (w, h) = r.integers(0, n - 30, 2), r.integers(3, 30, 2)
+        im[y:y + h, x:x + w] = r.normal(110, 60, 3)
+    im = np.clip(im, 0, 255).astype(np.uint8)
+    small = np.asarray(Image.open(io.BytesIO(compact.image_bytes(im, {"lock_textures": False, "texture_size": size})[0])))
+    names = []
+    for image in (im, small, np.roll(im, n // 3, axis=1)):
+        part = MeshPart(np.zeros((3, 3)), np.array([[0, 1, 2]]), image=image)
+        names.append(mtc.photo_of(ModelObject(id=1, name="Map", parts=[part], matrix=np.eye(4),
+                                              source="map-photo:satellite")))
+    assert mtc._among(names[0], {names[1]})
+    assert not mtc._among(names[0], {names[2]}), "another place"
+
+
 def test_a_compact_file_with_smaller_pictures_goes_on_following_the_map(tmp_path):
     prj, a, b = _houses(30.0)
     _from_the_map(prj, a, 100, margin=6.0)  # the map: x -26 .. -4
@@ -560,7 +670,16 @@ def test_the_same_map_is_known_again_and_another_one_is_not():
     here = name(0, 0, 0)
     assert mtc._among(here, {name(1, -1, 2)})  # a little off, as JPEG leaves it
     assert not mtc._among(here, {name(8, 0, 0), name(0, 0, 0, number=2), name(0, 0, 0, source="map-photo:street")})
+    land = np.full((600, 600, 3), (242, 239, 233), np.uint8)  # two street maps of 60 m, one with a 3 m road in it
+    road = land.copy()
+    road[290:320] = 255
+    parts = [MeshPart(np.zeros((3, 3)), np.array([[0, 1, 2]]), image=im) for im in (land, road)]
+    a, b = (mtc.photo_of(ModelObject(id=1, name="Map", parts=[p], matrix=np.eye(4), source="map-photo:streets"))
+            for p in parts)
+    assert not mtc._among(a, {b})
     assert not mtc._among("1|damaged", {here}) and not mtc._among(here[:-2] + "zz", {here})
+    for damaged in (here[:-2] + "  ", here[:-4] + " \n  ", here[:60] + "    " + here[64:]):
+        assert not mtc._among(damaged, {here})
 
 
 @pytest.mark.parametrize("gone", GONE[:3], ids=lambda f: f.__name__.strip("_"))

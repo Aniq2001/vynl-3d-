@@ -6888,6 +6888,10 @@ class Project(GroupOps):
                 if legacy_model is not None and st.building_id is None and st.model_id is None:
                     st.model_id = prj._model_at(st.center)
                 prj.stickers.append(st)
+        if prj.geotiff_follow_surfaces:
+            from .map_texture_copy import name_photos
+
+            name_photos(prj)
         prj._refresh_stickers()
         prj.mark_saved()  # what was just opened is what is saved
         return prj

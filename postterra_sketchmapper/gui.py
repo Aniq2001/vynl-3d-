@@ -7245,6 +7245,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         if hasattr(self, "stop_walkthrough"):
             self.stop_walkthrough(restore_camera=False)
         self._roof_project_changed()  # no roof drag, drawing or roof being edited (ui/rooftools.py)
+        self._forget_photos_on_their_way()  # (ui/mappaint.py)
         self.project.new_scene()
         self._wear_block_colours()
         self._sync_color_buttons()

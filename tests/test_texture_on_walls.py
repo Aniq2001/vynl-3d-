@@ -368,9 +368,15 @@ def test_a_part_that_is_one_wall_takes_the_photo_of_the_models_place(win):
 
 
 # --------------------------------------------------------------------------- closed groups
-def _group(w):
-    w.project.make_group([w.b.id, w.c.id], [], name="yard")
+def _group(w, mids=()):
+    w.project.make_group([w.b.id, w.c.id], list(mids), name="yard")
     w._after_model_change()
+
+
+def _on_model(m):
+    x0, y0, x1, _y1 = mtc._model_xy_bounds(m)
+    return {"bid": None, "mid": m.id, "pos": np.array([(x0 + x1) / 2, y0, 2.0]), "normal": np.array(SOUTH),
+            "obj": None, "cell": None, "part": 0, "roof": False, "face_key": None}
 
 
 @pytest.mark.parametrize("way", ["click", "paste", "paste chosen", "surface"])
@@ -394,6 +400,22 @@ def test_the_satellite_photo_goes_on_the_walls_of_a_closed_group(win, way):
     assert _worn(win, win.b, "walls") and not _worn(win, win.b, "roof")
     if way != "paste":
         assert sorted(_worn(win, win.b)) == sorted(_walls(win, win.b)) and _worn(win, win.c, "walls")
+
+
+@pytest.mark.parametrize("take", [None, _take_with_ctrl_shift_c])
+def test_a_model_in_a_closed_group_keeps_its_own_colour(win, take):
+    plain, red = (_model(win, [_box_part(x, -4, x + 4, 4, color=None)]) for x in (10, 15))
+    red.color = (200, 30, 30)
+    if take is None:
+        win.choose_material("Satellite photo")
+    else:
+        take(win)
+    _group(win, [plain.id, red.id])
+    win.set_mode("paint")
+    assert _click(win, _on(win.b))
+    assert _worn(win, win.b, "walls") and _worn(win, win.c, "walls")
+    plain, red = win.project.model(plain.id), win.project.model(red.id)
+    assert plain.parts[0].image is not None and red.parts[0].image is None and tuple(red.color) == (200, 30, 30)
 
 
 def test_a_group_with_all_its_walls_painted_says_so(win):
@@ -574,6 +596,79 @@ def test_the_same_wall_clicked_twice_while_waiting_is_painted_once(win):
     assert len(_worn(win, win.b)) == 1 and len(win.project._undo) == steps + 1
 
 
+def test_the_map_under_the_design_may_come_between_two_clicks(win):
+    """Both kept a note called _map_again on the window: "'bool' object is not subscriptable"."""
+    tiles = _online(win, hold=True)
+    assert _click(win, _on(win.b))
+    win.map_wanted, win._map_job = True, True  # it is on its way as well,
+    win._map_check()  # and is asked for once more
+    win._map_job = None
+    assert _click(win, _on(win.b, WEST))
+    for _ in range(4):
+        tiles.send()
+    assert len(_worn(win, win.b, "walls")) == 2 and not win.map_paint_busy
+
+
+@pytest.mark.parametrize("first", ["model", "match", "roofs"])
+def test_no_way_to_ask_for_the_photo_is_dropped_by_the_next_click(win, first):
+    m = _model(win, [_box_part(10, -4, 16, 4)])
+    tiles = _online(win, hold=True)
+    steps = len(win.project._undo)
+    if first == "model":
+        assert _click(win, _on_model(m))
+    else:
+        win._set_selection({win.b.id}, set())
+        assert (win.retexture_selected_from_map if first == "match" else win.paint_roofs_from_map)()
+    if first == "roofs":
+        win._set_selection({win.c.id}, set())
+        assert win.paint_roofs_from_map()
+    assert _click(win, _on(win.c))
+    for _ in range(4):
+        tiles.send()
+    assert not win.map_paint_busy and len(win.project._undo) == steps + (3 if first == "roofs" else 2)
+    assert _worn(win, win.c, "walls") and bool(_worn(win, win.c, "roof")) == (first == "roofs")
+    assert bool(_worn(win, win.b, "roof")) == (first != "model")
+    assert (win.project.model(m.id).parts[0].image is not None) == (first == "model")
+
+
+def test_the_map_the_last_click_laid_on_the_ground_stays(win):
+    """It is what the roofs over it show: a click that had to wait would leave the last one's roof without a photo."""
+    far = win.project.add_building(box(60, -5, 76, 5), height=6.0, base_z=0.0)
+    win.project.build_3d()
+    tiles = _online(win, hold=True)
+    for b in (win.b, far):
+        win._set_selection({b.id}, set())
+        assert win.paint_roofs_from_map(ground=True)
+    for _ in range(4):
+        tiles.send()
+    for b in (win.b, far):
+        ((_fk, tex),) = _worn(win, b, "roof").items()
+        assert _plain_share(win, tex) == 0.0
+    (plate,) = [m for m in win.project.models if str(m.source).startswith(mapphoto.SOURCE_PREFIX)]
+    x0, _y0, x1, _y1 = mtc._model_xy_bounds(plate)
+    assert x0 < 60 and x1 > 76
+
+
+def test_new_scene_forgets_the_photos_still_on_their_way(win):
+    tiles = _online(win, hold=True)
+    assert _click(win, _on(win.b)) and _click(win, _on(win.c))
+    win.new_scene()
+    b = win.project.add_building(box(-8, -5, 8, 5), height=6.0, base_z=0.0)
+    win.project.build_3d()
+    win._after_model_change()
+    steps = len(win.project._undo)
+    with mock.patch.object(win, "error") as error:
+        for _ in range(4):
+            tiles.send()
+    assert not error.called and not win.map_paint_busy and not _worn(win, b) and len(win.project._undo) == steps
+    win.project.set_location(**KUCHING)
+    win.choose_material("Satellite photo")
+    win.set_mode("paint")
+    assert _click(win, _on(b))
+    tiles.send()
+    assert len(_worn(win, b, "walls")) == 1
+
+
 def test_a_photo_that_comes_after_another_design_was_opened_paints_nothing_there(win):
     from postterra_sketchmapper.project import Project
 
@@ -629,6 +724,30 @@ def test_a_copied_map_is_still_the_map_after_another_material_was_chosen(win, wh
     assert got.keys() == want.keys()
     for fk, tex in got.items():
         assert np.array_equal(tex.image, want[fk].image) and tex.pinned == want[fk].pinned
+
+
+@pytest.mark.parametrize("where", [SOUTH, ROOF])
+@pytest.mark.parametrize("other", [True, False])
+def test_a_piece_cut_out_of_the_map_goes_on_the_house_and_the_3d_model_chosen(win, where, other):
+    m = _model(win, [_box_part(10, -4, 16, 4)])
+    held = _model(win, [_box_part(10, 6, 16, 12)])
+    held.locked = True
+    img = np.zeros((6, 6, 3), np.uint8)
+    img[:, 3:] = 220
+    assert win.take_map_piece(mp.MapPiece(img, (0.0, 0.0, 6.0, 6.0), "Map piece", "the map"))
+    if other:
+        win.choose_material("Brick")
+    win.set_mode("select")
+    win._set_selection({win.b.id}, {m.id, held.id})
+    steps = len(win.project._undo)
+    assert _paste(win, _on(win.b, where))
+    assert len(win.project._undo) == steps + 1
+    assert _worn(win, win.b, "walls" if where == SOUTH else "roof")
+    assert "1 3D model " in win.statusBar().currentMessage()
+    assert win.project.model(m.id).parts[0].image is not None
+    assert win.project.model(held.id).parts[0].image is None
+    win.undo()
+    assert not _worn(win, win.b) and win.project.model(m.id).parts[0].image is None
 
 
 def test_a_click_on_the_photo_after_a_wall_leaves_the_other_roof_alone(win):
@@ -723,10 +842,20 @@ def test_a_ball_shows_the_photo_without_a_tear(win):
     assert len(part.vertices) == n and np.allclose(part.uv, _photo_from_above(part, W, mtc._model_xy_bounds(m)))
 
 
-@pytest.mark.parametrize("mirrored", [False, True])
-def test_the_photo_reads_the_right_way_round_on_each_wall_of_a_model(win, mirrored):
-    m = _model(win, [_box_part(-9, -6, 9, 6, 0.0, 5.0)])
-    if mirrored:
+@pytest.mark.parametrize("how", ["as it is", "mirrored", "inside out", "south inside out", "every other", "a room"])
+def test_the_photo_reads_the_right_way_round_on_each_wall_of_a_model(win, how):
+    p = _box_part(-9, -6, 9, 6, 0.0, 5.0)
+    V, F = p.vertices, np.array(p.faces)
+    turned = {"inside out": F[:, 0] >= 0, "every other": np.arange(len(F)) % 2 == 0,
+              "south inside out": np.all(V[F][..., 1] < -5.9, axis=1)}.get(how)
+    if turned is not None:
+        assert turned.any()
+        F[turned] = F[turned][:, ::-1]
+    if how == "a room":  # walls 1 m thick: the inner ones look into it
+        q = _box_part(-8, -5, 8, 5, 0.5, 4.5)
+        V, F = np.vstack([V, q.vertices]), np.vstack([F, np.asarray(q.faces)[:, ::-1] + len(V)])
+    m = _model(win, [MeshPart(vertices=V, faces=F, color=p.color)])
+    if how == "mirrored":
         m.matrix[0, 0] = -1.0
     assert mtc.apply_sample_to_model(win.project, m.id, mtc.sample_from_ground_model(win.gm), all_parts=True)
     _name, W, F, uv, *_ = m.world_parts()[0]
@@ -734,11 +863,29 @@ def test_the_photo_reads_the_right_way_round_on_each_wall_of_a_model(win, mirror
     n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
     seen = 0
     for k in np.nonzero(np.abs(n[:, 2]) < 1e-9)[0]:
-        right = np.cross([0, 0, 1.0], n[k])  # to the right, for someone who stands in front of the wall
+        mid = T[k].mean(axis=0) * [1, 1, 0]
+        inner = np.all(np.abs(T[k][:, :2]) < [8.5, 5.5])
+        front = mid * (np.abs(n[k]) > 1e-9) * (-1 if inner else 1)
+        right = np.cross([0, 0, 1.0], front)  # to the right, for someone who stands in front of the wall
         along, u = T[k] @ right, np.asarray(uv)[F[k], 0]
-        assert np.polyfit(along, u, 1)[0] > 0, n[k]
+        assert np.polyfit(along, u, 1)[0] > 0, (n[k], inner)
         seen += 1
-    assert seen == 8
+    assert seen == (16 if how == "a room" else 8)
+
+
+@pytest.mark.parametrize("foot", [True, False])
+def test_a_tower_that_gets_narrower_has_walls_with_or_without_a_bottom(win, foot):
+    p = _box_part(-8, -8, 8, 8, 0.0, 14.0)
+    V, F = np.array(p.vertices), np.asarray(p.faces)
+    V[V[:, 2] > 7, :2] *= 7 / 8
+    if not foot:
+        F = F[~np.all(V[F][..., 2] < 1e-9, axis=1)]
+    m = _model(win, [MeshPart(vertices=V, faces=F, color=p.color)])
+    assert mtc.apply_sample_to_model(win.project, m.id, mtc.sample_from_ground_model(win.gm), all_parts=True)
+    part, W = m.parts[0], np.asarray(m.world_parts()[0][1])
+    side = np.ptp(W[part.faces][..., 2], axis=1) > 1
+    assert side.sum() == 8
+    assert np.allclose(np.asarray(part.uv)[part.faces[side]][..., 1], W[part.faces[side]][..., 2] / 14.0)
 
 
 def test_faces_turned_this_way_and_that_do_not_break_the_photo_up(win):

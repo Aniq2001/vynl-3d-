@@ -15,6 +15,8 @@
 """
 from __future__ import annotations
 
+import contextlib
+
 import numpy as np
 import pyvista as pv
 
@@ -378,9 +380,15 @@ class MapPiecePart:
             self.statusBar().showMessage("Nothing could be pasted: that building is locked, unlock it first")
             return False
         if piece is not None:
-            if piece.place is None or not mids:
-                return bool(self.paste_map_piece_on(faces, piece))
-            return any(self._mpc_place_on(faces, mids, piece))
+            if piece.place is not None and mids:
+                return any(self._mpc_place_on(faces, mids, piece))
+            with _OneStep(prj) if mids else contextlib.nullcontext():
+                n = self.paste_map_piece_on(faces, piece)
+                k = self._cut_piece_on_models(mids)
+            if n and k:
+                self.statusBar().showMessage(f"Pasted {piece.name} on {self._walls_said(faces, n)} and "
+                                             f"{k} 3D model{'s' if k != 1 else ''} (Ctrl+Z to undo)")
+            return bool(n or k)
         if sample.is_projected:
             return any(self.paste_place_on(faces, sample, mids))
         look, before_st = mtc.surface_of(sample), len(prj.stickers)
@@ -395,6 +403,15 @@ class MapPiecePart:
         models = f" and {k} 3D model{'s' if k != 1 else ''}" if k else ""
         self.statusBar().showMessage(f"Pasted {look.name} on {self._walls_said(faces)}{models} (Ctrl+Z to undo)")
         return True
+
+    def _cut_piece_on_models(self, mids) -> int:
+        """The copied piece of a map on the whole of 3D models *mids*, as a material: how many took it. No undo step of
+        its own."""
+        n = sum(mtc.apply_sample_to_model(self.project, m, self._copied_texture, all_parts=True, checkpoint=False)
+                for m in mids)
+        if n:
+            self._after_model_change()
+        return n
 
     def paste_place_on(self, faces: dict, sample, mids=(), checkpoint: bool = True) -> tuple:
         """The map *sample* on building faces {building id: [face keys]}, a wall taking the photo of its building's
@@ -425,14 +442,14 @@ class MapPiecePart:
             bids, _m = self._selection_with_groups()
         prj = self.project
         locked = prj.locked_items()[0]
+        held = prj.locked_items()[1]
+        on = [int(i) for i in mids or () if int(i) not in held and prj.model(int(i)) is not None
+              and not mtc.is_ground_map_model(prj.model(int(i)))]
         if piece.place is not None and mids:  # 3D models take the photo of their own place, as roofs do
             faces = {}
             for b in bids:
                 if prj.building(int(b)) is not None and int(b) not in locked:
                     faces[int(b)] = [fk for fk, kind in prj.building_face_keys(int(b)) if kind in kinds]
-            held = prj.locked_items()[1]
-            on = [int(i) for i in mids if int(i) not in held and prj.model(int(i)) is not None
-                  and not mtc.is_ground_map_model(prj.model(int(i)))]
             if any(faces.values()) or on:
                 n, k = self._mpc_place_on(faces, on)
                 return bool(n or k)
@@ -448,14 +465,16 @@ class MapPiecePart:
                 done += 1
             except ValueError:
                 continue
+        k = self._cut_piece_on_models(on)
         self.render_model()
-        on, hint = self._walls_said({b: [fk for i, fk in todo if i == b] for b in dict(todo)}, done), ""
+        where, hint = self._walls_said({b: [fk for i, fk in todo if i == b] for b in dict(todo)}, done), ""
         if kinds == ["roof"]:
-            on = f"{done} roof face{'s' if done != 1 else ''}"
+            where = f"{done} roof face{'s' if done != 1 else ''}"
             hint = " · for the walls: point at one, then Ctrl+Shift+V"
-        self.statusBar().showMessage(f"Pasted {piece.name} on {on} · it stays there when the buildings move "
+        where += f" and {k} 3D model{'s' if k != 1 else ''}" if k else ""
+        self.statusBar().showMessage(f"Pasted {piece.name} on {where} · it stays there when the buildings move "
                                      f"(Ctrl+Z to undo){hint}")
-        return done > 0
+        return done > 0 or k > 0
 
     # ------------------------------------------------------------------ the tool's clicks
     def _mpc_point(self, x, y):

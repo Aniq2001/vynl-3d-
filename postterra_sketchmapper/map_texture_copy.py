@@ -645,7 +645,8 @@ FOLD = np.cos(np.radians(30.0))  # as Soften / Smooth: triangles that meet at le
 def _standing(W: np.ndarray, F: np.ndarray) -> np.ndarray:
     """The way each triangle *F* of the world points *W* looks when it is a wall: 0 south, 1 north, 2 east, 3 west; -1
     when it is none. A steep bank in ground (nothing in it upright) is no wall, nor is what bends into a top without a
-    fold, as the side of a ball does: the photo lies over those in one piece."""
+    fold, as the side of a ball does: the photo lies over those in one piece. Faces that are inside out look the way
+    their neighbours say."""
     from .map_piece import WALL_LIMIT
 
     none = np.full(len(F), -1)
@@ -658,7 +659,8 @@ def _standing(W: np.ndarray, F: np.ndarray) -> np.ndarray:
     n[real] /= size[real, None]
     wall = np.abs(n[:, 2]) <= WALL_LIMIT  # (a triangle without any size goes with the walls)
     z = n[real, 2]
-    if not wall.any() or np.all(z > 1e-3) or np.all(z < -1e-3):
+    ground = np.all(z > 1e-3) or np.all(z < -1e-3)  # (or a tower without a bottom whose walls lean in: mostly wall)
+    if not wall.any() or ground and size[wall].sum() < size[~wall].sum():
         return none
     a, b, against = _neighbours(W, F)
     smooth = np.abs(np.einsum("ij,ij->i", n[a], n[b])) > FOLD
@@ -669,24 +671,49 @@ def _standing(W: np.ndarray, F: np.ndarray) -> np.ndarray:
         pairs = coo_matrix((np.ones(int(smooth.sum()), np.int8), (a[smooth], b[smooth])), shape=(len(F), len(F)))
         count, piece = connected_components(pairs, directed=False)
         wall &= ~(np.bincount(piece[~wall], minlength=count) > 0)[piece]
+    n[_inside_out(T, size, a, b, against)] *= -1
     way = np.where(np.abs(n[:, 0]) > np.abs(n[:, 1]) + 1e-3, 2, 0)  # (a wall at 45 degrees: all of it the same way)
-    if not np.any(against & smooth & wall[a] & wall[b]):  # (else the file turns its faces any way: which is the front?)
-        way += np.where(way == 2, n[:, 0] < 0, n[:, 1] > 0)
+    way += np.where(way == 2, n[:, 0] < 0, n[:, 1] > 0)
     return np.where(wall, way, -1)
+
+
+def _inside_out(T: np.ndarray, size: np.ndarray, a: np.ndarray, b: np.ndarray, against: np.ndarray) -> np.ndarray:
+    """Which of the triangles *T* (their areas: *size*; *a*, *b*, *against*: _neighbours) are inside out, as some files
+    have them: those that differ from most of the piece they are in, or all the others when the whole holds less than
+    nothing."""
+    N = len(T)
+    turned = np.zeros(N, bool)
+    if against.any():
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+
+        # Each triangle twice, as it is and turned (+ N); joined to its neighbour the way the two agree.
+        i, j = np.r_[a, a + N], np.r_[b + N * against, b + N * ~against]
+        pairs = coo_matrix((np.ones(len(i), np.int8), (i, j)), shape=(2 * N, 2 * N))
+        count, piece = connected_components(pairs, directed=False)
+        own, other = piece[:N], piece[N:]
+        as_is = np.bincount(own, weights=size, minlength=count)
+        turned = (as_is[own] < as_is[other]) | (as_is[own] == as_is[other]) & (own > other)
+    C = T - T.reshape(-1, 3).mean(axis=0)
+    holds = np.einsum("ij,ij->i", C[:, 0], np.cross(C[:, 1], C[:, 2])) * np.where(turned, -1, 1)
+    return ~turned if holds.sum() < -1e-6 * np.abs(holds).sum() else turned
 
 
 def _neighbours(W: np.ndarray, F: np.ndarray) -> tuple:
     """(a, b, against): the pairs of triangles *F* that share an edge, and whether one of the two is inside out (they
-    go along that edge the same way)."""
+    go along that edge the same way, and no third one is there)."""
     from .solid_ops import _welded
 
     _V, F = _welded(W, F)
     A, B = F.reshape(-1), F[:, [1, 2, 0]].reshape(-1)
     key = np.minimum(A, B) * (int(F.max()) + 1) + np.maximum(A, B)
     order = np.argsort(key, kind="stable")
-    two = np.nonzero((key[order][1:] == key[order][:-1]) & (A[order][1:] != B[order][1:]))[0]
+    key = key[order]
+    same = key[1:] == key[:-1]
+    two = np.nonzero(same & (A[order][1:] != B[order][1:]))[0]
     i, j = order[two], order[two + 1]
-    return i // 3, j // 3, A[i] == A[j]
+    more = np.r_[False, same, False]  # (more[k]: edge k - 1 is edge k)
+    return i // 3, j // 3, (A[i] == A[j]) & ~more[two] & ~more[two + 2]
 
 
 def _photo_on_part(part, W: np.ndarray, way: np.ndarray, box, low: float, high: float) -> tuple:

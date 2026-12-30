@@ -72,8 +72,8 @@ class MapPaintTools:
     def _init_map_paint(self):
         self._map_photos = {}  # (source, place) -> the MapPhoto fetched last, for more roofs without the web
         self._map_job_n = 0  # the newest fetch; an older one's tiles are dropped when they come
-        self._map_again = None  # (what it is for, a call that asks again) of the fetch under way
-        self._map_waiting = []  # those of clicks whose fetch a newer one dropped: asked again when that one is done
+        self._photo_again = None  # (what it is for, a call that asks again) of the fetch under way
+        self._photo_waiting = []  # those of clicks whose fetch a newer one dropped: asked again when that one is done
         self._own_map_fetcher = None
         self.map_paint_busy = False
         self._copied_texture: mtc.MapTextureSample | None = None
@@ -225,10 +225,10 @@ class MapPaintTools:
         frame = GeoFrame(self.project.location, self.project.offset)
         info = SOURCES[source]
         job = mapphoto.plan_photo(frame, bounds, source, info["max_zoom"])
-        dropped, self._map_again = self._map_again if self.map_paint_busy else None, again
+        dropped, self._photo_again = self._photo_again if self.map_paint_busy else None, again
         if dropped is not None:
-            self._map_waiting.append(dropped)
-        self._map_waiting = [w for w in self._map_waiting if again is None or w[0] != again[0]]
+            self._photo_waiting.append(dropped)
+        self._photo_waiting = [w for w in self._photo_waiting if again is None or w[0] != again[0]]
         self._map_job_n += 1
         n = self._map_job_n
         keys = job.tiles()
@@ -248,15 +248,15 @@ class MapPaintTools:
                 else:
                     msg = (f"The {info['name'].lower()} map sent no pictures for this place. Try the other map "
                            "(Satellite photo / Street map) or again later.")
-                self._map_waiting = []
+                self._photo_waiting = []
                 self.statusBar().showMessage(msg)
                 self.error(msg)
                 return
             self._map_photos = {k: v for k, v in self._map_photos.items() if k[0] != source}
             self._map_photos[(source, place)] = photo
             done(photo)
-            while self._map_waiting and not self.map_paint_busy:
-                self._map_waiting.pop(0)[1]()
+            while self._photo_waiting and not self.map_paint_busy:
+                self._photo_waiting.pop(0)[1]()
 
         def ask(key):
             fetcher.tile(("map-paint", source, job.zoom) + key, job.url(info["url"], *key),
@@ -283,6 +283,32 @@ class MapPaintTools:
         for key in keys:
             ask(key)
 
+    def _with_map_photo(self, bounds, source: str, done, what: str, key) -> bool:
+        """``done(photo)`` with the map's photo over *bounds*, the one at hand or else a fetched one. *key* tells what
+        it is for: the same asked for again counts once. False when there is no usable place (the user is told)."""
+        prj = self.project
+
+        def ask() -> bool:
+            if self.project is not prj:
+                return False
+            photo = self._photo_at_hand(source, bounds)
+            if photo is not None:
+                done(photo)
+                return True
+            try:
+                self.fetch_map_photo(bounds, source, done, what, again=((id(prj), source, key), ask))
+            except (LocationError, ValueError) as e:
+                self.error(str(e))
+                return False
+            return True
+
+        return ask()
+
+    def _forget_photos_on_their_way(self):
+        """New scene: what was clicked in the old one takes no photo any more."""
+        self._map_job_n += 1
+        self.map_paint_busy, self._photo_again, self._photo_waiting = False, None, []
+
     # ------------------------------------------------------------------ Roofs from the map
     def paint_roofs_from_map(self, ids=None, source: str | None = None, ground: bool | None = None, done=None,
                              note: str = "", walls: dict | None = None) -> bool:
@@ -292,8 +318,6 @@ class MapPaintTools:
         laid on the ground under them too, and the *walls* {building id: [face keys]} take it as paint_walls_from_map
         gives it. One undo step. True when it started (the tiles may still be coming)."""
         prj = self.project
-        asked = ("roofs", id(prj), tuple(ids or ()), source, ground, repr(walls))
-        again = asked, lambda: self.project is prj and self.paint_roofs_from_map(ids, source, ground, done, note, walls)
         explicit_source = source if source in SOURCES else None
         local_grounds = [m for m in mtc.find_map_models(prj) if mtc.is_local_geotiff_model(m)]
         if not prj.location.is_set and not local_grounds:
@@ -305,6 +329,16 @@ class MapPaintTools:
             return False
         if ids is None:
             ids = self._selected_building_ids() or [b.id for b in prj.buildings]
+        asked = ("roofs", id(prj), tuple(ids), source, ground, repr(walls))
+
+        def laid() -> list:
+            return [m.id for m in prj.models if str(m.source).startswith(mapphoto.SOURCE_PREFIX)]
+
+        def ask_again(before=laid()):  # (a map a newer click laid on the ground meanwhile stays there)
+            if self.project is prj:
+                self.paint_roofs_from_map(ids, source, ground if laid() == before else False, done, note, walls)
+
+        again = asked, ask_again
         wanted, locked = {int(i) for i in ids}, prj.locked_items()[0]
         blds = [b for b in prj.buildings if b.id in wanted and b.id not in locked]
         if not blds:
@@ -832,14 +866,10 @@ class MapPaintTools:
                             self._map_material_thumb(fetched_photo)
                             self._apply_projected_to_targets(s, hb, hm, part_index=part_idx, all_parts=all_parts)
 
-                    try:
-                        self.set_map_paint_source(source)
-                        self.fetch_map_photo(fetch_bounds, source, _apply_fetched,
-                                             what=f"the {SOURCES[source]['name'].lower()} map for {m.name}")
-                    except (LocationError, ValueError) as e:
-                        self.error(str(e))
-                        return False
-                    return True
+                    self.set_map_paint_source(source)
+                    return self._with_map_photo(fetch_bounds, source, _apply_fetched,
+                                                f"the {SOURCES[source]['name'].lower()} map for {m.name}",
+                                                ("models", tuple(hb), tuple(hm), part_idx, all_parts))
                 # No online location: fall back to any local GeoTIFF / ground photo in the scene
                 grounds = mtc.find_ground_map_models(prj)
                 if grounds:
@@ -861,6 +891,8 @@ class MapPaintTools:
             ids = sorted(hb) or ids
             mids_in_group = [i for i in sorted(hm) if not mtc.is_ground_map_model(prj.model(i))]
         walls = self._walls_clicked(hit, ids)
+        if walls:  # (what has its own material keeps it, a 3D model as a wall)
+            mids_in_group = self._mpc_plain_models(mids_in_group)
         note = "" if hit["normal"][2] > 0.5 else " (a photo from above shows roofs, so the roof took it)"
 
         if walls and not any(walls.values()) and not mids_in_group:
@@ -1192,17 +1224,8 @@ class MapPaintTools:
                 self._map_material_thumb(photo)
                 self._apply_projected_to_targets(sample, bids, mids)
 
-            photo = self._photo_at_hand(source, bounds)
-            if photo is not None:
-                _apply_online(photo)
-                return True
-            try:
-                self.fetch_map_photo(bounds, source, _apply_online,
-                                     what=f"the {SOURCES[source]['name'].lower()} map")
-            except (LocationError, ValueError) as e:
-                self.error(str(e))
-                return False
-            return True
+            return self._with_map_photo(bounds, source, _apply_online, f"the {SOURCES[source]['name'].lower()} map",
+                                        ("match", tuple(bids), tuple(mids)))
 
         self.error("No GeoTIFF / ground photo or map location found. Drop a GeoTIFF onto the 3D view, or set a "
                    "Location on Earth first.")

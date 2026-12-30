@@ -378,8 +378,8 @@ class PaintTexturesPart:
             ok = self.take_map_piece(piece)
         elif sample.is_projected and hasattr(self, "_activate_copied_sample"):
             self._activate_copied_sample(sample, sync_bucket=True)
-            self.statusBar().showMessage(f"Painting with {sample.label}: click a roof or a 3D model to put the map "
-                                         "on it")
+            self.statusBar().showMessage(f"Painting with {sample.label}: click a wall, a roof or a 3D model to put "
+                                         "the map on it")
             ok = True
         else:
             self._paint_projected_active = False

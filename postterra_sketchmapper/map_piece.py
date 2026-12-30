@@ -312,18 +312,20 @@ def _sample_points(sample, wx: np.ndarray, wy: np.ndarray, outside) -> np.ndarra
     return np.ascontiguousarray(out)
 
 
-def piece_for_face(project, bid: int, keys, sample, *, max_px: int = MAX_PX) -> MapPiece:
+def piece_for_face(project, bid: int, keys, sample, *, max_px: int = MAX_PX, walls: dict | None = None) -> MapPiece:
     """The map *sample* of the place of roof faces *keys* of building *bid*, seen straight from above, cut to the
     faces' box in the building's own frame (as paste_on_face fits it), so pasted it shows what lies under the roof.
     A wall (the owner, 18 December: "paste the texture on the side faces") takes the photo of its building's place,
-    the same picture as its roof, stretched over the wall."""
+    the same picture as its roof, stretched over the wall. *walls*: a dict kept from call to call, so that all walls
+    of a building share one picture."""
     T = face_triangles(project, bid, keys)
     if not len(T):
         raise ValueError("That face isn't there any more: click it again.")
-    if not _faces_up(T):
+    wall = not _faces_up(T)
+    if wall:
+        if walls is not None and int(bid) in walls:
+            return walls[int(bid)]
         T = _place_triangles(project, bid)
-        if not len(T):
-            raise ValueError("That building has no roof to take the map's place from.")
     st = _local_st(project, T, np.full(len(T), int(bid)))
     s0, t0 = st.min(axis=0)
     s1, t1 = st.max(axis=0)
@@ -345,8 +347,11 @@ def piece_for_face(project, bid: int, keys, sample, *, max_px: int = MAX_PX) -> 
     img = _sample_points(sample, wx, wy, mtc.plain_colour(project, "roof"))
     if img is None:
         raise ValueError("There is no map there to copy.")
-    return MapPiece(img, (float(wx.min()), float(wy.min()), float(wx.max()), float(wy.max())),
-                    sample.label + OF_ITS_PLACE, sample.label, cut=place_of(sample, fr))
+    piece = MapPiece(img, (float(wx.min()), float(wy.min()), float(wx.max()), float(wy.max())),
+                     sample.label + OF_ITS_PLACE, sample.label, cut=place_of(sample, fr))
+    if wall and walls is not None:
+        walls[int(bid)] = piece
+    return piece
 
 
 def _faces_up(T: np.ndarray) -> bool:
@@ -358,7 +363,7 @@ def _faces_up(T: np.ndarray) -> bool:
 
 def _place_triangles(project, bid: int) -> np.ndarray:
     """The triangles that cover building *bid*'s place seen from above: its roof faces (else every face that is not
-    a wall)."""
+    a wall; with walls only, the box they stand in)."""
     keys = list(project.building_face_keys(int(bid)))
     for want in (["roof"], ["roof", "floor"]):
         T = face_triangles(project, bid, [fk for fk, kind in keys if kind in want])
@@ -367,7 +372,9 @@ def _place_triangles(project, bid: int) -> np.ndarray:
             up = np.abs(n[:, 2]) >= WALL_LIMIT * np.linalg.norm(n, axis=1)
             if up.any():
                 return T[up]
-    return np.zeros((0, 3, 3))
+    P = face_triangles(project, bid, [fk for fk, _kind in keys]).reshape(-1, 3)
+    x0, y0, x1, y1 = mtc.not_a_line((*P[:, :2].min(axis=0), *P[:, :2].max(axis=0)))
+    return np.array([[(x0, y0, 0.0), (x1, y0, 0.0), (x1, y1, 0.0)], [(x0, y0, 0.0), (x1, y1, 0.0), (x0, y1, 0.0)]])
 
 
 # --------------------------------------------------------------------------- paste on a face
@@ -413,9 +420,10 @@ def frame_to_face(project, bid: int, keys, to_st) -> np.ndarray | None:
 
 
 def paste_on_face(project, bid: int, face_key: str, piece, name: str | None = None, *, checkpoint: bool = True,
-                  include_merged: bool = True):
+                  include_merged: bool = True, walls: dict | None = None):
     """Lay *piece* (a MapPiece, or a picture) over the face *face_key* of building *bid*, fitted to it and glued to
-    the building: moving, turning or copying the building keeps it. One undo step. Returns the SurfaceTexture."""
+    the building: moving, turning or copying the building keeps it. One undo step. Returns the SurfaceTexture.
+    *walls*: see piece_for_face."""
     bid = int(bid)
     b = project.building(bid)
     if b is None:
@@ -424,7 +432,7 @@ def paste_on_face(project, bid: int, face_key: str, piece, name: str | None = No
         raise ValueError("That building is locked: unlock it to paste on it.")
     keys = project.merged_face_keys(bid, str(face_key)) if include_merged else [str(face_key)]
     if isinstance(piece, MapPiece) and piece.place is not None:  # the map itself: this roof's own place
-        piece = piece_for_face(project, bid, keys, piece.place)
+        piece = piece_for_face(project, bid, keys, piece.place, walls=walls)
     image = piece.image if isinstance(piece, MapPiece) else np.asarray(piece)
     label = name or (piece.name if isinstance(piece, MapPiece) else NAME)
     fit = fit_on(project, bid, keys)

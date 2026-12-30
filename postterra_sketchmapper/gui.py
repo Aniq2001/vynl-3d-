@@ -7547,11 +7547,18 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         if self.project.target_mesh() is None:
             return self.error("Build the 3D model first (Buildings step → Build 3D blocks).")
         name = self.t_source.currentText()
-        if name in MAP_MATERIALS:  # the map's photo goes on the roofs (a photo from above shows no walls)
+        if name in MAP_MATERIALS:  # the map's photo: each roof its own place, each wall that of its building
             ids = self._material_targets()
-            if ids is not False:
-                self.paint_roofs_from_map(ids if ids is not None else [b.id for b in self.project.buildings],
-                                          MAP_MATERIALS[name], ground=False)
+            if ids is False:
+                return
+            prj, source, where = self.project, MAP_MATERIALS[name], self.t_target.currentData()
+            ids = ids if ids is not None else [b.id for b in prj.buildings]
+            walls = {i: [fk for fk, kind in prj.building_face_keys(i) if kind == "walls"] for i in ids}
+            if where == "walls":
+                self.paint_walls_from_map(walls, source)
+            else:  # the walls after the roofs, in the same undo step
+                self.paint_roofs_from_map(ids, source, ground=False, done=None if where == "roof" else lambda _r:
+                                          self.paint_walls_from_map(walls, source, checkpoint=False))
             return
         if name in PRESETS:
             img = preset_texture(name)[0]

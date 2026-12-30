@@ -628,7 +628,70 @@ def _model_xy_bounds(model, indices: list[int] | None = None) -> tuple[float, fl
     return (x0, y0, x1, y1)
 
 
+def not_a_line(bounds) -> tuple:
+    """Plan box *bounds*; that of a wall standing alone, which has no width seen from above, grown to a square."""
+    x0, y0, x1, y1 = (float(v) for v in bounds)
+    w, h = x1 - x0, y1 - y0
+    if w < 0.05 * h:
+        x0, x1 = (x0 + x1 - h) / 2.0, (x0 + x1 + h) / 2.0
+    elif h < 0.05 * w:
+        y0, y1 = (y0 + y1 - w) / 2.0, (y0 + y1 + w) / 2.0
+    return x0, y0, x1, y1
+
+
+def _standing(W: np.ndarray, F: np.ndarray) -> tuple:
+    """(those that stand up as a wall does, those of them that look east or west rather than north or south): two
+    masks over the triangles *F* of the world points *W*."""
+    from .map_piece import WALL_LIMIT
+
+    if not len(F):
+        return np.zeros(0, bool), np.zeros(0, bool)
+    T = W[F]
+    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    size = np.linalg.norm(n, axis=1)
+    n = np.abs(n)
+    wall = n[:, 2] <= WALL_LIMIT * size  # (a triangle without any size goes with the walls)
+    return wall, wall & (n[:, 0] > n[:, 1] + 1e-3 * size)  # (a wall at 45 degrees: all of it the same way)
+
+
+def _photo_on_part(part, W: np.ndarray, box, low: float, high: float) -> tuple:
+    """(vertices, faces, uv) of model *part* (its points in the world: *W*) under a photo of plan box *box*: what looks
+    up shows what lies under it. A wall would show stripes so: it takes the whole photo, as a building's wall does
+    (map_piece.piece_for_face), along it and from *low* up to *high*. The same triangles; the points on the edge of a
+    wall are there twice."""
+    V, F = part.vertices, np.asarray(part.faces, np.int64)
+    x0, y0, x1, y1 = box
+    u = np.clip((W[:, 0] - x0) / max(x1 - x0, 1e-9), 0.0, 1.0)
+    v = np.clip((W[:, 1] - y0) / max(y1 - y0, 1e-9), 0.0, 1.0)
+    wall, side = _standing(W, F)
+    if not wall.any():
+        return V, part.faces, np.column_stack([u, v])
+    up = np.clip((W[:, 2] - low) / max(high - low, 1e-9), 0.0, 1.0)
+    points, uvs, faces, n = [], [], np.empty_like(F), 0
+    for mask, uv in ((~wall, (u, v)), (wall & ~side, (u, up)), (side, (v, up))):
+        used, at = np.unique(F[mask], return_inverse=True)
+        faces[mask] = at.reshape(-1, 3) + n
+        points.append(np.asarray(V)[used])
+        uvs.append(np.column_stack(uv)[used])
+        n += len(used)
+    return np.concatenate(points), faces, np.ascontiguousarray(np.concatenate(uvs), dtype=np.float64)
+
+
 # --------------------------------------------------------------------------- apply to buildings & models
+def surface_of(sample: MapTextureSample):
+    """The SurfaceTexture a copied material or colour gives a building's face; None when there is nothing in it."""
+    from .project import SurfaceTexture
+
+    if sample.kind == "material" and sample.image is not None:
+        return SurfaceTexture(_to_rgb_uint8(sample.image), max(float(sample.tile[0]), 1e-3),
+                              max(float(sample.tile[1]), 1e-3), sample.label or "Sampled")
+    if sample.color is not None:
+        rgb = tuple(int(c) for c in sample.color[:3])
+        return SurfaceTexture(np.full((8, 8, 3), rgb, dtype=np.uint8), 1.0, 1.0,
+                              sample.label or ("Colour #%02x%02x%02x" % rgb))
+    return None
+
+
 def apply_sample_to_building(
     project,
     bid: int,
@@ -690,17 +753,10 @@ def apply_sample_to_building(
             else (sample.label or "Projected map")
         )
         tex = SurfaceTexture(rolled, float(w), float(h), tex_name)
-    elif sample.kind == "material" and sample.image is not None:
-        img = _to_rgb_uint8(sample.image)
-        tw = max(float(sample.tile[0]), 1e-3)
-        th = max(float(sample.tile[1]), 1e-3)
-        tex = SurfaceTexture(img, tw, th, sample.label or "Sampled")
-    elif sample.color is not None:
-        rgb = tuple(int(c) for c in sample.color[:3])
-        swatch = np.full((8, 8, 3), rgb, dtype=np.uint8)
-        tex = SurfaceTexture(swatch, 1.0, 1.0, sample.label or ("Colour #%02x%02x%02x" % rgb))
     else:
-        return False
+        tex = surface_of(sample)
+        if tex is None:
+            return False
 
     if checkpoint:
         project.checkpoint()
@@ -746,7 +802,8 @@ def apply_sample_to_model(
       part(s), crops the exact projected pixels via ``project_crop_for_bounds``, assigns planar
       top-down world-aligned UVs ``u = (wx - x0)/(x1 - x0)``, ``v = (wy - y0)/(y1 - y0)``
       matching SketchMapper/VTK's UV convention, and clears ``model.color = None`` so the
-      projected texture renders cleanly.
+      projected texture renders cleanly. Walls take the whole crop (``_photo_on_part``); parts that
+      are walls only take the photo of the whole model's place.
     - For ``sample.kind == "material"``: applies tiled/fitted UVs + image via ``design_materials.painted``.
     - For ``sample.kind == "color"``: applies solid colour to target part(s).
 
@@ -773,23 +830,19 @@ def apply_sample_to_model(
         bounds = _model_xy_bounds(m, indices)
         if bounds is None:
             return False
+        world = {i: np.asarray(wparts[i][1], dtype=np.float64) for i in indices if len(wparts[i][1])}
+        if all(_standing(W, np.asarray(m.parts[i].faces, np.int64))[0].all() for i, W in world.items()):
+            bounds = not_a_line(_model_xy_bounds(m))
+        low, high = min(W[:, 2].min() for W in world.values()), max(W[:, 2].max() for W in world.values())
         crop = project_crop_for_bounds(sample, bounds, max_px=max_px)
         if crop is None:
             return False
-        x0, y0, x1, y1 = bounds
-        dx = max(x1 - x0, 1e-9)
-        dy = max(y1 - y0, 1e-9)
         mean_rgb = _mean_rgb(crop)
 
         base = list(m.parts) if m.color is None else [dm.painted(p, colour=m.color, remember=True) for p in m.parts]
-        for i in indices:
-            Vw = np.asarray(wparts[i][1], dtype=np.float64)
-            if len(Vw) == 0:
-                continue
-            u = np.clip((Vw[:, 0] - x0) / dx, 0.0, 1.0)
-            v = np.clip((Vw[:, 1] - y0) / dy, 0.0, 1.0)
-            uv = np.ascontiguousarray(np.column_stack([u, v]), dtype=np.float64)
-            base[i] = dm.remembered(replace(base[i], uv=uv, image=crop, color=mean_rgb), base[i])
+        for i, W in world.items():
+            V, F, uv = _photo_on_part(base[i], W, bounds, low, high)
+            base[i] = dm.remembered(replace(base[i], vertices=V, faces=F, uv=uv, image=crop, color=mean_rgb), base[i])
 
         if checkpoint:
             project.checkpoint()

@@ -298,7 +298,7 @@ On a short screen (1366 x 768, or a laptop scaled to 125 % or more) the rail's b
 | **Measure** | T | Click two points for the distance (Show ▾ → *Clear measurements*). |
 | **Text** | X | Click a wall, roof or the ground and type a label; it stays in the project. |
 | **Section** | Y | Click a wall or roof to cut the model open there (the cut faces into the building); drag to move the cut. ☰ View → *Section plane* shows or hides the cut and the plane, or removes it. |
-| **Paint** | B | Click a wall or roof (that building gets the material), or a model (the part you click takes the material; **Shift+click**: on every copy). **Alt+click** takes the material of what you click, copying a real photo texture (SketchUp's Sample Paint). With the **Satellite photo** or **Street map** material a roof takes the map's picture of its place (see *Roofs from the map*). |
+| **Paint** | B | Click a wall or roof (that building gets the material), or a model (the part you click takes the material; **Shift+click**: on every copy). **Alt+click** takes the material of what you click, copying a real photo texture (SketchUp's Sample Paint). With the **Satellite photo** or **Street map** material a roof or a wall takes the map's picture of its place (see *Roofs from the map*). |
 | **Place sticker** | D | Click a wall or roof to place the sticker chosen in the library. |
 | **Move sticker** | J | Drag a sticker along the walls, or click where the selected sticker should go. |
 | **Sun** | | At the bottom of the rail: sunlight and shadows, with date, time and latitude in the right panel. |
@@ -1182,10 +1182,16 @@ it that lies under it, seen from straight above (SketchUp's projected texture), 
 around them, in a drawing turned on the map too.
 
 * **Paint Bucket**: pick *Satellite photo* or *Street map* in the Materials panel (or the Surface material list) and
-  click a building: its roof takes the photo under it. A click on a wall paints the roof too (a photo from above
-  shows no walls), and a group takes it on every roof. Ctrl+Z takes it back.
+  click a building's roof: it takes the photo under it. A wall you click takes the photo of its building's place,
+  laid over that wall (right-click › Texture › *Position (4 Pins)* moves, scales and turns it there), and a 3D model
+  shows it on top and on its sides. A group takes it on every roof, or on every wall when you click a wall. Ctrl+Z
+  takes it back. In *Surface material*, *Surface: Walls* (or *Walls + roof*) and *Apply* does it for whole buildings.
+* **Paste Texture** (Ctrl+Shift+V) puts what you copied (the map, a brick, a colour) on what you point at: a wall, or
+  the roof. With buildings selected, all their walls take it when you point at a wall of one of them, else all their
+  roofs.
 * **Alt+click** (Sample Paint, as in SketchUp) takes the material of what you click: a wall's brick, a roof's
-  picture, a model's colour. Alt+click the map on the ground to take the map photo, then click roofs.
+  picture, a model's colour. Alt+click the map on the ground to take the map photo, then click roofs
+  and walls.
 * **Roofs from the map** (Materials panel → *Paint roofs*, ☰ Tools → *Roofs from the map*, or type `MAPROOFS`,
   `MR`) does it all at once: every roof (the selected buildings, else all) gets the photo, and with *Lay the map on
   the ground too* a flat picture of the map is laid under the site (25 m round it, on its own *Map photo* layer, 1 cm

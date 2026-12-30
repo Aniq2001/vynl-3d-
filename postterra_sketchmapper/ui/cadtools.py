@@ -1846,7 +1846,7 @@ class CadTools:
     def _cmd_pastetex(self, arg: str = ""):
         """Paste the copied texture (projected map or material) onto the selected buildings and/or 3D models."""
         surf = str(arg or "").strip().lower()
-        surface = surf if surf in ("roof", "wall", "walls", "floor", "all") else "roof"
+        surface = surf if surf in ("roof", "wall", "walls", "floor", "all") else None
         self.paste_texture_to_selection(surface=surface)
 
     def _cmd_maptex(self, arg: str = ""):

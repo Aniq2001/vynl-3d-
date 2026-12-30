@@ -355,18 +355,20 @@ MANUAL_SECTIONS: list[tuple[str, str, str, list[dict[str, Any]]]] = [
                 "badge": "MAP TEXTURES",
                 "intro": (
                     "Project real aerial photography from any imported GeoTIFF, ground photo, or online map plate "
-                    "directly onto building roofs and 3D models—100% offline for local imagery!"
+                    "directly onto building roofs, walls and 3D models—100% offline for local imagery!"
                 ),
                 "items": [
                     "<b>Step 1 — Sample Map or Face</b>: Press [[B]] (Paint Bucket) and [[Alt+Click]] on ANY GeoTIFF "
                     "ground photo, aerial plate, or building/model face (works even when the ground photo is locked!). "
                     "Or click <b>Copy from Map / Face</b> in the Materials panel to toggle Eyedropper pick mode.",
-                    "<b>Step 2 — Paint Roofs &amp; 3D Models</b>: Click ANY building roof OR ANY 3D model to project "
-                    "exact world-aligned map pixels straight onto it. Hold [[Shift]] on multi-part 3D models to paint "
-                    "the whole model at once.",
+                    "<b>Step 2 — Paint Roofs, Walls &amp; 3D Models</b>: Click ANY building roof OR ANY 3D model to "
+                    "project exact world-aligned map pixels straight onto it. A wall you click takes the photo of its "
+                    "building's place: move and scale it there with <b>Texture › Position (4 Pins)</b>. Hold "
+                    "[[Shift]] on multi-part 3D models to paint the whole model at once.",
                     "<b>Instant Keyboard Shortcuts</b>: Press [[Ctrl+Shift+C]] (<code>COPYTEX</code>) to copy texture "
                     "from the selected map/face, and [[Ctrl+Shift+V]] (<code>PASTETEX</code>) to paste it onto all "
-                    "selected buildings &amp; 3D models in one undo step.",
+                    "selected buildings &amp; 3D models in one undo step: on their walls when you point at a wall, "
+                    "else on their roofs. With nothing selected, the wall or roof you point at takes it.",
                     "<b>1-Click Auto Retexture</b>: Click <b>Retexture from Map</b> (<code>MAPTEX</code>) to "
                     "automatically find the underlying GeoTIFF/map plate and project it onto your selection, or run "
                     "<code>MAPROOFS</code> to paint every building roof from the map.",
@@ -687,7 +689,8 @@ SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
             ("B", "Paint Bucket", "Activate Paint tool to apply materials or projected map textures"),
             ("Alt+Click", "Sample / Eyedropper", "Sample ANY GeoTIFF ground photo, map plate (even locked), or face material"),
             ("Ctrl+Shift+C", "Copy Texture", "Copy projected map texture or material from selection (or toggle Eyedropper)"),
-            ("Ctrl+Shift+V", "Paste Texture", "Paste copied projected map texture onto all selected buildings & 3D models"),
+            ("Ctrl+Shift+V", "Paste Texture", "Paste the copied texture on what you point at: a wall (all walls of the "
+             "selected buildings), else the roofs · selected 3D models take it too"),
             ("Shift+Click (Paint)", "Paint Whole Model", "Apply sampled texture/material to all parts of a 3D model at once"),
             ("POSTEX / TEXPOS", "4-Pin Texture Positioner", "Right-click › Texture › Position (4 Pins): Red Move, Green Scale/Rotate, Blue Shear, Yellow Distort (Shift = Free Pins, R = Reset, Enter = Done)"),
             ("IMPORTIMG / PLACEIMG", "Import Image on Face", "File › Import Image on Face…: 2-click on-face image placement (Ctrl = By Center, Shift = Non-Uniform, Double-click = Drop)"),

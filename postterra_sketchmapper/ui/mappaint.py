@@ -365,6 +365,44 @@ class MapPaintTools:
             return False
         return True
 
+    def paint_walls_from_map(self, faces: dict, source: str | None = None, checkpoint: bool = True) -> bool:
+        """The map's photo on the building walls *faces* {building id: [face keys]}: each takes the photo of its
+        building's place and keeps it (map_piece.py). It comes from where the roofs' does (paint_roofs_from_map): a
+        GeoTIFF or ground photo of the design that lies there, else the map *source*. One undo step (of the caller's,
+        without *checkpoint*). True when it started: the tiles may still be coming."""
+        prj = self.project
+        here = {b.id: b for b in prj.buildings if faces.get(b.id) and self._editable(b.id)}
+        if not here:
+            self.error("Those buildings are on a locked layer: unlock it to paint their walls.")
+            return False
+        faces = {i: list(faces[i]) for i in here}
+        boxes = np.array([mtc._building_roof_bounds(b) for b in here.values()], float)
+        bounds = (*boxes[:, :2].min(axis=0), *boxes[:, 2:].max(axis=0))
+
+        def paint(sample):
+            return sample is not None and self.paste_place_on(faces, sample, checkpoint=checkpoint)
+
+        if source != "streets" or not prj.location.is_set:
+            near = [s for s in (mtc.sample_from_ground_model(m) for m in mtc.find_map_models(prj)
+                                if mtc.is_local_geotiff_model(m)) if s is not None and s.overlap_area(bounds) > 0.0]
+            if near:
+                return paint(mtc._best_sample_for_bounds(near, bounds))
+        source = source if source in SOURCES else self.map_paint_source()
+        photo = self._photo_at_hand(source, bounds)
+        if photo is not None:
+            return paint(mtc.sample_from_map_photo(photo))
+        if not prj.location.is_set:
+            self.error(NEED_PLACE)
+            return False
+        try:
+            self.fetch_map_photo(mapphoto.site_bounds([b.polygon for b in here.values()], mapphoto.EDGE), source,
+                                 lambda got: paint(mtc.sample_from_map_photo(got)),
+                                 what=f"the {SOURCES[source]['name'].lower()} map for the walls")
+        except (LocationError, ValueError) as e:
+            self.error(str(e))
+            return False
+        return True
+
     def _cmd_maproofs(self):
         self.paint_roofs_from_map()
 
@@ -506,7 +544,7 @@ class MapPaintTools:
             note = getattr(self, "mat_note", None)
             if note is not None:
                 note.setText(
-                    f"Projected map from {sample.label} · click any building roof or 3D model to paste "
+                    f"Projected map from {sample.label} · click any wall, roof or 3D model to paste "
                     "(Ctrl+Shift+V pastes to selection)."
                 )
         else:
@@ -595,6 +633,27 @@ class MapPaintTools:
             self.cmd_bar.log(msg)
         return True
 
+    def _wall_hit(self, hit):
+        """The key of the building wall *hit* is on (a _model_hit result), else None."""
+        if hit is None or hit.get("mid") is not None or hit.get("bid") is None:
+            return None
+        prj, bid = self.project, int(hit["bid"])
+        fk = hit.get("face_key") or prj.face_key_at(bid, hit["pos"], hit["normal"],
+                                                    roof_part=bool(hit.get("roof", False)))
+        return fk if fk and prj._face_key_kind(bid, fk) == "walls" else None
+
+    def _walls_clicked(self, hit, ids) -> dict:
+        """{building id: [wall faces]} a map goes on after a click on a wall: that wall; in a closed group (its
+        buildings: *ids*) every wall with no paint of its own. {} when the click is not on a wall."""
+        fk = self._wall_hit(hit)
+        if fk is None:
+            return {}
+        if not self._ig_closed_target(hit):
+            return {int(hit["bid"]): [fk]}
+        prj = self.project
+        return {int(b): [k for k, kind in prj.building_face_keys(int(b))
+                         if kind == "walls" and k not in prj.building_face_textures.get(int(b), {})] for b in ids}
+
     def _paint_click_on_photo(self, m, hit) -> bool:
         """A click on a photo with Paint is never nothing. Right after roofs took this photo, they take the part of it
         around the spot clicked (the photo's own roof, when the drawn building stands beside it: a user's video of
@@ -635,7 +694,7 @@ class MapPaintTools:
         if sample is None and source is None:
             return False
         if hit is None:
-            self._hint("Click a building roof or 3D model to project the map texture onto it")
+            self._hint("Click a wall, a roof or a 3D model to put the map texture on it")
             return False
 
         prj = self.project
@@ -716,7 +775,7 @@ class MapPaintTools:
 
         bid = hit.get("bid")
         if bid is None:
-            self._hint("Click a building roof or 3D model to project the map texture onto it")
+            self._hint("Click a wall, a roof or a 3D model to put the map texture on it")
             return False
         ids = [bid]
         mids_in_group = []
@@ -724,6 +783,7 @@ class MapPaintTools:
             hb, hm = self._hit_items(bid, None)
             ids = sorted(hb) or ids
             mids_in_group = [i for i in sorted(hm) if not mtc.is_ground_map_model(prj.model(i))]
+        walls = self._walls_clicked(hit, ids)
         note = "" if hit["normal"][2] > 0.5 else " (a photo from above shows roofs, so the roof took it)"
 
         if sample is not None and sample.is_projected:
@@ -737,10 +797,14 @@ class MapPaintTools:
                 b_bounds = (min(xs0), min(ys0), max(xs1), max(ys1))
             is_online_source = source is not None and sample.source_key == source and source in SOURCES
             if not is_online_source or (b_bounds is not None and sample.covers_xy(b_bounds)) or not prj.location.is_set:
+                if walls:
+                    return self.paste_place_on(walls, sample, mids_in_group)
                 return self._apply_projected_to_targets(sample, ids, mids_in_group, note=note)
 
         if source is not None:
             self.set_map_paint_source(source)
+            if walls:
+                return self.paint_walls_from_map(walls, source)
             return self.paint_roofs_from_map(ids, source, ground=False, note=note)
         return False
 
@@ -774,7 +838,7 @@ class MapPaintTools:
                 sample = mtc.sample_from_ground_model(m)
                 if sample is not None:
                     self._activate_copied_sample(sample, sync_bucket=True)
-                    msg = (f"Copied projected map texture from {sample.label} · click any building roof or 3D model "
+                    msg = (f"Copied projected map texture from {sample.label} · click any wall, roof or 3D model "
                            "to paste it (Ctrl+Shift+V pastes to selection)")
                     self.statusBar().showMessage(msg)
                     if hasattr(self, "cmd_bar"):
@@ -857,7 +921,7 @@ class MapPaintTools:
                 if sample is not None:
                     self._sample_pick_mode = False
                     self._activate_copied_sample(sample, sync_bucket=True)
-                    msg = (f"Copied projected map texture from {sample.label} · click any building roof or 3D model "
+                    msg = (f"Copied projected map texture from {sample.label} · click any wall, roof or 3D model "
                            "to paste it (Ctrl+Shift+V pastes to selection)")
                     self.statusBar().showMessage(msg)
                     if hasattr(self, "cmd_bar"):
@@ -915,7 +979,7 @@ class MapPaintTools:
             if sample is not None:
                 self._sample_pick_mode = False
                 self._activate_copied_sample(sample, sync_bucket=True)
-                msg = (f"Copied projected map texture from {sample.label} · click any building roof or 3D model "
+                msg = (f"Copied projected map texture from {sample.label} · click any wall, roof or 3D model "
                        "to paste it (Ctrl+Shift+V pastes to selection)")
                 self.statusBar().showMessage(msg)
                 if hasattr(self, "cmd_bar"):
@@ -1146,8 +1210,8 @@ class MapPaintTools:
         for key, name in mapphoto.NAMES.items():
             it = QtWidgets.QListWidgetItem(thumb_icon(mapphoto.thumbnail(key), 56), name)
             it.setData(Qt.UserRole, name)
-            it.setToolTip(f"The {SOURCES[key]['name'].lower()} map of the place: click a building roof or 3D model "
-                          "to project the map picture under it")
+            it.setToolTip(f"The {SOURCES[key]['name'].lower()} map of the place: click a wall, a roof or a 3D model "
+                          "to put the map picture of its place on it")
             mat_list.addItem(it)
 
     def _map_material_thumb_image(self, material_name: str, image: np.ndarray) -> None:
@@ -1185,7 +1249,7 @@ class MapPaintTools:
                 if sample.is_projected:
                     label.setText(f"Copied map: {sample.label} (Projected)")
                     label.setToolTip(
-                        f"Projected map texture from '{sample.label}' · click any building roof or 3D model, "
+                        f"Projected map texture from '{sample.label}' · click any wall, roof or 3D model, "
                         "or click Paste to Selected (Ctrl+Shift+V)"
                     )
                 else:
@@ -1250,8 +1314,8 @@ class MapPaintTools:
         self.paste_tex_btn = QtWidgets.QPushButton("Paste to Selected")
         self.paste_tex_btn.setObjectName("PasteTexBtn")
         self.paste_tex_btn.setToolTip(
-            "Paste the copied projected map or material onto all selected buildings and 3D models in one undo step "
-            "(Ctrl+Shift+V)."
+            "Paste the copied projected map or material onto the roofs of all selected buildings and onto the selected "
+            "3D models in one undo step. For walls: point at a wall and press Ctrl+Shift+V, or click it with Paint."
         )
         self.paste_tex_btn.clicked.connect(lambda: self.paste_texture_to_selection())
         btn_row.addWidget(self.paste_tex_btn)

@@ -23,6 +23,7 @@ from .. import group_tags
 from .. import line_erase
 from .. import opening_fit
 from .. import overlap
+from .. import rectdraw as rd
 from ..cad import CadInputError
 from ..other_models import EXTS as OWN_EXTS
 from ..other_models import IFC_EXTS, NO_UNIT
@@ -34,6 +35,7 @@ TOGGLES = (("SNAP", "F9", "Snap to the grid step and to corners"), ("GRID", "F7"
            ("AXIS", "F6", "Snap lines onto the red, green and blue axes (the arrow keys still hold one)"))
 SNAP_COLOUR = "#22c55e"
 NEAR_GROUND = 1.0  # m: a dot on an edge this near the ground is where a shape drawn on the ground goes
+PULL_PX, HOLD_PX = 15, 20  # a line is pulled onto an axis or along an edge this near on the screen, and held to this
 TYPE_KEYS = set("0123456789@-.,<+/*")  # / and * start SketchUp's /5 and *5 arrays
 
 
@@ -970,6 +972,7 @@ class CadTools:
         self._axis_hit = None
         self._poly_closing = False
         lock = self._axis_lock_now(base) if base is not None and hasattr(self, "_axis_lock_now") else None
+        near = self._pull_near(screen) if base is not None else None
         infer_res = None
         is_rect_far = base is not None and getattr(self, "click_mode", None) == "rect" and not self.command_running
 
@@ -1050,6 +1053,7 @@ class CadTools:
                 allow_lock=(lock is None and not self.ortho_on),
                 allow_on_edge=(not self.ortho_on or base is None),
                 prev_dir=prev_dir,
+                near=near,
             )
             if infer_res is not None:
                 _cad_kind = {
@@ -1073,7 +1077,7 @@ class CadTools:
                 out = np.asarray(self._snap_xy(xy), float)
                 out = np.array(self._ortho_xy(base, out), float)
             elif base is not None and not is_rect_far:
-                out = self._along_axis(xy, base)
+                out = self._along_axis(xy, base, near)
             else:
                 out = np.asarray(self._snap_xy(xy), float)
         else:
@@ -1091,7 +1095,7 @@ class CadTools:
                 out = np.asarray(self._snap_xy(xy), float)
                 out = np.array(self._ortho_xy(base, out), float)  # along X or Y (turned axes: ui/rectaxes.py)
             elif base is not None and not is_rect_far:
-                out = self._along_axis(xy, base)  # SketchUp-style inference: nearly along X or Y snaps onto that axis
+                out = self._along_axis(xy, base, near)  # SketchUp-style: nearly along X or Y snaps onto that axis
                 # (never a Rectangle's far corner from its first: its diagonal is not meant to be on an axis, and a thin
                 # strip drawn out along X first would be flattened into a line)
             else:
@@ -1145,37 +1149,76 @@ class CadTools:
         b, p = np.asarray(base, float)[:2], np.asarray(xy, float)[:2]
         return (p[0], b[1]) if axis == "x" else (b[0], p[1])
 
-    def _along_axis(self, xy, base) -> np.ndarray:
+    def _pull_near(self, screen):
+        """How near a line the mouse at *screen* must be to be pulled onto it: near(the line's direction, metres from
+        it, px=PULL_PX) -> bool; None (no place on the screen): only the angle counts. The angle alone held a long line
+        from ever further away. With a grid step on it is at least three quarters of a step, so that a side drawn
+        nearly straight does not flip to the next grid line."""
+        if screen is None:
+            return None
+        x, y = screen
+        g = [self._ground_point(*p) for p in ((x, y), (x + 4, y), (x, y + 4))]
+        if any(p is None for p in g):
+            return None
+        a, b, c = (np.asarray(p, float)[:2] for p in g)
+        m = np.column_stack([b - a, c - a]) / 4.0  # metres on the ground a pixel to the side and a pixel down
+        det = abs(float(np.linalg.det(m)))
+        if not det > 1e-12:
+            return None
+        to_px, step = np.linalg.inv(m), 0.75 * self._snap_step()
+
+        def near(u, off, px=PULL_PX):
+            a_px = det * float(np.linalg.norm(to_px @ np.asarray(u, float)[:2]))  # metres a pixel square to the line
+            return off <= max(px * a_px, px / PULL_PX * step)
+        return near
+
+    def _along_axis(self, xy, base, near=None) -> np.ndarray:
         """The next point from *base* with the mouse at *xy*: straight along X or Y when the hand is nearly so, else
         on the snap grid. The lock is judged where the hand is, before the grid (rounded first, a side drawn nearly
-        straight flipped between straight and a whole 0.5 m step off), and it holds until the hand is twice as far
-        off (at its edge the smallest wobble flipped it on and off). Only the free coordinate goes on the grid.
-        AXIS (F6) off: never pulled straight, only on the snap grid."""
-        if not getattr(self, "axis_snap_on", True):
-            self._axis_hit = self._axis_held = None
-            return np.asarray(self._snap_xy(xy), float)
-        if hasattr(self, "axes_turned") and self.axes_turned():  # turned drawing axes (ui/rectaxes.py)
-            return self._turned_along_axis(xy, base)
-        b = np.asarray(base, float)[:2]
-        raw = np.asarray(xy, float)[:2]
-        held = getattr(self, "_axis_held", None)
-        held = held[1] if held is not None and np.allclose(held[0], b) else None
+        straight flipped between straight and a whole 0.5 m step off), and it holds until the hand is a good deal
+        further off (at its edge the smallest wobble flipped it on and off). *near*: _pull_near. On a ground photo the
+        axes are those of the building on it (ui/map_axes_part.py). AXIS (F6) off: never pulled straight, only on the
+        snap grid."""
+        b, raw = np.asarray(base, float)[:2], np.asarray(xy, float)[:2]
         axis = None
-        if held is not None:
-            _p, axis = cad.axis_lock(tuple(b), tuple(raw), tolerance_deg=2 * cad.AXIS_LOCK_DEG)
-            axis = axis if axis == held else None
-        if axis is None:
-            _p, axis = cad.axis_lock(tuple(b), tuple(raw))
-        step = self._snap_step()
-        if axis == "x":
-            out = np.array((round(raw[0] / step) * step if step else raw[0], b[1]), float)
-        elif axis == "y":
-            out = np.array((b[0], round(raw[1] / step) * step if step else raw[1]), float)
-        else:
-            out = np.asarray(self._snap_xy(raw), float)
+        if getattr(self, "axis_snap_on", True):
+            for angle, origin in self._pull_axes(b):
+                out, axis = self._on_near_axis(raw, b, angle, origin, near)
+                if axis is not None:
+                    break
         self._axis_hit = axis
         self._axis_held = (b, axis) if axis else None
-        return out
+        return np.asarray(self._snap_xy(raw) if axis is None else out, float)
+
+    def _pull_axes(self, b) -> list:
+        """The axes that pull a line from *b*: [(the angle they are turned by, where the grid steps on them start)]."""
+        if hasattr(self, "axes_turned") and self.axes_turned():  # turned drawing axes (ui/rectaxes.py)
+            return [self.draw_axes()]
+        plain = (0.0, (0.0, 0.0))
+        angle = self._infer_axes_angle() if hasattr(self, "_infer_axes_angle") else 0.0
+        if abs(angle) < 1e-9:
+            return [plain]
+        # along the building on the map; north and east only when they are clearly something else, or the line was
+        # pulled two ways at once and hardly free between them
+        return [(angle, b)] + ([plain] if abs(rd.fold90(angle)) >= 10.0 else [])
+
+    def _on_near_axis(self, raw, b, angle, origin, near) -> tuple:
+        """(the point, "x" / "y") on the red or green axis from *b* (the axes turned by *angle*) when the mouse at *raw*
+        is near it, else (None, None)."""
+        bl, rl = rd.to_axes(b, angle, origin), rd.to_axes(raw, angle, origin)
+        held = getattr(self, "_axis_held", None)
+        held = held[1] if held is not None and np.allclose(held[0], b) else None
+        for deg, px in ((2 * cad.AXIS_LOCK_DEG, HOLD_PX), (cad.AXIS_LOCK_DEG, PULL_PX)):
+            _p, axis = cad.axis_lock(tuple(bl), tuple(rl), tolerance_deg=deg)
+            if axis is None or (px == HOLD_PX and axis != held):
+                continue
+            i = "xy".index(axis)
+            if near is not None and not near(rd.axis_dirs(angle)[i], abs(float(rl[1 - i] - bl[1 - i])), px):
+                continue
+            step, on = self._snap_step(), np.array(bl, float)
+            on[i] = round(rl[i] / step) * step if step else rl[i]
+            return rd.from_axes(on, angle, origin), axis
+        return None, None
 
     def _pick_tolerance(self, screen, pixels=10) -> float:
         if screen is None:

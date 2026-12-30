@@ -159,11 +159,12 @@ def nearby_edges(segments, points, reach: float, limit: int = 12) -> np.ndarray:
     return seg[keep]
 
 
-def infer_direction(base, point, edges=(), axes: float = 0.0, tol_deg: float = INFER_DEG):
+def infer_direction(base, point, edges=(), axes: float = 0.0, tol_deg: float = INFER_DEG, near=None):
     """SketchUp-style inference for a side drawn from *base* towards *point*: straight along the red or green axis
     (axes turned by *axes* degrees), parallel to one of *edges* or square to it, when the side is within *tol_deg*
     of that direction. Returns (point on that direction at the same length along it, kind, edge) where kind is
-    "x" / "y" (red / green axis), "parallel", "perpendicular" or None (then *point* comes back as it is)."""
+    "x" / "y" (red / green axis), "parallel", "perpendicular" or None (then *point* comes back as it is).
+    *near*(direction, metres from that line): is the mouse near enough on the screen (ui/cadtools._pull_near)?"""
     b = np.asarray(base, float)[:2]
     p = np.asarray(point, float)[:2]
     d = p - b
@@ -172,11 +173,18 @@ def infer_direction(base, point, edges=(), axes: float = 0.0, tol_deg: float = I
         return p.copy(), None, None
     ang = math.degrees(math.atan2(d[1], d[0]))
     best = None  # (off degrees, rank, kind, direction degrees, edge)
+
+    def pulls(off, target):
+        if off > tol_deg or near is None:
+            return off <= tol_deg
+        u = _cs(target)
+        return near(u, abs(float(u[0] * d[1] - u[1] * d[0])))
+
     for k, kind in ((0, "x"), (1, "y")):
         for flip in (0.0, 180.0):
             target = axes + 90.0 * k + flip
             off = round(abs(norm_angle(ang - target)), 9)
-            if off <= tol_deg and (best is None or (off, 0) < best[:2]):
+            if pulls(off, target) and (best is None or (off, 0) < best[:2]):
                 best = (off, 0, kind, target, None)
     for e in _segments(edges):
         ea = segment_angle(e[:2], e[2:])
@@ -186,7 +194,7 @@ def infer_direction(base, point, edges=(), axes: float = 0.0, tol_deg: float = I
             for flip in (0.0, 180.0):  # same direction on a square-cornered building, the edge it runs along lit)
                 target = ea + extra + flip
                 off = round(abs(norm_angle(ang - target)), 9)
-                if off <= tol_deg and (best is None or (off, rank) < best[:2]):
+                if pulls(off, target) and (best is None or (off, rank) < best[:2]):
                     best = (off, rank, kind, target, e.copy())
     if best is None:
         return p.copy(), None, None

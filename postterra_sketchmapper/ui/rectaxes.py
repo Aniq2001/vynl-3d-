@@ -18,7 +18,7 @@ snapping align to grid need improve)". As in SketchUp (geometry in rectdraw.py):
   the red axis), ``12,8,30`` (length, width, angle: done at once); then ``8`` (``-8``: the other side).
 
 Hooks (no method here shares a name with another window part: tests/test_window_parts.py): ui/cadtools.py calls
-``_turned_along_axis``, ``_turned_ortho`` and ``_turned_axis_line`` while the axes are turned; ui/freerect.py calls
+``_turned_ortho`` and ``_turned_axis_line`` while the axes are turned; ui/freerect.py calls
 ``_rect_line_up``, ``_rect_is_turned``, ``_turned_rect_poly`` and ``_turned_rect_typed_size``; ui/sketchup_tools.py
 calls ``_rrect_inferred``, ``_rrect_side_done``, ``_rrect_side_label``, ``_rrect_width``, the guides and
 ``_rect_axes_mode_changed`` / ``_rect_axes_move`` / ``_rect_axes_typed``; gui calls ``_init_rect_axes``,
@@ -41,6 +41,7 @@ ON_EDGE_M = 0.03  # a first corner this near an outline edge lines the Rectangle
 GUIDE_COLOURS = {"x": "#e53935", "y": "#2e9d3a", "z": "#1e88e5", "parallel": "#d81b9b", "perpendicular": "#d81b9b"}
 GUIDE_WORDS = {"x": "on the red axis", "y": "on the green axis", "parallel": "parallel to the edge",
                "perpendicular": "square to the edge"}
+MAP_WORDS = {"x": "along the building on the map", "y": "square to the building on the map"}  # (ui/map_axes_part.py)
 AXES_HINT = ("Turn axes: click the new origin, then a point along the new red axis (3D faces/vertices snap), or type "
              "an angle · 0 puts them back · Esc cancels")
 AXES3D_HINT = ("3D Axes (1/3): click the new origin on the ground or any 3D face/vertex · Esc cancels")
@@ -313,31 +314,6 @@ class RectAxes:
         return rd.grid_lines((cx, cy), size, step, angle, origin)
 
     # ------------------------------------------------------------------ red / green inference, Ortho, arrow keys
-    def _turned_along_axis(self, xy, base) -> np.ndarray:
-        """ui/cadtools._along_axis on turned axes: nearly along the red or green axis from *base* snaps onto it."""
-        angle, origin = self.draw_axes()
-        b = np.asarray(base, float)[:2]
-        raw = np.asarray(xy, float)[:2]
-        bl, rl = rd.to_axes(b, angle, origin), rd.to_axes(raw, angle, origin)
-        held = getattr(self, "_axis_held", None)
-        held = held[1] if held is not None and np.allclose(held[0], b) else None
-        axis = None
-        if held is not None:
-            _p, axis = cad.axis_lock(tuple(bl), tuple(rl), tolerance_deg=2 * cad.AXIS_LOCK_DEG)
-            axis = axis if axis == held else None
-        if axis is None:
-            _p, axis = cad.axis_lock(tuple(bl), tuple(rl))
-        step = self._snap_step()
-        if axis == "x":
-            out = rd.from_axes((round(rl[0] / step) * step if step else rl[0], bl[1]), angle, origin)
-        elif axis == "y":
-            out = rd.from_axes((bl[0], round(rl[1] / step) * step if step else rl[1]), angle, origin)
-        else:
-            out = np.asarray(self._snap_xy(raw), float)
-        self._axis_hit = axis
-        self._axis_held = (b, axis) if axis else None
-        return np.asarray(out, float)
-
     def _turned_ortho(self, base, xy):
         """ui/cadtools._ortho_xy on turned axes: along the red or green axis through *base*, whichever is nearer."""
         angle, _o = self.draw_axes()
@@ -448,7 +424,7 @@ class RectAxes:
             return p
         b = np.asarray(base, float)
         q, kind, edge = rd.infer_direction(b[:2], g[:2], self._edges_near([b[:2], g[:2]], x, y),
-                                           self.draw_axes()[0])
+                                           self.draw_axes()[0], near=self._pull_near((x, y)))
         if kind not in ("parallel", "perpendicular"):
             return p
         d = q - b[:2]
@@ -483,7 +459,12 @@ class RectAxes:
         """ui/sketchup_tools._rrect_preview: the first side's label, its angle from the red axis and what it follows."""
         label = f"{np.linalg.norm(d):.2f} m at {self._side_angle(d):.1f}°"
         if self._rr_infer is not None:
-            label += f" · {GUIDE_WORDS[self._rr_infer[0]]}"
+            kind = self._rr_infer[0]
+            turned = self._infer_axes_angle() - self.draw_axes()[0]  # by the building on the map (ui/map_axes_part.py)
+            if kind in MAP_WORDS and abs(turned) > 1e-9 and abs(rd.fold90(self._side_angle(d) - turned)) < 0.05:
+                label += f" · {MAP_WORDS[kind]}"
+            else:
+                label += f" · {GUIDE_WORDS[kind]}"
         return label
 
     # ------------------------------------------------------------------ guides

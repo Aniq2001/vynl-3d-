@@ -1773,7 +1773,7 @@ class SketchUpExtras(GuideLook):
         if self._axis_lock_now(self._tape_start) == "z":
             o, ray = self._display_ray(x, y)
             return float(line_ray_param(a3, np.array(AXIS_UNITS["z"]), o, ray))
-        q = self._tape_point(x, y)
+        q = g["on"] = self._tape_point(x, y)  # (what the mouse is on: _guide_target measures to it)
         ground_z = float(self.project.ground_z())
         n = np.array([-g["u"][1], g["u"][0]])
         if q is not None:
@@ -1789,6 +1789,8 @@ class SketchUpExtras(GuideLook):
                     if t_z is not None and t_z > 0.05:
                         return t_z
                 return rise
+            if g["z"] > ground_z + 0.05 and abs(rise) <= 0.05:  # on the roof the edge belongs to, or one as high:
+                return None  # the mouse is not in the air, wherever it was before
         # Open-air upward drag without holding Up-arrow:
         # 1) ray points into open sky above the horizon (q is None),
         # 2) continuing an upward drag past the top of a wall into open air, or
@@ -1806,6 +1808,18 @@ class SketchUpExtras(GuideLook):
             if t_z is not None and t_z > 0.05:
                 return t_z
         return None
+
+    def _guide_on_dot(self, g, q) -> bool:
+        """Does the guide go exactly to *q*, off the grid: is *q* the corner or midpoint that the dot shows, or on an
+        edge alongside the guide (along a crossing edge it goes by the grid)?"""
+        dot = getattr(self, "_pp_last", None)
+        if dot is None or not np.allclose(dot.point, np.asarray(q, float)[:3]):
+            return False
+        if dot.kind != "on_edge":
+            return dot.kind in ("endpoint", "midpoint", "intersection", "center")
+        along = np.zeros(3) if dot.along is None else np.asarray(dot.along, float)
+        size = float(np.linalg.norm(along))
+        return size > 1e-9 and abs(float(along[:2] @ g["u"])) > 0.9999 * size
 
     def _guide_target(self, g, x, y):
         """Line guides: the signed distance from the edge to the cursor (snapped), across the ground or straight up
@@ -1897,16 +1911,21 @@ class SketchUpExtras(GuideLook):
             return round(d / step) * step if step else d
 
         if g["kind"] == "line":
+            g["on"] = None
             d = self._guide_rise(g, x, y)
             g["up"] = d is not None
+            step = self._snap_step()
             if d is None:
-                q = self._ground_point(x, y)
+                q = g["on"]  # what the mouse is on: the ground behind a roof is further away than the roof
+                if q is None:
+                    q = self._ground_point(x, y)
                 if q is None:
                     return None
                 n = np.array([-g["u"][1], g["u"][0]])
                 d = float((np.asarray(q[:2], float) - g["a"]) @ n)
+                if self._guide_on_dot(g, q):
+                    step = 0.0
             g["_raw_val"] = float(d)
-            step = self._snap_step()
             return round(d / step) * step if step else d
         q = self._tape_locked(self._tape_point(x, y), x, y)
         if q is None:

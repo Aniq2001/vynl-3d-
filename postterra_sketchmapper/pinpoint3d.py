@@ -67,6 +67,7 @@ class PinpointHit:
     color: str                   # SketchUp hex color
     screen_dist_px: float        # distance in screen pixels (or world metres when no projector)
     owner_key: tuple | None = None
+    along: np.ndarray | None = None  # "on_edge": from one end of that edge to the other
 
 
 @dataclass
@@ -932,6 +933,7 @@ def _find_edge_and_dynamic_int_screen(
                     color=PINPOINT_COLORS["on_edge"],
                     screen_dist_px=float(q_dpx[best_k]),
                     owner_key=owner,
+                    along=scene_snap.edges_b[edge_idx] - scene_snap.edges_a[edge_idx],
                 )
 
     return dyn_int_hit, edge_hit
@@ -989,6 +991,7 @@ def _find_edge_and_dynamic_int_ray(
             color=PINPOINT_COLORS["on_edge"],
             screen_dist_px=float(dist[best_idx]),
             owner_key=owner,
+            along=scene_snap.edges_b[best_idx] - scene_snap.edges_a[best_idx],
         )
 
     return dyn_int_hit, edge_hit

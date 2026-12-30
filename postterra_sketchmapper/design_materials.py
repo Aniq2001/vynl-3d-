@@ -15,6 +15,7 @@ Parts are never changed in place: copies share them (and undo keeps the old ones
 """
 from __future__ import annotations
 
+import copy
 import math
 from dataclasses import replace
 
@@ -310,6 +311,16 @@ def remembered(new, old):
     if new is old:
         return new
     return replace(new, orig=old.orig if getattr(old, "orig", None) is not None else old)
+
+
+def bare_mesh(model) -> tuple:
+    """(V, F) of *model* in world coordinates, its painted parts with their points as they were before the paint: a
+    picture can put points there twice, which would show as open edges."""
+    parts = [p.orig if getattr(p, "orig", None) is not None and _same_triangles(p, p.orig) else p for p in model.parts]
+    if any(a is not b for a, b in zip(parts, model.parts)):
+        model = copy.copy(model)
+        model.parts = parts
+    return model.world_mesh()
 
 
 def _same_triangles(a, b) -> bool:

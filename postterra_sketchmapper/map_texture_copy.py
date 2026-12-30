@@ -628,7 +628,137 @@ def _model_xy_bounds(model, indices: list[int] | None = None) -> tuple[float, fl
     return (x0, y0, x1, y1)
 
 
+def not_a_line(bounds) -> tuple:
+    """Plan box *bounds*; that of a wall standing alone, which has no width seen from above, grown to a square."""
+    x0, y0, x1, y1 = (float(v) for v in bounds)
+    w, h = x1 - x0, y1 - y0
+    if w < 0.05 * h:
+        x0, x1 = (x0 + x1 - h) / 2.0, (x0 + x1 + h) / 2.0
+    elif h < 0.05 * w:
+        y0, y1 = (y0 + y1 - w) / 2.0, (y0 + y1 + w) / 2.0
+    return x0, y0, x1, y1
+
+
+FOLD = np.cos(np.radians(30.0))  # as Soften / Smooth: triangles that meet at less than 30 degrees are one surface
+
+
+def _standing(W: np.ndarray, F: np.ndarray) -> np.ndarray:
+    """The way each triangle *F* of the world points *W* looks when it is a wall: 0 south, 1 north, 2 east, 3 west; -1
+    when it is none. A steep bank in ground (nothing in it upright) is no wall, nor is what bends into a top without a
+    fold, as the side of a ball does: the photo lies over those in one piece. Faces that are inside out look the way
+    their neighbours say."""
+    from .map_piece import WALL_LIMIT
+
+    none = np.full(len(F), -1)
+    if not len(F):
+        return none
+    T = W[F]
+    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    size = np.linalg.norm(n, axis=1)
+    real = size > 1e-12
+    n[real] /= size[real, None]
+    wall = np.abs(n[:, 2]) <= WALL_LIMIT  # (a triangle without any size goes with the walls)
+    z = n[real, 2]
+    ground = np.all(z > 1e-3) or np.all(z < -1e-3)  # (or a tower without a bottom whose walls lean in: mostly wall)
+    if not wall.any() or ground and size[wall].sum() < size[~wall].sum():
+        return none
+    a, b, against, closed = _neighbours(W, F)
+    smooth = np.abs(np.einsum("ij,ij->i", n[a], n[b])) > FOLD
+    if np.any(smooth & (wall[a] != wall[b])):
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+
+        pairs = coo_matrix((np.ones(int(smooth.sum()), np.int8), (a[smooth], b[smooth])), shape=(len(F), len(F)))
+        count, piece = connected_components(pairs, directed=False)
+        wall &= ~(np.bincount(piece[~wall], minlength=count) > 0)[piece]
+    n[_inside_out(T, size, a, b, against, closed)] *= -1
+    way = np.where(np.abs(n[:, 0]) > np.abs(n[:, 1]) + 1e-3, 2, 0)  # (a wall at 45 degrees: all of it the same way)
+    way += np.where(way == 2, n[:, 0] < 0, n[:, 1] > 0)
+    return np.where(wall, way, -1)
+
+
+def _inside_out(T: np.ndarray, size: np.ndarray, a: np.ndarray, b: np.ndarray, against: np.ndarray,
+                closed: bool) -> np.ndarray:
+    """Which of the triangles *T* (their areas: *size*; the others: _neighbours) are inside out, as some files have
+    them: those that differ from most of the piece they are in, or all the others when the whole is closed and holds
+    less than nothing. (A flat wall or an open front has no inside: which way it looks is all there is to know.)"""
+    N = len(T)
+    turned = np.zeros(N, bool)
+    if against.any():
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+
+        # Each triangle twice, as it is and turned (+ N); joined to its neighbour the way the two agree.
+        i, j = np.r_[a, a + N], np.r_[b + N * against, b + N * ~against]
+        pairs = coo_matrix((np.ones(len(i), np.int8), (i, j)), shape=(2 * N, 2 * N))
+        count, piece = connected_components(pairs, directed=False)
+        own, other = piece[:N], piece[N:]
+        as_is = np.bincount(own, weights=size, minlength=count)
+        turned = (as_is[own] < as_is[other]) | (as_is[own] == as_is[other]) & (own > other)
+    if not closed:
+        return turned
+    C = T - T.reshape(-1, 3).mean(axis=0)
+    holds = np.einsum("ij,ij->i", C[:, 0], np.cross(C[:, 1], C[:, 2])) * np.where(turned, -1, 1)
+    return ~turned if holds.sum() < -1e-6 * np.abs(holds).sum() else turned
+
+
+def _neighbours(W: np.ndarray, F: np.ndarray) -> tuple:
+    """(a, b, against, closed): the pairs of triangles *F* that share an edge, whether one of the two is inside out
+    (they go along that edge the same way, and no third one is there), and whether no edge is an open one."""
+    from .solid_ops import _welded
+
+    _V, F = _welded(W, F)
+    A, B = F.reshape(-1), F[:, [1, 2, 0]].reshape(-1)
+    key = np.minimum(A, B) * (int(F.max()) + 1) + np.maximum(A, B)
+    order = np.argsort(key, kind="stable")
+    key = key[order]
+    same = key[1:] == key[:-1]
+    two = np.nonzero(same & (A[order][1:] != B[order][1:]))[0]
+    i, j = order[two], order[two + 1]
+    more = np.r_[False, same, False]  # (more[k]: edge k - 1 is edge k)
+    first = np.flatnonzero(~more)  # (where each edge begins, and the end)
+    closed = not np.any(np.diff(first)[(A != B)[order][first[:-1]]] % 2)
+    return i // 3, j // 3, (A[i] == A[j]) & ~more[two] & ~more[two + 2], closed
+
+
+def _photo_on_part(part, W: np.ndarray, way: np.ndarray, box, low: float, high: float) -> tuple:
+    """(vertices, faces, uv) of model *part* (its points in the world: *W*) under a photo of plan box *box*: what looks
+    up shows what lies under it. A wall (*way*: _standing) would show stripes so: it takes the whole photo, as a
+    building's wall does (map_piece.piece_for_face), from its left to its right and from *low* up to *high*. The same
+    triangles; the points on the edge of a wall are there twice."""
+    V, F = part.vertices, np.asarray(part.faces, np.int64)
+    x0, y0, x1, y1 = box
+    u = np.clip((W[:, 0] - x0) / max(x1 - x0, 1e-9), 0.0, 1.0)
+    v = np.clip((W[:, 1] - y0) / max(y1 - y0, 1e-9), 0.0, 1.0)
+    if not np.any(way >= 0):
+        return V, part.faces, np.column_stack([u, v])
+    up = np.clip((W[:, 2] - low) / max(high - low, 1e-9), 0.0, 1.0)
+    points, uvs, faces, n = [], [], np.empty_like(F), 0
+    for k, uv in ((-1, (u, v)), (0, (u, up)), (1, (1.0 - u, up)), (2, (v, up)), (3, (1.0 - v, up))):
+        mask = way == k
+        used, at = np.unique(F[mask], return_inverse=True)
+        faces[mask] = at.reshape(-1, 3) + n
+        points.append(np.asarray(V)[used])
+        uvs.append(np.column_stack(uv)[used])
+        n += len(used)
+    return np.concatenate(points), faces, np.ascontiguousarray(np.concatenate(uvs), dtype=np.float64)
+
+
 # --------------------------------------------------------------------------- apply to buildings & models
+def surface_of(sample: MapTextureSample):
+    """The SurfaceTexture a copied material or colour gives a building's face; None when there is nothing in it."""
+    from .project import SurfaceTexture
+
+    if sample.kind == "material" and sample.image is not None:
+        return SurfaceTexture(_to_rgb_uint8(sample.image), max(float(sample.tile[0]), 1e-3),
+                              max(float(sample.tile[1]), 1e-3), sample.label or "Sampled")
+    if sample.color is not None:
+        rgb = tuple(int(c) for c in sample.color[:3])
+        return SurfaceTexture(np.full((8, 8, 3), rgb, dtype=np.uint8), 1.0, 1.0,
+                              sample.label or ("Colour #%02x%02x%02x" % rgb))
+    return None
+
+
 def apply_sample_to_building(
     project,
     bid: int,
@@ -690,17 +820,10 @@ def apply_sample_to_building(
             else (sample.label or "Projected map")
         )
         tex = SurfaceTexture(rolled, float(w), float(h), tex_name)
-    elif sample.kind == "material" and sample.image is not None:
-        img = _to_rgb_uint8(sample.image)
-        tw = max(float(sample.tile[0]), 1e-3)
-        th = max(float(sample.tile[1]), 1e-3)
-        tex = SurfaceTexture(img, tw, th, sample.label or "Sampled")
-    elif sample.color is not None:
-        rgb = tuple(int(c) for c in sample.color[:3])
-        swatch = np.full((8, 8, 3), rgb, dtype=np.uint8)
-        tex = SurfaceTexture(swatch, 1.0, 1.0, sample.label or ("Colour #%02x%02x%02x" % rgb))
     else:
-        return False
+        tex = surface_of(sample)
+        if tex is None:
+            return False
 
     if checkpoint:
         project.checkpoint()
@@ -746,7 +869,8 @@ def apply_sample_to_model(
       part(s), crops the exact projected pixels via ``project_crop_for_bounds``, assigns planar
       top-down world-aligned UVs ``u = (wx - x0)/(x1 - x0)``, ``v = (wy - y0)/(y1 - y0)``
       matching SketchMapper/VTK's UV convention, and clears ``model.color = None`` so the
-      projected texture renders cleanly.
+      projected texture renders cleanly. Walls take the whole crop (``_photo_on_part``); parts that
+      are walls only take the photo of the whole model's place.
     - For ``sample.kind == "material"``: applies tiled/fitted UVs + image via ``design_materials.painted``.
     - For ``sample.kind == "color"``: applies solid colour to target part(s).
 
@@ -773,23 +897,20 @@ def apply_sample_to_model(
         bounds = _model_xy_bounds(m, indices)
         if bounds is None:
             return False
+        world = {i: np.asarray(wparts[i][1], dtype=np.float64) for i in indices if len(wparts[i][1])}
+        ways = {i: _standing(W, np.asarray(wparts[i][2], np.int64)) for i, W in world.items()}
+        if all(np.all(way >= 0) for way in ways.values()):
+            bounds = not_a_line(_model_xy_bounds(m))
+        low, high = min(W[:, 2].min() for W in world.values()), max(W[:, 2].max() for W in world.values())
         crop = project_crop_for_bounds(sample, bounds, max_px=max_px)
         if crop is None:
             return False
-        x0, y0, x1, y1 = bounds
-        dx = max(x1 - x0, 1e-9)
-        dy = max(y1 - y0, 1e-9)
         mean_rgb = _mean_rgb(crop)
 
         base = list(m.parts) if m.color is None else [dm.painted(p, colour=m.color, remember=True) for p in m.parts]
-        for i in indices:
-            Vw = np.asarray(wparts[i][1], dtype=np.float64)
-            if len(Vw) == 0:
-                continue
-            u = np.clip((Vw[:, 0] - x0) / dx, 0.0, 1.0)
-            v = np.clip((Vw[:, 1] - y0) / dy, 0.0, 1.0)
-            uv = np.ascontiguousarray(np.column_stack([u, v]), dtype=np.float64)
-            base[i] = dm.remembered(replace(base[i], uv=uv, image=crop, color=mean_rgb), base[i])
+        for i, W in world.items():
+            V, F, uv = _photo_on_part(base[i], W, ways[i], bounds, low, high)
+            base[i] = dm.remembered(replace(base[i], vertices=V, faces=F, uv=uv, image=crop, color=mean_rgb), base[i])
 
         if checkpoint:
             project.checkpoint()

@@ -1885,9 +1885,9 @@ def check_designs_from_the_panel(win, files):
 
 def check_the_paint_bucket_takes_the_map_photo(win, files):
     """The Paint Bucket with the Satellite photo material gives a clicked roof the piece of the map's photo under it
-    (in a drawing turned on the map too; a wall click paints the roof); Roofs from the map paints every roof and lays
-    the map on the ground in one undo step; a new roof inside the plate needs no more tiles; Alt+click (Sample Paint)
-    takes a wall's brick and, on the ground plate, the map photo; with no place on Earth it says so."""
+    (in a drawing turned on the map too), and a clicked wall that of its building; Roofs from the map paints every roof
+    and lays the map on the ground in one undo step; a new roof inside the plate needs no more tiles; Alt+click (Sample
+    Paint) takes a wall's brick and, on the ground plate, the map photo; with no place on Earth it says so."""
     import io
 
     import numpy as np
@@ -1994,17 +1994,16 @@ def check_the_paint_bucket_takes_the_map_photo(win, files):
         zoom = tiles.keys[-1][2]
         assert zoom == 19, f"a small roof should use the finest map (19), not {zoom}"
         roof_shows_the_map(a.id, zoom)
-        # a click on b's wall paints b's roof (a photo from above shows roofs)
+        # a click on b's wall gives that wall the photo of b's place
         north_side = ren.GetActiveCamera().GetPosition()[1] > 7.0  # the walls that face the camera
         x, y = pixel_on((38.0, 14.0 if north_side else 0.0, 2.5))
         hit = win._model_hit(x, y)
         assert hit is not None and hit["bid"] == b.id and abs(hit["normal"][2]) < 0.5, hit
         assert win.click_at(x, y)
-        assert prj.building_textures[b.id]["roof"].name == "Satellite photo"
-        assert "walls" not in prj.building_textures[b.id]
-        roof_shows_the_map(b.id, tiles.keys[-1][2])
+        assert [t.name for t in prj.building_face_textures[b.id].values()] == ["Satellite photo of its place"]
+        assert b.id not in prj.building_textures
         win.undo()
-        assert "roof" not in prj.building_textures.get(b.id, {}) and "roof" in prj.building_textures[a.id]
+        assert b.id not in prj.building_face_textures and "roof" in prj.building_textures[a.id]
 
         # Roofs from the map: every roof and the map on the ground, one undo step
         win.set_map_paint_ground(True)

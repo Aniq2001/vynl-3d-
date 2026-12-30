@@ -6068,19 +6068,19 @@ class Project(GroupOps):
                 groups[None][1] &= ~m
                 groups.setdefault(id(tex), [tex, np.zeros_like(kmask)])[1] |= m
             if face_ov_all and fks is not None:
+                wide = [g[1] for g in groups.values()]  # (no two faces share a triangle: only these have them)
                 for bid, face_ov in face_ov_all.items():
                     if not face_ov:
                         continue
-                    bmask = kmask & (bm.building_ids == bid)
-                    if not bmask.any():
-                        continue
+                    own = np.nonzero(kmask & (bm.building_ids == bid))[0]
+                    own_fks = fks[own]
                     for fk, tex in face_ov.items():
-                        m = bmask & (fks == fk)
-                        if not m.any():
+                        m = own[own_fks == fk]
+                        if not len(m):
                             continue
-                        for g in groups.values():
-                            g[1] &= ~m
-                        groups.setdefault(id(tex), [tex, np.zeros_like(kmask)])[1] |= m
+                        for g in wide:
+                            g[m] = False
+                        groups.setdefault(id(tex), [tex, np.zeros_like(kmask)])[1][m] = True
             for key, (tex, mask) in groups.items():
                 if not mask.any():
                     continue

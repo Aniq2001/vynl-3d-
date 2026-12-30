@@ -7245,6 +7245,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         if hasattr(self, "stop_walkthrough"):
             self.stop_walkthrough(restore_camera=False)
         self._roof_project_changed()  # no roof drag, drawing or roof being edited (ui/rooftools.py)
+        self._forget_photos_on_their_way()  # (ui/mappaint.py)
         self.project.new_scene()
         self._wear_block_colours()
         self._sync_color_buttons()
@@ -7547,11 +7548,18 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         if self.project.target_mesh() is None:
             return self.error("Build the 3D model first (Buildings step → Build 3D blocks).")
         name = self.t_source.currentText()
-        if name in MAP_MATERIALS:  # the map's photo goes on the roofs (a photo from above shows no walls)
+        if name in MAP_MATERIALS:  # the map's photo: each roof its own place, each wall that of its building
             ids = self._material_targets()
-            if ids is not False:
-                self.paint_roofs_from_map(ids if ids is not None else [b.id for b in self.project.buildings],
-                                          MAP_MATERIALS[name], ground=False)
+            if ids is False:
+                return
+            prj, source, where = self.project, MAP_MATERIALS[name], self.t_target.currentData()
+            ids = ids if ids is not None else [b.id for b in prj.buildings]
+            walls = None if where == "roof" else {
+                i: [fk for fk, kind in prj.building_face_keys(i) if kind == "walls"] for i in ids}
+            if where == "walls":
+                self.paint_walls_from_map(walls, source)
+            else:
+                self.paint_roofs_from_map(ids, source, ground=False, walls=walls)
             return
         if name in PRESETS:
             img = preset_texture(name)[0]
@@ -7713,6 +7721,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self._roof_project_changed()  # so does a roof handle drag, and no roof is being edited (ui/rooftools.py)
         if hasattr(self, "stop_walkthrough"):
             self.stop_walkthrough(restore_camera=False)
+        self._forget_photos_on_their_way()  # (ui/mappaint.py)
         self.project = prj
         self.selected_models, self.hidden_models = set(), set()
         self.selected_roof = None

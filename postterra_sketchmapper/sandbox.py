@@ -128,11 +128,13 @@ def heights(V, F, xy) -> np.ndarray:
     """The terrain's height at plan points *xy* (NaN off the terrain)."""
     from matplotlib.tri import LinearTriInterpolator, Triangulation
 
-    V = np.asarray(V, float)
+    from .solid_ops import _welded
+
     xy = np.atleast_2d(np.asarray(xy, float))
     if not len(F):
         return np.full(len(xy), np.nan)
-    tri = Triangulation(V[:, 0], V[:, 1], np.asarray(F, np.int64))
+    V, F = _welded(V, F)  # (paint can put a point there twice, one for each picture: Triangulation won't have that)
+    tri = Triangulation(V[:, 0], V[:, 1], F)
     z = LinearTriInterpolator(tri, V[:, 2])(xy[:, 0], xy[:, 1])
     return np.ma.filled(z.astype(float), np.nan)
 

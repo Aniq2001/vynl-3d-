@@ -540,6 +540,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
 
     def _model_edges(self, wanted=None) -> list:
         """[(model, its edges)] of the models shown (those *wanted*(model) says yes to)."""
+        from .. import design_materials as dm
         from .. import khubaib as kb
 
         hb, hm = self._hidden_now()
@@ -553,7 +554,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
             key = (m.matrix.tobytes(), angle, worn)
             kept = self._edge_cache.get(m.id)  # one of each model: not also of every place where it was
             if kept is None or kept[0] != key:
-                v, f = kb.view_mesh(m, worn)
+                v, f = kb.view_mesh(m, worn) if worn else dm.bare_mesh(m)
                 if not len(f):
                     continue
                 mesh = pv.PolyData(v, np.column_stack([np.full(len(f), 3), f]).ravel())

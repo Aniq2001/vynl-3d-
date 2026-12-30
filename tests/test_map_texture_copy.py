@@ -294,10 +294,13 @@ def test_apply_sample_to_3d_model_in_sw_quadrant_gets_blue_uv_and_clears_color(t
     assert m_sw.color is None  # flat override colour cleared so projected image renders!
     _assert_close_rgb(part.image.mean(axis=(0, 1)), BLUE, label="SW model projected image")
 
-    # Check UV alignment: west-most vertices have u ~ 0, east-most u ~ 1, south v ~ 0, north v ~ 1
+    # Check UV alignment of the top: west-most vertices have u ~ 0, east-most u ~ 1, south v ~ 0, north v ~ 1
+    # (its walls take the whole photo: test_texture_on_walls.py)
     wverts = m_sw.world_parts()[0][1]
-    assert np.allclose(part.uv[:, 0], (wverts[:, 0] - (-14.0)) / 8.0, atol=1e-6)
-    assert np.allclose(part.uv[:, 1], (wverts[:, 1] - (-14.0)) / 8.0, atol=1e-6)
+    top = part.faces[np.all(wverts[part.faces][..., 2] > 4.9, axis=1)].ravel()
+    assert len(top) == 6
+    assert np.allclose(part.uv[top, 0], (wverts[top, 0] - (-14.0)) / 8.0, atol=1e-6)
+    assert np.allclose(part.uv[top, 1], (wverts[top, 1] - (-14.0)) / 8.0, atol=1e-6)
 
     # Undo restores model.color and removes projected image
     prj.undo()

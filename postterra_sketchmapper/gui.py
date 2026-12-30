@@ -6370,7 +6370,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                     + [overlap.collider_from_model(self.project.model(i)) for i in mids
                        if overlap.is_collidable_model(self.project.model(i), self.project)])
             )
-            cache = (moving, static)
+            cache = (moving, overlap.let_go(moving, static, d.get("copy")))
             d["_overlap_cache"] = cache
         return cache
 
@@ -6921,10 +6921,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
 
                 t = self._level_t(d, o, ray, snap)  # what the cursor points at gives the level (level_snap_tools)
                 bid = d["ids"][0]
-                static = d.get("_overlap_static")
-                if static is None:
-                    static = self._overlap_colliders(ignore_buildings=[bid])
-                    d["_overlap_static"] = static
+                static = self._overlap_face_free(d, bid)
                 blocker = None
                 b0 = (d.get("base") or {}).get("buildings", {}).get(bid)
                 if b0 is not None and static and abs(t) > 1e-9:

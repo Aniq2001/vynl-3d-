@@ -1184,7 +1184,32 @@ class FaceTools(SmoothPush, PushThings):
             d["_overlap_static"] = static
         return static or []
 
+    def _overlap_face_free(self, d, bid: int):
+        """_overlap_face_static without what the building was in already before the drag (overlap.let_go)."""
+        free = d.get("_overlap_free")
+        if free is None:
+            from .. import overlap
+
+            static = self._overlap_face_static(d, bid)
+            b0 = (d.get("base") or {}).get("buildings", {}).get(bid) or self.project.building(bid)
+            c0 = overlap.collider_from_building(b0) if b0 is not None and static else None
+            free = d["_overlap_free"] = static if c0 is None else overlap.let_go([c0], static)
+        return free
+
     def _overlap_clamp_face_t(self, d, t: float) -> tuple[float, str | None]:
+        """_overlap_clamp_face_now, worked out once for a distance: a mouse move inside a snap step asks for the same
+        one again."""
+        if not d.get("base"):
+            return self._overlap_clamp_face_now(d, t)
+        way = d.get("push_dir")
+        key = (float(t), None if way is None else tuple(np.asarray(way, float)), d.get("soft"), id(d["base"]),
+               *(bool(d.get(k)) for k in ("pushcopy", "roofedge", "roofpush", "roof_solid")))
+        kept = d.get("_overlap_t")
+        if kept is None or kept[0] != key:
+            kept = d["_overlap_t"] = (key, self._overlap_clamp_face_now(d, t))
+        return kept[1]
+
+    def _overlap_clamp_face_now(self, d, t: float) -> tuple[float, str | None]:
         """Clamp Push/Pull face distance *t* so it never penetrates models above, below, or beside it."""
         from .. import line_erase, overlap
         from ..project import _solid_of
@@ -1266,6 +1291,7 @@ class FaceTools(SmoothPush, PushThings):
             c = overlap.collider_from_solid(s, item_id=bid)
             return [c] if c is not None else []
 
+        static = self._overlap_face_free(d, bid)
         clamped_t, clamped, blocker = overlap.clamp_param(_make_cand, float(t), static, zero=0.0)
         clamped_t, name = self._things_clamp(d, clamped_t, static)
         return clamped_t, name or (blocker if clamped else None)

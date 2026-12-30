@@ -1475,9 +1475,11 @@ class CadTools:
     def _cmd_select(self):
         self.set_mode("select")
 
-    def _cad_reject_overlap(self, bids, mids, *, allow_stack: bool = False):
+    def _cad_reject_overlap(self, bids, mids, *, allow_stack: bool = False, base=None):
+        """*base*: Project.item_pose of things that were there, from before the command (overlap.let_go)."""
         hidden = self._overlap_hidden() if hasattr(self, "_overlap_hidden") else None
-        ok, dz, ref = overlap.check_new_items(self.project, bids, mids, allow_stack=allow_stack, hidden=hidden)
+        ok, dz, ref = overlap.check_new_items(self.project, bids, mids, allow_stack=allow_stack, hidden=hidden,
+                                              base=base)
         if not ok:
             if self.project.undo():
                 self.project._redo.pop()
@@ -1492,9 +1494,10 @@ class CadTools:
         h = yield _Ask("number", "New height in metres", default=round(h0, 2))
         if h <= 0:
             raise CadInputError("The height must be more than 0")
+        was = self.project.item_pose(bids, [], holes=False)
         for i, bid in enumerate(bids):
             self.project.set_building_height(bid, h, checkpoint=(i == 0))
-        self._cad_reject_overlap(bids, [], allow_stack=False)
+        self._cad_reject_overlap(bids, [], allow_stack=False, base=was)
         unit = getattr(self.project, "display_unit", "m")
         self._items_after_change(bids, [], f"Height set to {cad.format_length(h, unit=unit)} on {len(bids)} building(s)")
 
@@ -1503,8 +1506,9 @@ class CadTools:
         base = yield _Ask("point", "Base point")
         to = yield _Ask("point", "Second point (or type @dx,dy or a distance)", base=base)
         d = np.asarray(to, float) - np.asarray(base, float)
+        was = self.project.item_pose(bids, mids, holes=False)
         self.project.move_items(bids, mids, float(d[0]), float(d[1]), float(d[2]))
-        self._cad_reject_overlap(bids, mids, allow_stack=False)
+        self._cad_reject_overlap(bids, mids, allow_stack=False, base=was)
         unit = getattr(self.project, "display_unit", "m")
         self._items_after_change(bids, mids, f"Moved {len(bids) + len(mids)} object(s) "
                                              f"{cad.format_length(float(np.linalg.norm(d)), unit=unit)}")
@@ -1531,16 +1535,18 @@ class CadTools:
         bids, mids = yield from self._select_step()
         base = yield _Ask("point", "Base point (the turning point)")
         angle = yield _Ask("angle", "Rotation angle in degrees (or click the new direction)", base=base)
+        was = self.project.item_pose(bids, mids, holes=False)
         self.project.rotate_items(bids, mids, float(angle), origin=(float(base[0]), float(base[1])))
-        self._cad_reject_overlap(bids, mids, allow_stack=False)
+        self._cad_reject_overlap(bids, mids, allow_stack=False, base=was)
         self._items_after_change(bids, mids, f"Rotated {len(bids) + len(mids)} object(s) {angle:.2f}°")
 
     def _cmd_scale(self):
         bids, mids = yield from self._select_step()
         base = yield _Ask("point", "Base point (stays where it is)")
         f = yield _Ask("number", "Scale factor (2 = twice as big, 0.5 = half)", unit="factor")
+        was = self.project.item_pose(bids, mids, holes=False)
         self.project.scale_items(bids, mids, float(f), origin=(float(base[0]), float(base[1])))
-        self._cad_reject_overlap(bids, mids, allow_stack=False)
+        self._cad_reject_overlap(bids, mids, allow_stack=False, base=was)
         self._items_after_change(bids, mids, f"Scaled {len(bids) + len(mids)} object(s) by {f:g}")
 
     def _cmd_mirror(self):
@@ -1594,8 +1600,9 @@ class CadTools:
         if not bids:
             raise CadInputError("OFFSET works on building footprints: select a building")
         dist = yield _Ask("number", "Offset distance (+ grows the walls out, - pulls them in)", default=1.0)
+        was = self.project.item_pose(bids, [], holes=False)
         self.project.offset_buildings(bids, float(dist))
-        self._cad_reject_overlap(bids, [], allow_stack=False)
+        self._cad_reject_overlap(bids, [], allow_stack=False, base=was)
         unit = getattr(self.project, "display_unit", "m")
         self._items_after_change(bids, [], f"Walls of {len(bids)} building(s) offset by {cad.format_length(dist, unit=unit)}")
 

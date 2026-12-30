@@ -325,7 +325,8 @@ class ScaleGrips:
                                  turn=st["frame"].turn)
                 static = st.get("_overlap_static")
                 if static is None:
-                    static = self._overlap_colliders(ignore_buildings=bids, ignore_models=mids)
+                    static = overlap.let_go(overlap.colliders_from_pose(prj, st["base"], bids, mids),
+                                            self._overlap_colliders(ignore_buildings=bids, ignore_models=mids))
                     st["_overlap_static"] = static
                 if static:
                     cands = overlap.mark_on_walls(prj, (

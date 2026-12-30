@@ -8,6 +8,8 @@ Rules:
   on top of a solid at ``abs(face.z0 - solid.z1) <= Z_EPS``) is ALLOWED.
 - A door, a window or another component copy that sticks to a wall is meant to be IN its building: while it sits on a
   wall (or sloping roof) of a building, the two don't block each other. Off its wall it is a model like any other.
+- What two things already share when one of them is taken (an old file, a chair under a table's box) never holds it:
+  that thing lets it go, and every other one still stops it (``let_go``).
 - Locked map/terrain/GeoTIFF/photo layers, 1D lines/edges, cut planes, guides, measurements, hidden items,
   and stickers/decals are EXCLUDED and never block drawing, placing, or moving.
 """
@@ -878,6 +880,14 @@ def first_overlap(candidates: Sequence[Collider], colliders: Sequence[Collider])
     return None
 
 
+def let_go(moving: Sequence[Collider], static: Sequence[Collider], originals=None) -> list[Collider]:
+    """Those of *static* that stop *moving* (where it is before the change): not what it is in already, or it could
+    never be taken out bit by bit. *originals* ((building ids, model ids) or None): what *moving* is a fresh copy of.
+    A copy begins right in it and is not to be left there, so it stays solid."""
+    kept = {(kind, int(i)) for kind, ids in zip(("building", "model"), originals or ()) for i in ids}
+    return [c for c in static if (c.kind, c.item_id) in kept or first_overlap(moving, [c]) is None]
+
+
 # =========================================================================== stack-on-top resolution
 def resolve_placement(
     candidate: Collider,
@@ -1038,10 +1048,8 @@ def clamp_push_z(
         for c in colliders:
             if not _aabb_xy_overlap(fp_bounds, c.bounds_xy):
                 continue
-            if c.z0 < z1 - Z_EPS:
-                # Could already overlap vertically if inside (z0, z1 + dz)
-                if not (c.z1 > z1 + Z_EPS and c.z0 < z1 + dz - Z_EPS):
-                    continue
+            if c.z0 < z1 - Z_EPS:  # beside it, or in it already: that doesn't hold it
+                continue
             if c.z0 > z1 + dz + Z_EPS:
                 continue
             if xy_overlap_area(fp, c.footprint) <= XY_EPS:
@@ -1061,8 +1069,7 @@ def clamp_push_z(
             if not _aabb_xy_overlap(fp_bounds, c.bounds_xy):
                 continue
             if c.z1 > z0 + Z_EPS:
-                if not (c.z0 < z0 - Z_EPS and c.z1 > z0 + dz + Z_EPS):
-                    continue
+                continue
             if c.z1 < z0 + dz - Z_EPS:
                 continue
             if xy_overlap_area(fp, c.footprint) <= XY_EPS:
@@ -1109,7 +1116,7 @@ def clamp_move_delta(
     # Check if starting pose itself is free
     start_hit = first_overlap(moving_colliders, static_colliders)
     if start_hit is not None:
-        # Already overlapping in a legacy scene: reject any move that still overlaps
+        # In it from the start and not let go (let_go): a fresh copy waits until it is clear of its original
         return 0.0, 0.0, 0.0, True, blocker
 
     # Exact analytic vertical clamp for pure-Z moves (zero Z_EPS creep when already flush!)
@@ -1237,6 +1244,8 @@ def check_new_items(
     *,
     allow_stack: bool = True,
     hidden: tuple[Iterable[int], Iterable[int]] | None = None,
+    base: dict | None = None,
+    originals=None,
 ) -> tuple[bool, float, str | None]:
     """Validate newly added buildings/models against all other colliders in *project*.
 
@@ -1245,6 +1254,8 @@ def check_new_items(
     ``(True, dz, support_name)``.
     If clear as-is, returns ``(True, 0.0, None)``.
     If blocked, leaves *project* untouched for the caller to undo and returns ``(False, 0.0, blocker_name)``.
+    For things that were there and were changed: *base* is their Project.item_pose before it, and what they were in
+    already doesn't count (*originals*: see let_go).
     """
     nb = [int(i) for i in (new_bids or ())]
     nm = [int(i) for i in (new_mids or ())]
@@ -1259,6 +1270,8 @@ def check_new_items(
         hidden_buildings=hb,
         hidden_models=hm,
     )
+    if static and base is not None:
+        static = let_go(colliders_from_pose(project, base, nb, nm), static, originals)
     if not static:
         return True, 0.0, None
 

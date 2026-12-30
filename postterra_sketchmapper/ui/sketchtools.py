@@ -2264,13 +2264,13 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                 msg = f"Height set to {value:.2f} m"
             elif d["kind"] == "wall":
                 value *= d.get("sign", 1.0)  # along the drag, as SketchUp (minus turns it round)
-                _t, name = self._things_clamp(d, value, self._overlap_face_static(d, d["ids"][0]))
+                _t, name = self._things_clamp(d, value, self._overlap_face_free(d, d["ids"][0]))
                 if name:
                     raise ValueError(overlap.stopped_msg(name))
                 prev = prj.item_pose(d["ids"], [])
                 prj.push_pull_wall(d["ids"][0], d["ring"], d["edge"], value, checkpoint=False, base=d["base"])
                 ok, _dz, ref = overlap.check_new_items(prj, d["ids"], [], allow_stack=False,
-                                                       hidden=self._overlap_hidden())
+                                                       hidden=self._overlap_hidden(), base=d["base"])
                 if not ok:
                     prj.move_items(d["ids"], [], 0.0, 0.0, 0.0, checkpoint=False, base=prev)
                     raise ValueError(overlap.stopped_msg(ref))
@@ -2285,7 +2285,7 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                 prj.curve_wall(d["ids"][0], d["ring"], d["edge"], value, per_turn=self.circle_sides.value(),
                                checkpoint=False, base=d["base"])
                 ok, _dz, ref = overlap.check_new_items(prj, d["ids"], [], allow_stack=False,
-                                                       hidden=self._overlap_hidden())
+                                                       hidden=self._overlap_hidden(), base=d["base"])
                 if not ok:
                     prj.move_items(d["ids"], [], 0.0, 0.0, 0.0, checkpoint=False, base=prev)
                     raise ValueError(overlap.stopped_msg(ref))
@@ -2299,7 +2299,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                 prj.move_items(d["ids"], d.get("mids", []), float(v[0] * value), float(v[1] * value),
                                float(v[2] * value), checkpoint=False, base=d["base"])
                 ok, _dz, ref = overlap.check_new_items(prj, d["ids"], d.get("mids", []), allow_stack=False,
-                                                       hidden=self._overlap_hidden())
+                                                       hidden=self._overlap_hidden(), base=d["base"],
+                                                       originals=d.get("copy"))
                 if not ok:
                     prj.move_items(d["ids"], d.get("mids", []), 0.0, 0.0, 0.0, checkpoint=False, base=prev)
                     raise ValueError(overlap.stopped_msg(ref))
@@ -2312,7 +2313,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                 prj.rotate_items(d["ids"], d.get("mids", []), value, origin=tuple(d["origin"]), checkpoint=False,
                                  base=d["base"])
                 ok, _dz, ref = overlap.check_new_items(prj, d["ids"], d.get("mids", []), allow_stack=False,
-                                                       hidden=self._overlap_hidden())
+                                                       hidden=self._overlap_hidden(), base=d["base"],
+                                                       originals=d.get("copy"))
                 if not ok:
                     prj.move_items(d["ids"], d.get("mids", []), 0.0, 0.0, 0.0, checkpoint=False, base=prev)
                     raise ValueError(overlap.stopped_msg(ref))
@@ -2325,7 +2327,8 @@ class SketchTools(EqualPolygon, BackEdges, TagDashes):
                 prj.scale_items(d["ids"], d.get("mids", []), value, origin=tuple(d["origin"]), checkpoint=False,
                                 base=d["base"])
                 ok, _dz, ref = overlap.check_new_items(prj, d["ids"], d.get("mids", []), allow_stack=False,
-                                                       hidden=self._overlap_hidden())
+                                                       hidden=self._overlap_hidden(), base=d["base"],
+                                                       originals=d.get("copy"))
                 if not ok:
                     prj.move_items(d["ids"], d.get("mids", []), 0.0, 0.0, 0.0, checkpoint=False, base=prev)
                     raise ValueError(overlap.stopped_msg(ref))

@@ -1084,6 +1084,7 @@ class FreeMoveTools:
                 if hasattr(self, "_overlap_colliders"):
                     static = self._overlap_colliders(ignore_buildings=bids, ignore_models=mids)
                     moving = overlap.colliders_from_pose(prj, base, bids, mids)
+                    static = overlap.let_go(moving, static)
                     _cx, _cy, cdz, clamped, blocker = overlap.clamp_move_delta(moving, 0.0, 0.0, dz, static)
                     if clamped:
                         if abs(cdz) < 1e-4 and abs(dz) >= 1e-4:
@@ -1119,6 +1120,7 @@ class FreeMoveTools:
                     rb, rm = recent["ids"], recent.get("mids", [])
                     static = self._overlap_colliders(ignore_buildings=rb, ignore_models=rm)
                     moving = overlap.colliders_from_pose(prj, recent["base"], rb, rm)
+                    static = overlap.let_go(moving, static, recent.get("copy"))
                     shifted = [overlap.shift_collider(c, dx, dy, dz) for c in moving]
                     blocker = overlap.first_overlap(shifted, static)
                     if blocker is not None:
@@ -1145,6 +1147,7 @@ class FreeMoveTools:
                 if hasattr(self, "_overlap_colliders"):
                     static = self._overlap_colliders(ignore_buildings=bids, ignore_models=mids)
                     moving = overlap.colliders_from_pose(prj, prj.item_pose(bids, mids, holes=False), bids, mids)
+                    static = overlap.let_go(moving, static)
                     shifted = [overlap.shift_collider(c, dx, dy, dz) for c in moving]
                     blocker = overlap.first_overlap(shifted, static)
                     if blocker is not None:
@@ -1180,6 +1183,7 @@ class FreeMoveTools:
                 dz = z_target - float(bounds[0][2])
                 static = self._overlap_colliders(ignore_models=mids)
                 moving = overlap.colliders_from_pose(self.project, base, [], mids)
+                static = overlap.let_go(moving, static)
                 _cx, _cy, cdz, clamped, blocker = overlap.clamp_move_delta(moving, 0.0, 0.0, dz, static)
                 if clamped:
                     if abs(cdz) < 1e-4 and abs(dz) >= 1e-4:
@@ -1212,6 +1216,7 @@ class FreeMoveTools:
             return
         prj = self.project
         before = (list(prj._undo), list(prj._redo), prj._rev)
+        base = prj.item_pose([], mids, holes=False)
         try:
             rotate_models_3d(prj, mids, axis, float(angle_deg), checkpoint=True)
         except ValueError as e:
@@ -1220,7 +1225,7 @@ class FreeMoveTools:
             return
         if hasattr(self, "_overlap_hidden"):
             ok_ov, _dz_ov, ref_ov = overlap.check_new_items(
-                prj, [], mids, allow_stack=False, hidden=self._overlap_hidden()
+                prj, [], mids, allow_stack=False, hidden=self._overlap_hidden(), base=base
             )
             if not ok_ov:
                 prj.undo()

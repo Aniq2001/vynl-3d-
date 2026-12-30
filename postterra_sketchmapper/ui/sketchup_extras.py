@@ -1239,7 +1239,7 @@ class SketchUpExtras(GuideLook):
             elif d["kind"] == "wall":
                 b0 = (d.get("base") or {}).get("buildings", {}).get(bid)
                 if b0 is not None and hasattr(self, "_overlap_colliders"):
-                    static = self._overlap_colliders(ignore_buildings=[bid])
+                    static = self._overlap_face_free(d, bid)
                     if static:
                         from ..modeling import push_pull_polygon
 

@@ -175,10 +175,11 @@ class SizeBoxes:
                             raise ValueError(overlap.stopped_msg(blocker))
                     self.project.set_building_height(bid, value)
                 else:
+                    base = self.project.item_pose([int(bid)], [], holes=False)
                     self.project.set_wall_length(bid, box.side, value)
                     hidden = self._overlap_hidden() if hasattr(self, "_overlap_hidden") else None
                     ok, _dz, ref = overlap.check_new_items(self.project, [int(bid)], [], allow_stack=False,
-                                                           hidden=hidden)
+                                                           hidden=hidden, base=base)
                     if not ok:
                         if self.project.undo():
                             self.project._redo.pop()

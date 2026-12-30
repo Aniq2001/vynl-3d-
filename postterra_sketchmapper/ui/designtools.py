@@ -472,8 +472,9 @@ class DesignTools:
             v = d.values(values)
             done = f"{name} pushed {v['depth']:g} m into the wall of building #{b.id}"
         elif d.place == "roof":
+            base = prj.item_pose([int(bid)], [], holes=False)
             b = ds.apply_roof(prj, key, bid, values)
-            ok, _dz, ref = overlap.check_new_items(prj, [int(b.id)], [], allow_stack=False, hidden=hidden)
+            ok, _dz, ref = overlap.check_new_items(prj, [int(b.id)], [], allow_stack=False, hidden=hidden, base=base)
             if not ok:
                 if prj.undo():
                     prj._redo.pop()

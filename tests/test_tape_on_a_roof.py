@@ -4,7 +4,9 @@ building: on a 2 m high one, seen at a slant, 1 m on the roof read 2.90 m. And o
 above it, the guide kept going up in the air although the mouse was back on the roof."""
 import numpy as np
 import pytest
-from shapely.geometry import Polygon
+from shapely.geometry import Polygon, box
+
+from postterra_sketchmapper.roofs import RoofSpec
 
 from test_erase_edges import aim, px, win  # noqa: F401
 
@@ -110,3 +112,121 @@ def test_onto_an_edge_alongside_it_is_exact_and_along_a_crossing_one_it_goes_by_
         house._guide_preview(*at)
         assert house._pp_last.kind == "on_edge"
         assert abs(house._guide_target(g, *at)) == pytest.approx(far, abs=1e-6)
+
+
+# --------------------------------------------------------------------------- off the roof it goes up or out as before
+@pytest.fixture
+def yard(win, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(win.plotter.interactor, "width", lambda: 800)
+    win.snap.setCurrentIndex(win.snap.findData(0.0))
+    win.set_mode("tape")
+    win._guide_mode = True
+
+    def build(*houses, roof=None):
+        for x0, y0, x1, y1, high in houses:
+            b = win.project.add_building(box(x0, y0, x1, y1), height=high)
+            if roof is not None:
+                win.project.set_roof(b.id, roof)
+        win.project.build_3d()
+        win._after_model_change(select=[])
+        return win
+    return build
+
+
+SOUTH = ((5.0, -25.0, 14.0), (5.0, 8.0, 2.0))
+SOUTH_EAST = ((26.0, -18.0, 14.0), (5.0, 4.0, 2.0))
+STEEP = ((12.0, -14.0, 26.0), (5.0, 4.0, 2.0))
+
+
+def _start(win, at):  # noqa: F811
+    assert win._guide_click(*px(win, at))
+    g = win._guide
+    assert g["kind"] == "line" and g["z"] == pytest.approx(at[2], abs=0.02)
+    return g
+
+
+def _lead(win, at, to, steps):  # noqa: F811
+    """The mouse goes from the world point *at* to the screen point *to*, *steps* pixels a move."""
+    a, b = np.array(px(win, at), float), np.array(to, float)
+    n = max(1, int(np.hypot(*(b - a)) / steps))
+    for t in np.linspace(0, 1, n + 1)[1:]:
+        win._guide_preview(*(int(round(v)) for v in a + (b - a) * t))
+
+
+@pytest.mark.parametrize("steps", [2, 5])
+@pytest.mark.parametrize("view", [SOUTH, SOUTH_EAST, STEEP])
+@pytest.mark.parametrize("at, out", [((4.3, 8.0, 3.0), (0.0, 1.0)), ((0.0, 3.1, 3.0), (-1.0, 0.0))])
+def test_off_a_far_edge_over_the_ground_behind_it_goes_outwards(yard, view, at, out, steps):
+    win = yard((0, 0, 10, 8, 3.0))  # noqa: F811
+    for typed in (False, True):
+        aim(win, *view)
+        _start(win, at)
+        a, b = (np.array(px(win, (at[0] + k * out[0], at[1] + k * out[1], 3.0)), float) for k in (0.0, 4.0))
+        end = [int(v) for v in a + (b - a) / np.hypot(*(b - a)) * 90]
+        assert win._model_hit(*end) is None, "the ground"
+        _lead(win, at, end, steps)
+        far = float((win._ground_point(*end)[:2] - np.array(at[:2])) @ np.array(out))
+        if typed:
+            win._cmd_submit("1")
+        else:
+            assert win._guide_click(*end)
+        g = win.guides[-1]
+        assert g["z"] == pytest.approx(3.0, abs=0.01), "it went up in the air"
+        got = float((np.asarray(g["p"], float)[:2] - np.array(at[:2])) @ np.array(out))
+        assert got == pytest.approx(1.0 if typed else far, abs=0.02)
+
+
+@pytest.mark.parametrize("high", [3.0, 6.0])
+def test_dragged_up_past_a_house_behind_it_goes_on_up(yard, high):
+    win = yard((0, 0, 10, 8, 3.0), (0, 14, 10, 20, high))  # noqa: F811
+    aim(win, *SOUTH)
+    g = _start(win, (4.3, 8.0, 3.0))
+    x, y = px(win, (4.3, 8.0, 3.0))
+    for up in range(14, 180, 2):  # past its wall and its roof, and over the ground behind it
+        win._guide_preview(x, y + up)
+        assert g["up"], up
+
+
+@pytest.mark.parametrize("view", [SOUTH, SOUTH_EAST, ((-16.0, 26.0, 14.0), (5.0, 4.0, 2.0))])
+@pytest.mark.parametrize("nudge", [3, 6, 10, 15])
+def test_typed_after_a_small_nudge_onto_the_roof_it_goes_onto_the_roof(yard, view, nudge):
+    win = yard((0, 0, 10, 8, 3.0))  # noqa: F811
+    for at, on in (((4.3, 0.0, 3.0), (0, 1)), ((4.3, 8.0, 3.0), (0, -1)), ((10.0, 3.1, 3.0), (-1, 0)),
+                   ((0.0, 3.1, 3.0), (1, 0))):
+        aim(win, *view)
+        _start(win, at)
+        a, b = (np.array(px(win, (at[0] + k * on[0], at[1] + k * on[1], 3.0)), float) for k in (0.0, 1.0))
+        _lead(win, at, a + (b - a) / np.hypot(*(b - a)) * nudge, 1)
+        win._cmd_submit("1")
+        g = win.guides[-1]
+        assert float((np.asarray(g["p"], float)[:2] - np.array(at[:2])) @ np.array(on)) == pytest.approx(1.0), at
+        assert g["z"] == pytest.approx(3.0, abs=0.01)
+
+
+@pytest.mark.parametrize("kind", ["gable", "hip"])
+@pytest.mark.parametrize("over", [0.0, 0.5])
+def test_back_on_a_sloped_roof_after_the_wall_and_the_air_above_it(yard, kind, over):
+    win = yard((0, 0, 10, 8, 3.0), roof=RoofSpec(kind, pitch=20.0, overhang=over))  # noqa: F811
+    aim(win, *SOUTH)
+    solid = win.project.buildings[0].roof.solid
+    z = float(np.asarray(solid.vertices)[:, 2].min())
+    at = (4.3, -over, z)
+    g = _start(win, at)
+    if not over:  # (an edge that hangs over has no wall straight under it)
+        win._guide_preview(*px(win, (4.3, 0.0, z - 1.0)))
+    win._guide_preview(*px(win, (4.3, -over, z + 6.0)))
+    assert g["up"] and abs(win._guide_target(g, *px(win, (4.3, -over, z + 6.0)))) == pytest.approx(6.0, abs=0.1)
+    for far in (1.5, 3.0):
+        x, y = px(win, (4.3, far - over, z + far * np.tan(np.radians(20.0))))
+        d, up = _reads(win, g, (4.3, far - over, z + far * np.tan(np.radians(20.0))))
+        there = win._model_hit(x, y)["pos"]
+        assert not up and d == pytest.approx(float(there[1]) + over, abs=0.12), far
+
+
+def test_from_a_foot_edge_up_the_wall_and_over_the_roof_it_goes_on_up(yard):
+    win = yard((0, 0, 10, 8, 3.0), roof=RoofSpec("gable", pitch=20.0, overhang=0.0))  # noqa: F811
+    aim(win, *SOUTH)
+    g = _start(win, (4.3, 0.0, 0.0))
+    for p in ((4.3, 0.0, 1.0), (4.3, 0.0, 2.5), (4.3, 1.5, 3.5), (4.3, 3.0, 4.1), (4.3, 0.0, 9.0)):
+        win._guide_preview(*px(win, p))
+        assert g["up"], p

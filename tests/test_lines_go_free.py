@@ -144,12 +144,46 @@ def test_on_a_photo_only_the_direction_of_the_building_pulls(win, on_map, tool, 
     end = _start(win, tool)
     u = np.array([np.cos(np.radians(deg)), np.sin(np.radians(deg))])
     n = np.array([-u[1], u[0]])
+    east = -1000 * np.tan(np.radians(deg))  # there the line is on the plain axis
     for off in [*range(120, 15, -5), *range(-120, -15, 5), 0, 21, 30, 60]:
+        if deg == 4.0 and abs(off - east) < 21:
+            continue  # that one pulls too: the next test
         x, y = np.array(START) + 1000 * u + off * n
         if off == 0:
             assert abs(float((end(x, y) - np.array(START) / PX) @ n)) < 1e-9
         else:
             assert _off(win, end, x, y) < 1e-6, off
+
+
+@pytest.mark.parametrize("tool", TOOLS)
+@pytest.mark.parametrize("deg", [4.0, 6.0, -9.0])
+def test_by_a_building_a_little_turned_on_the_photo_north_and_east_pull_from_nearby(win, on_map, tool, deg):
+    on_map(deg)
+    end = _start(win, tool)
+    for length in (300, 1000):
+        for way in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+            a = np.array(way, float)
+            win._axis_held = None
+            x, y = np.array(START) + length * a + np.array([-a[1], a[0]])  # 1 px beside it
+            assert end(x, y) == pytest.approx((np.array(START) + length * a) / PX), (length, way)
+    for between in (0.62, 0.7):  # between the two it is free
+        t = np.radians(deg * between)
+        x, y = np.array(START) + 1000 * np.array([np.cos(t), np.sin(t)])
+        win._axis_held = None
+        assert _off(win, end, x, y) < 1e-6 or abs(deg) < 5.0
+
+
+@pytest.mark.parametrize("tool", TOOLS)
+@pytest.mark.parametrize("scale", [1.5, 2.0])
+def test_on_a_scaled_screen_it_pulls_from_as_near_as_on_a_plain_one(win, monkeypatch, tool, scale):
+    monkeypatch.setattr(win, "_guide_px", lambda: scale)
+    end = _start(win, tool)
+    straight = pytest.approx((500 + 1000 * scale) / PX), pytest.approx(500 / PX)
+    for off, pulled in ((30, False), (21, False), (14, True), (19, True), (21, False), (17, False)):
+        x, y = 500 + 1000 * scale, 500 + off * scale
+        got = end(x, y)
+        assert (tuple(got) == straight) == pulled, off
+        assert pulled or _off(win, end, x, y) < 1e-6
 
 
 @pytest.mark.parametrize("tool", TOOLS)
@@ -170,7 +204,8 @@ def test_the_label_on_a_photo_names_the_direction_it_follows(win, on_map):
         return win._rrect_side_label(end(*p) - b)
 
     assert label(np.array(START) + 1000 * u) == "1.43 m at -0.6° · along the building on the map"
-    assert label(np.array(START) + 1000 * np.array([-u[1], u[0]])) == "1.43 m at 89.4° · square to the building on the map"
+    square = np.array(START) + 1000 * np.array([-u[1], u[0]])
+    assert label(square) == "1.43 m at 89.4° · square to the building on the map"
     assert label((1500, 530)) == "1.43 m at 1.7°"
     on_map(None)
     win._axis_held = None

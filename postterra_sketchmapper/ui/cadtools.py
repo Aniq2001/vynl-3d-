@@ -1071,7 +1071,7 @@ class CadTools:
                 elif infer_res.kind == "axis_y":
                     self._axis_hit = "y"
                 if self._axis_hit is not None and base is not None:  # _along_axis holds it at the edge: no flicker
-                    self._axis_held = (np.asarray(base, float)[:2], self._axis_hit)
+                    self._axis_held = (np.asarray(base, float)[:2], self._axis_hit, self._pull_axes(base)[0][0])
                 out = np.array(infer_res.point, float)
             elif base is not None and self.ortho_on:
                 out = np.asarray(self._snap_xy(xy), float)
@@ -1162,6 +1162,8 @@ class CadTools:
             return None
         a, b, c = (np.asarray(p, float)[:2] for p in g)
         m = np.column_stack([b - a, c - a]) / 4.0  # metres on the ground a pixel to the side and a pixel down
+        if hasattr(self, "_guide_px"):
+            m = m * self._guide_px()  # (Windows' scaling)
         det = abs(float(np.linalg.det(m)))
         if not det > 1e-12:
             return None
@@ -1182,34 +1184,36 @@ class CadTools:
         b, raw = np.asarray(base, float)[:2], np.asarray(xy, float)[:2]
         axis = None
         if getattr(self, "axis_snap_on", True):
-            for angle, origin in self._pull_axes(b):
-                out, axis = self._on_near_axis(raw, b, angle, origin, near)
+            for angle, origin, deg in self._pull_axes(b):
+                out, axis = self._on_near_axis(raw, b, angle, origin, deg, near)
                 if axis is not None:
                     break
         self._axis_hit = axis
-        self._axis_held = (b, axis) if axis else None
+        self._axis_held = (b, axis, angle) if axis else None
         return np.asarray(self._snap_xy(raw) if axis is None else out, float)
 
     def _pull_axes(self, b) -> list:
-        """The axes that pull a line from *b*: [(the angle they are turned by, where the grid steps on them start)]."""
+        """The axes that pull a line from *b*: [(the angle they are turned by, where the grid steps on them start, from
+        how many degrees they pull)]."""
+        usual = cad.AXIS_LOCK_DEG
         if hasattr(self, "axes_turned") and self.axes_turned():  # turned drawing axes (ui/rectaxes.py)
-            return [self.draw_axes()]
-        plain = (0.0, (0.0, 0.0))
+            return [(*self.draw_axes(), usual)]
         angle = self._infer_axes_angle() if hasattr(self, "_infer_axes_angle") else 0.0
         if abs(angle) < 1e-9:
-            return [plain]
-        # along the building on the map; north and east only when they are clearly something else, or the line was
-        # pulled two ways at once and hardly free between them
-        return [(angle, b)] + ([plain] if abs(rd.fold90(angle)) >= 10.0 else [])
+            return [(0.0, (0.0, 0.0), usual)]
+        # along the building on the map; north and east too, but the nearer they are to that the closer the mouse must
+        # come to them, or the line was pulled two ways at once and hardly free between them
+        left = min(usual, (abs(rd.fold90(angle)) - usual) / 2.0)
+        return [(angle, b, usual)] + ([(0.0, (0.0, 0.0), left)] if left > 0.0 else [])
 
-    def _on_near_axis(self, raw, b, angle, origin, near) -> tuple:
+    def _on_near_axis(self, raw, b, angle, origin, deg, near) -> tuple:
         """(the point, "x" / "y") on the red or green axis from *b* (the axes turned by *angle*) when the mouse at *raw*
-        is near it, else (None, None)."""
+        is near it (within *deg* degrees, and *near*), else (None, None)."""
         bl, rl = rd.to_axes(b, angle, origin), rd.to_axes(raw, angle, origin)
         held = getattr(self, "_axis_held", None)
-        held = held[1] if held is not None and np.allclose(held[0], b) else None
-        for deg, px in ((2 * cad.AXIS_LOCK_DEG, HOLD_PX), (cad.AXIS_LOCK_DEG, PULL_PX)):
-            _p, axis = cad.axis_lock(tuple(bl), tuple(rl), tolerance_deg=deg)
+        held = held[1] if held is not None and np.allclose(held[0], b) and abs(held[2] - angle) < 1e-9 else None
+        for within, px in ((2 * deg, HOLD_PX), (deg, PULL_PX)):
+            _p, axis = cad.axis_lock(tuple(bl), tuple(rl), tolerance_deg=within)
             if axis is None or (px == HOLD_PX and axis != held):
                 continue
             i = "xy".index(axis)

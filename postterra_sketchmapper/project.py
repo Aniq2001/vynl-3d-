@@ -5706,9 +5706,30 @@ class Project(GroupOps):
         if not slot:
             self.building_face_textures.pop(bid, None)
 
+    @staticmethod
+    def _face_outline(b: Building, key: str):
+        """The outline (points of its loops, the outer one first) of building *b*'s face *key*, or None."""
+        kind, _, i = str(key).partition(":")
+        s = b.solid if kind == "solid" else b.roof.solid if kind == "roof_solid" and b.roof is not None else None
+        if s is not None:
+            return [np.asarray(s.vertices[loop], float) for loop in s.faces[int(i)]]
+        poly = orient(b.polygon, 1.0)
+        rings = [np.asarray(ring.coords)[:-1, :2] for ring in (poly.exterior, *poly.interiors)]
+        z0, z1 = float(b.base_z), float(b.roof_z)
+        if kind in ("roof", "floor"):
+            return [np.column_stack([ring, np.full(len(ring), z1 if kind == "roof" else z0)]) for ring in rings]
+        if kind != "wall":
+            return None
+        ring_idx, _, e = i.partition(":")
+        ring = rings[int(ring_idx)]
+        a, c = ring[int(e)], ring[(int(e) + 1) % len(ring)]
+        return [np.array([[*a, z0], [*c, z0], [*c, z1], [*a, z1]], float)]
+
     def _migrate_face_textures(self, b_old: Building, b_new: Building, source_textures: dict | None = None,
                                target_id: int | None = None):
-        """Carry per-face textures from *b_old* onto matching faces of *b_new* after solid promotion or face edits."""
+        """Carry per-face textures from *b_old* onto matching faces of *b_new* after solid promotion or face edits. A
+        face takes the paint of the face it was: of the old ones near its plane, the one it covers most of. That may be
+        one without paint: a plain wall stays plain however near its plane a painted door is."""
         src_id = int(b_old.id)
         dst_id = src_id if target_id is None else int(target_id)
         old_map = dict(source_textures) if source_textures is not None else dict(
@@ -5725,6 +5746,54 @@ class Project(GroupOps):
         migrated: dict[str, SurfaceTexture] = {}
         matched_old: set[str] = set()
         unmatched_new: list = []
+        plain_old = [rec for rec in old_recs if rec[0] not in old_map]
+        plain_at = [np.array([rec[k] for rec in plain_old], float).reshape(-1, 3) for k in (2, 3, 4, 5)]
+        outlines: dict = {}
+
+        def flat(b, key, n):
+            """The face *key* of *b* as a polygon, seen along *n*."""
+            u = np.cross(n, (0.0, 0.0, 1.0) if abs(float(n[2])) < 0.9 else (1.0, 0.0, 0.0))
+            u /= np.linalg.norm(u)
+            at = (id(b), key)
+            if at not in outlines:
+                outlines[at] = self._face_outline(b, key)
+            loops = outlines[at]
+            if not loops:
+                return shapely.Polygon()
+            axes = np.column_stack([u, np.cross(n, u)])
+            return shapely.Polygon(loops[0] @ axes, [h @ axes for h in loops[1:]]).buffer(0)
+
+        def covers(rec, new_poly, ofk) -> tuple:
+            """How much of the old face *ofk* the new face *rec* covers: the share of it, and the area."""
+            old_poly = flat(b_old, ofk, rec[2])
+            area = float(new_poly.intersection(old_poly).area) if old_poly.area > 1e-9 else 0.0
+            return (round(area / old_poly.area, 2), area) if area > 1e-9 else (0.0, 0.0)
+
+        def plain_near(rec, reach) -> list:
+            """The keys of the old faces without paint that the new face *rec* may have been."""
+            _k, nk, nn, nc, nlo, nhi, nroof = rec
+            if not plain_old:
+                return []
+            on, oc, olo, ohi = plain_at
+            ok = (on @ nn > 0.96) & (np.abs(np.einsum("ij,ij->i", nc - oc, on)) <= reach)
+            if np.isfinite(reach):
+                ok &= np.all((nlo <= ohi + 0.15) & (nhi >= olo - 0.15), axis=1)
+            return [plain_old[i][0] for i in np.flatnonzero(ok)
+                    if plain_old[i][1] == nk and plain_old[i][6] == nroof]
+
+        def was(rec, painted, reach=0.15, gone=None):
+            """Which of *painted* [(score, texture, old key)] the new face *rec* was, or None: a face without paint."""
+            plain = [k for k in plain_near(rec, reach) if gone is None or k in gone]
+            if not plain and len(painted) == 1:
+                return painted[0]
+            new_poly = flat(b_new, rec[0], rec[2])
+            much = [(covers(rec, new_poly, row[2]), -row[0], row) for row in painted]
+            share, _s, best = max(much, key=lambda t: t[:2])
+            for k in plain:
+                here = covers(rec, new_poly, k)
+                if here[0] > share[0] or (here[0] == share[0] and here[1] > share[1] * 1.001 + 1e-9):
+                    return None
+            return best
 
         def edge_of(slope, n, roof) -> bool:  # the upright edge of a roof looks much the way its steep slope did
             return bool(roof) and abs(float(n[2])) < 0.05 and float(slope[2]) > 0.15
@@ -5735,11 +5804,13 @@ class Project(GroupOps):
             same = old_by_key.get(nfk)
             if (same is not None and nfk in old_map and same[6] == nroof and same[1] == nk
                     and float(np.dot(same[2], nn)) > 0.96 and not edge_of(same[2], nn, nroof)
-                    and abs(float(np.dot(nc - same[3], same[2]))) <= 0.15):
+                    and abs(float(np.dot(nc - same[3], same[2]))) <= 0.15
+                    and all(np.allclose(p, q, rtol=0.0, atol=1e-6) for p, q in ((nc, same[3]), (nlo, same[4]),
+                                                                                (nhi, same[5])))):
                 migrated[nfk] = old_map[nfk]
                 matched_old.add(nfk)
                 continue
-            best = None
+            near = []
             for ofk, ok, on, oc, olo, ohi, oroof, otex in painted_old:
                 if oroof != nroof or ok != nk:
                     continue
@@ -5748,23 +5819,27 @@ class Project(GroupOps):
                 pdist = abs(float(np.dot(nc - oc, on)))
                 if pdist > 0.15:
                     continue
-                if not (np.all(nlo <= ohi + 0.15) and np.all(nhi >= olo - 0.15)):
+                if ofk != nfk and not (np.all(nlo <= ohi + 0.15) and np.all(nhi >= olo - 0.15)):
                     continue
-                score = pdist + 0.01 * float(np.linalg.norm(nc - oc))
-                if best is None or score < best[0]:
-                    best = (score, otex, ofk)
-            if best is not None:
-                migrated[nfk] = best[1]
-                matched_old.add(best[2])
+                near.append((pdist + 0.01 * float(np.linalg.norm(nc - oc)), otex, ofk))
+            if near:
+                best = was(rec, near)
+                if best is not None:
+                    migrated[nfk] = best[1]
+                    matched_old.add(best[2])
             else:
                 unmatched_new.append(rec)
         # Second pass: faces translated along their own normal (e.g. Push/Pull on a painted wall/roof)
         remaining_old = [row for row in painted_old if row[0] not in matched_old]
         if remaining_old and unmatched_new:
             still_unmatched = []
+            new_n, new_c, new_lo, new_hi = (np.array([rec[k] for rec in new_recs], float) for k in (2, 3, 4, 5))
+            gone = {ofk for ofk, _ok, on, oc, olo, ohi, _r in plain_old  # the plain faces that are not where they were
+                    if not np.any((new_n @ on > 0.9999) & (np.abs((new_c - oc) @ on) < 1e-3)
+                                  & np.all((new_lo <= ohi + 1e-3) & (new_hi >= olo - 1e-3), axis=1))}
             for rec in unmatched_new:
                 nfk, nk, nn, nc, _nlo, _nhi, nroof = rec
-                best = None
+                near = []
                 for ofk, ok, on, oc, olo, ohi, oroof, otex in remaining_old:
                     if oroof != nroof or ok != nk or float(np.dot(on, nn)) <= 0.96 or edge_of(on, nn, nroof):
                         continue
@@ -5773,12 +5848,12 @@ class Project(GroupOps):
                         continue
                     tdist = float(np.linalg.norm(proj - oc))
                     ndist = abs(float(np.dot(nc - oc, on)))
-                    score = tdist + 0.05 * ndist
-                    if best is None or score < best[0]:
-                        best = (score, otex, ofk)
-                if best is not None:
-                    migrated[nfk] = best[1]
-                    matched_old.add(best[2])
+                    near.append((tdist + 0.05 * ndist, otex, ofk))
+                if near:
+                    best = was(rec, near, np.inf, gone)
+                    if best is not None:
+                        migrated[nfk] = best[1]
+                        matched_old.add(best[2])
                 else:
                     still_unmatched.append(rec)
             # Third pass (refitted roof slopes/faces whose bbox shifted further than 0.15 m when walls resized)

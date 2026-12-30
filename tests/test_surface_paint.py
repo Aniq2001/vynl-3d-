@@ -265,6 +265,7 @@ def test_the_window(qapp, house):
         dlg.tool["brush"].setChecked(True)
         dlg.colour = (1, 2, 3)
         QTest.mouseClick(v, QtCore.Qt.LeftButton, QtCore.Qt.AltModifier, mid)
+        QTest.keyRelease(v, QtCore.Qt.Key_Alt)  # else Qt holds it for the tests after this one
         assert dlg.colour == (200, 30, 30)
         at = QtCore.QPointF(100, 90)
         was = v.place(at)

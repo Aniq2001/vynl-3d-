@@ -377,6 +377,19 @@ def _place_triangles(project, bid: int) -> np.ndarray:
     return np.array([[(x0, y0, 0.0), (x1, y0, 0.0), (x1, y1, 0.0)], [(x0, y0, 0.0), (x1, y1, 0.0), (x0, y1, 0.0)]])
 
 
+def wall_place(project, bid: int) -> tuple | None:
+    """The world box (x0, y0, x1, y1) of the photo that a wall of building *bid* takes (piece_for_face); None when the
+    building is not there."""
+    if project.building(int(bid)) is None or not project.building_face_keys(int(bid)):
+        return None
+    T = _place_triangles(project, bid)
+    st = _local_st(project, T, np.full(len(T), int(bid)))
+    (s0, t0), (s1, t1) = st.min(axis=0), st.max(axis=0)
+    fr = frame_of(project.building(int(bid)))
+    C = np.array([[s0, t0], [s1, t0], [s1, t1], [s0, t1]]) @ fr[:2, :2].T + fr[:2, 3]
+    return (*(float(v) for v in C.min(axis=0)), *(float(v) for v in C.max(axis=0)))
+
+
 # --------------------------------------------------------------------------- paste on a face
 def face_triangles(project, bid: int, keys) -> np.ndarray:
     """(n, 3, 3) triangles of the faces *keys* of building *bid* as the model draws them now."""

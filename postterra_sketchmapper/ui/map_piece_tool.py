@@ -208,7 +208,7 @@ class MapPiecePart:
                 k += bool(mtc.apply_sample_to_model(prj, i, piece.place, all_parts=True, checkpoint=not k))
         if k:
             self._after_model_change()
-            on = ([f"{n} face{'s' if n != 1 else ''}"] if n else []) + [f"{k} 3D model{'s' if k != 1 else ''}"]
+            on = ([self._walls_said(faces)] if n else []) + [f"{k} 3D model{'s' if k != 1 else ''}"]
             self.statusBar().showMessage(f"Pasted {piece.name} on {' and '.join(on)} (Ctrl+Z to undo)")
         return n, k
 
@@ -260,11 +260,27 @@ class MapPiecePart:
             self._ig_after_paint(before_st)
         else:
             self.render_model()
-        kinds = {prj._face_key_kind(int(b), fk) for b, fks in faces.items() for fk in fks}
-        what = "wall" if kinds == {"walls"} else "face"
-        self.statusBar().showMessage(f"Pasted {piece.name} on {n} {what}{'s' if n != 1 else ''} · it stays there when "
-                                     "the buildings move (Ctrl+Z to undo)")
+        self.statusBar().showMessage(f"Pasted {piece.name} on {self._walls_said(faces, n)} · it stays there when the "
+                                     "buildings move (Ctrl+Z to undo)")
         return n
+
+    def _walls_said(self, faces: dict, n: int = 0) -> str:
+        """In words, what the building faces *faces* {building id: [face keys]} are: "1 wall", "the walls of 2
+        buildings", else "*n* faces" (a wall can be more than one face: with a gable over it, or round a door)."""
+        prj = self.project
+        there = {int(b): set(fks) for b, fks in faces.items() if fks}
+        n = n or sum(len(fks) for fks in there.values())
+        kind = {b: {fk for fk, k in prj.building_face_keys(b) if k == "walls"} for b in there}
+        if len(there) == 1 and all(len(fks) == 1 and fks <= kind[b] for b, fks in there.items()):
+            return "1 wall"
+        if there and all(fks == kind[b] for b, fks in there.items()):
+            return f"the walls of {len(there)} building{'s' if len(there) != 1 else ''}"
+        return f"{n} face{'s' if n != 1 else ''}"
+
+    def _copied_piece(self):
+        """The map or the piece of one that was copied last, whatever the Paint Bucket holds by now; else None."""
+        piece, sample = self._map_piece, getattr(self, "_copied_texture", None)
+        return piece if piece is not None and sample is not None and sample.label == piece.name else None
 
     def sample_material(self, hit) -> bool:
         """Copying a face that wears a map piece takes that piece (fitted and glued where it is pasted next)."""
@@ -351,22 +367,22 @@ class MapPiecePart:
         keys]} and on the 3D models chosen with them: one undo step."""
         from ..solid_ops import _OneStep
 
-        prj, sample, piece = self.project, self._copied_texture, self._map_piece
-        if sample is None:  # nothing copied, but the Satellite photo or the Street map is the material
-            return self.paint_walls_from_map(faces, self.map_material_chosen())
+        prj, sample, piece = self.project, self._copied_texture, self._copied_piece()
         no_b, no_m = prj.locked_items()
         faces = {b: fks for b, fks in faces.items() if fks and b not in no_b}
         mids = [m for m in self._selection_with_groups()[1]
                 if m not in no_m and not mtc.is_ground_map_model(prj.model(m))]
+        if faces and sample is None:  # nothing copied, but the Satellite photo or the Street map is the material
+            return self.paint_walls_from_map(faces, self.map_material_chosen(), mids=mids)
         if not faces:
             self.statusBar().showMessage("Nothing could be pasted: that building is locked, unlock it first")
             return False
-        if self.map_piece_active() and sample.label == piece.name:
-            if piece.place is None:
+        if piece is not None:
+            if piece.place is None or not mids:
                 return bool(self.paste_map_piece_on(faces, piece))
-            return any(self._mpc_place_on(faces, mids)) if mids else bool(self.paste_map_piece_on(faces))
+            return any(self._mpc_place_on(faces, mids, piece))
         if sample.is_projected:
-            return self.paste_place_on(faces, sample, mids)
+            return any(self.paste_place_on(faces, sample, mids))
         look, before_st = mtc.surface_of(sample), len(prj.stickers)
         with _OneStep(prj):
             for b, fks in faces.items():
@@ -376,18 +392,19 @@ class MapPiecePart:
         if k:
             self._after_model_change()
         self._ig_after_paint(before_st)
-        n = sum(len(fks) for fks in faces.values())
         models = f" and {k} 3D model{'s' if k != 1 else ''}" if k else ""
-        self.statusBar().showMessage(f"Pasted {look.name} on {n} wall{'s' if n != 1 else ''}{models} (Ctrl+Z to undo)")
+        self.statusBar().showMessage(f"Pasted {look.name} on {self._walls_said(faces)}{models} (Ctrl+Z to undo)")
         return True
 
-    def paste_place_on(self, faces: dict, sample, mids=(), checkpoint: bool = True) -> bool:
+    def paste_place_on(self, faces: dict, sample, mids=(), checkpoint: bool = True) -> tuple:
         """The map *sample* on building faces {building id: [face keys]}, a wall taking the photo of its building's
-        place, and on the 3D models *mids*: one undo step (of the caller's, without *checkpoint*)."""
+        place, and on the 3D models *mids*: one undo step (of the caller's, without *checkpoint*). (faces, models) that
+        took it."""
         piece = mp.MapPiece(np.asarray(sample.image), sample.bounds, sample.label, sample.label, sample)
+        self._pm_last_roofs = None  # (a click on the photo now moves no roof painted before)
         if mids:
-            return any(self._mpc_place_on(faces, mids, piece))
-        return bool(self.paste_map_piece_on(faces, piece, checkpoint))
+            return self._mpc_place_on(faces, mids, piece)
+        return self.paste_map_piece_on(faces, piece, checkpoint), 0
 
     def paste_texture_to_selection(self, bids=None, mids=None, *, surface: str | None = None) -> bool:
         """Ctrl+Shift+V: the walls take it when the mouse points at one (_walls_pointed_at). Else, with a map piece held,
@@ -401,9 +418,8 @@ class MapPiecePart:
             bids, mids = self._paste_targets()
         surface = surface or "roof"
         kinds = mtc._normalize_surfaces(surface)
-        piece = self._map_piece
-        sample = getattr(self, "_copied_texture", None)
-        if not self.map_piece_active() or sample is None or sample.label != piece.name:
+        piece = self._copied_piece()
+        if piece is None:
             return super().paste_texture_to_selection(bids, mids, surface=surface)
         if bids is None:
             bids, _m = self._selection_with_groups()
@@ -433,10 +449,12 @@ class MapPiecePart:
             except ValueError:
                 continue
         self.render_model()
-        what = {("roof",): "roof face", ("walls",): "wall"}.get(tuple(kinds), "face")
-        hint = " · for the walls: point at one, then Ctrl+Shift+V" if kinds == ["roof"] else ""
-        self.statusBar().showMessage(f"Pasted {piece.name} on {done} {what}{'s' if done != 1 else ''} · it "
-                                     f"stays there when the buildings move (Ctrl+Z to undo){hint}")
+        on, hint = self._walls_said({b: [fk for i, fk in todo if i == b] for b in dict(todo)}, done), ""
+        if kinds == ["roof"]:
+            on = f"{done} roof face{'s' if done != 1 else ''}"
+            hint = " · for the walls: point at one, then Ctrl+Shift+V"
+        self.statusBar().showMessage(f"Pasted {piece.name} on {on} · it stays there when the buildings move "
+                                     f"(Ctrl+Z to undo){hint}")
         return done > 0
 
     # ------------------------------------------------------------------ the tool's clicks

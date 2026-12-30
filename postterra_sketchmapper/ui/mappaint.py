@@ -21,18 +21,25 @@ _selected_building_ids, _after_model_change, t_source, t_w, t_h, and the Materia
 """
 from __future__ import annotations
 
+import contextlib
+
 import numpy as np
+import shapely
 from PySide6 import QtWidgets
 from PySide6.QtCore import Qt
 
 from .. import design_materials as dm
+from .. import map_piece as mp
 from .. import map_texture_copy as mtc
 from .. import mapphoto
 from ..geo import GeoFrame, LocationError
+from ..solid_ops import _OneStep
 from . import store
 from .mappicker import SOURCES, NetworkFetcher
 
 MAP_MATERIALS = {name: key for key, name in mapphoto.NAMES.items()}  # "Satellite photo": "satellite", ...
+NO_BARE_WALL = ("Nothing changed: there is no wall without its own material · to paint one of a group, open the group "
+                "(double-click) and click the wall")
 NEED_PLACE = ("Put the design on the map first (File → Find location on the map, or File → Export for maps → "
               "Location on Earth): then the roofs can take the map's photo of the place.")
 
@@ -65,6 +72,8 @@ class MapPaintTools:
     def _init_map_paint(self):
         self._map_photos = {}  # (source, place) -> the MapPhoto fetched last, for more roofs without the web
         self._map_job_n = 0  # the newest fetch; an older one's tiles are dropped when they come
+        self._map_again = None  # (what it is for, a call that asks again) of the fetch under way
+        self._map_waiting = []  # those of clicks whose fetch a newer one dropped: asked again when that one is done
         self._own_map_fetcher = None
         self.map_paint_busy = False
         self._copied_texture: mtc.MapTextureSample | None = None
@@ -208,13 +217,18 @@ class MapPaintTools:
                     return photo
         return None
 
-    def fetch_map_photo(self, bounds, source: str, done, what: str = "the map photo"):
+    def fetch_map_photo(self, bounds, source: str, done, what: str = "the map photo", again=None):
         """Fetch the tiles over the drawing's box *bounds* and call ``done(photo)`` with the MapPhoto. When the
-        map has too little there, the user is told and *done* is not called. Raises LocationError / ValueError
-        when the design has no usable place."""
+        map has too little there, the user is told and *done* is not called. A fetch still under way is dropped; with
+        *again* = (what it is for, a call) that call asks for it once more when this one is done. Raises
+        LocationError / ValueError when the design has no usable place."""
         frame = GeoFrame(self.project.location, self.project.offset)
         info = SOURCES[source]
         job = mapphoto.plan_photo(frame, bounds, source, info["max_zoom"])
+        dropped, self._map_again = self._map_again if self.map_paint_busy else None, again
+        if dropped is not None:
+            self._map_waiting.append(dropped)
+        self._map_waiting = [w for w in self._map_waiting if again is None or w[0] != again[0]]
         self._map_job_n += 1
         n = self._map_job_n
         keys = job.tiles()
@@ -234,12 +248,15 @@ class MapPaintTools:
                 else:
                     msg = (f"The {info['name'].lower()} map sent no pictures for this place. Try the other map "
                            "(Satellite photo / Street map) or again later.")
+                self._map_waiting = []
                 self.statusBar().showMessage(msg)
                 self.error(msg)
                 return
             self._map_photos = {k: v for k, v in self._map_photos.items() if k[0] != source}
             self._map_photos[(source, place)] = photo
             done(photo)
+            while self._map_waiting and not self.map_paint_busy:
+                self._map_waiting.pop(0)[1]()
 
         def ask(key):
             fetcher.tile(("map-paint", source, job.zoom) + key, job.url(info["url"], *key),
@@ -268,12 +285,15 @@ class MapPaintTools:
 
     # ------------------------------------------------------------------ Roofs from the map
     def paint_roofs_from_map(self, ids=None, source: str | None = None, ground: bool | None = None, done=None,
-                             note: str = "") -> bool:
+                             note: str = "", walls: dict | None = None) -> bool:
         """Give roofs the map's picture of their place: the buildings *ids* (None: the selected ones, else all),
         from a local GeoTIFF / ground photo when one overlaps them (offline, instant, live-following), else from
         *source* ('satellite' or 'streets'; None: the Materials panel's choice), with *ground* the map is
-        laid on the ground under them too. One undo step. True when it started (the tiles may still be coming)."""
+        laid on the ground under them too, and the *walls* {building id: [face keys]} take it as paint_walls_from_map
+        gives it. One undo step. True when it started (the tiles may still be coming)."""
         prj = self.project
+        asked = ("roofs", id(prj), tuple(ids or ()), source, ground, repr(walls))
+        again = asked, lambda: self.project is prj and self.paint_roofs_from_map(ids, source, ground, done, note, walls)
         explicit_source = source if source in SOURCES else None
         local_grounds = [m for m in mtc.find_map_models(prj) if mtc.is_local_geotiff_model(m)]
         if not prj.location.is_set and not local_grounds:
@@ -285,9 +305,8 @@ class MapPaintTools:
             return False
         if ids is None:
             ids = self._selected_building_ids() or [b.id for b in prj.buildings]
-        editable = getattr(self, "_editable", lambda _bid: True)
-        wanted = {int(i) for i in ids}
-        blds = [b for b in prj.buildings if b.id in wanted and editable(b.id)]
+        wanted, locked = {int(i) for i in ids}, prj.locked_items()[0]
+        blds = [b for b in prj.buildings if b.id in wanted and b.id not in locked]
         if not blds:
             self.error("Those buildings are on a locked layer: unlock it to paint their roofs.")
             return False
@@ -319,6 +338,8 @@ class MapPaintTools:
                         if hasattr(self, "cmd_bar"):
                             self.cmd_bar.log(msg)
                         res = {"roofs": painted, "plate": None, "source": "geotiff"}
+                        if walls:
+                            self.paint_walls_from_map(walls, source, checkpoint=False, roofs=painted)
                         if done is not None:
                             done(res)
                         return True
@@ -329,7 +350,8 @@ class MapPaintTools:
         source = explicit_source if explicit_source is not None else self.map_paint_source()
         ground = self.map_paint_ground() if ground is None else bool(ground)
         margin = mapphoto.GROUND_MARGIN if ground else mapphoto.EDGE
-        bounds = mapphoto.site_bounds([b.polygon for b in blds], margin)
+        places = [mp.wall_place(prj, i) for i in walls or ()]  # (one photo for the roofs and the walls)
+        bounds = mapphoto.site_bounds([b.polygon for b in blds] + [shapely.box(*p) for p in places if p], margin)
 
         def paint(photo):
             now = {b.id: b for b in prj.buildings}  # as they are when the tiles have come
@@ -349,6 +371,8 @@ class MapPaintTools:
                    + SOURCES[source]["credit"])
             self.statusBar().showMessage(msg)
             self.cmd_bar.log(msg)
+            if walls:
+                self.paint_walls_from_map(walls, source, checkpoint=False, roofs=len(roofs))
             if done is not None:
                 done(res)
 
@@ -359,47 +383,100 @@ class MapPaintTools:
         try:
             self.fetch_map_photo(bounds, source, paint,
                                  what=f"the {SOURCES[source]['name'].lower()} map for {len(blds)} roof"
-                                      + ("s" if len(blds) != 1 else ""))
+                                      + ("s" if len(blds) != 1 else ""), again=again)
         except (LocationError, ValueError) as e:
             self.error(str(e))
             return False
         return True
 
-    def paint_walls_from_map(self, faces: dict, source: str | None = None, checkpoint: bool = True) -> bool:
-        """The map's photo on the building walls *faces* {building id: [face keys]}: each takes the photo of its
-        building's place and keeps it (map_piece.py). It comes from where the roofs' does (paint_roofs_from_map): a
-        GeoTIFF or ground photo of the design that lies there, else the map *source*. One undo step (of the caller's,
-        without *checkpoint*). True when it started: the tiles may still be coming."""
+    def paint_walls_from_map(self, faces: dict, source: str | None = None, checkpoint: bool = True, mids=(),
+                             roofs: int = 0) -> bool:
+        """The map's photo on the building walls *faces* {building id: [face keys]}, each taking the photo of its
+        building's place and keeping it (map_piece.py), and on the 3D models *mids*. It comes from where the roofs'
+        does (paint_roofs_from_map): each place its own GeoTIFF or ground photo when all lie on one, else the map
+        *source*. One undo step (of the caller's, without *checkpoint*, when the photo is here already; it has painted
+        *roofs* roofs). True when it started: the tiles may still be coming."""
         prj = self.project
-        here = {b.id: b for b in prj.buildings if faces.get(b.id) and self._editable(b.id)}
-        if not here:
-            self.error("Those buildings are on a locked layer: unlock it to paint their walls.")
+        held = prj.locked_items()
+        walls = {int(i): list(fks) for i, fks in faces.items() if fks and i not in held[0]}
+        mids = [int(m) for m in mids if m not in held[1]]
+
+        def places() -> dict:
+            """{(building id, None) or (None, model id): the box of the photo it takes}, as they stand now."""
+            at = {(i, None): mp.wall_place(prj, i) for i in walls}
+            at.update({(None, m): mtc._model_xy_bounds(prj.model(m)) for m in mids})
+            return {k: box for k, box in at.items() if box is not None}
+
+        def paint(chosen: dict, step: bool, credit: str = "") -> bool:
+            """Lay the photos *chosen* {place: sample} on: one undo step, or none of their own without *step*."""
+            by = {}
+            for (bid, mid), s in chosen.items():
+                _s, there, models = by.setdefault(id(s), (s, {}, []))
+                if mid is None:
+                    there[bid] = walls[bid]
+                else:
+                    models.append(mid)
+            n = k = 0
+            with _OneStep(prj) if step and (len(by) > 1 or mids) else contextlib.nullcontext():
+                for s, there, models in by.values():
+                    a, b = self.paste_place_on(there, s, models, checkpoint=step)
+                    n, k = n + a, k + b
+            if not (n or k):
+                return False
+            on = ([f"{roofs} roof{'s' if roofs != 1 else ''}"] if roofs else [])
+            on += [self._walls_said({i: walls[i] for i, _m in chosen if i is not None})] if n else []
+            on += [f"{k} 3D model{'s' if k != 1 else ''}"] if k else []
+            names = ", ".join(dict.fromkeys(s.label for s, *_ in by.values()))
+            self.statusBar().showMessage(f"Pasted {names} on {' and '.join(on)} (Ctrl+Z to undo){credit}")
+            return True
+
+        boxes = places()
+        if not boxes:
+            if any(fks and i in held[0] for i, fks in faces.items()):
+                self.error("Those buildings are locked: unlock them (or their layer) to paint their walls.")
+            else:
+                self.statusBar().showMessage(NO_BARE_WALL)
             return False
-        faces = {i: list(faces[i]) for i in here}
-        boxes = np.array([mtc._building_roof_bounds(b) for b in here.values()], float)
-        bounds = (*boxes[:, :2].min(axis=0), *boxes[:, 2:].max(axis=0))
-
-        def paint(sample):
-            return sample is not None and self.paste_place_on(faces, sample, checkpoint=checkpoint)
-
         if source != "streets" or not prj.location.is_set:
-            near = [s for s in (mtc.sample_from_ground_model(m) for m in mtc.find_map_models(prj)
-                                if mtc.is_local_geotiff_model(m)) if s is not None and s.overlap_area(bounds) > 0.0]
-            if near:
-                return paint(mtc._best_sample_for_bounds(near, bounds))
+            local = [s for s in (mtc.sample_from_ground_model(m) for m in mtc.find_map_models(prj)
+                                 if mtc.is_local_geotiff_model(m)) if s is not None]
+            own = {k: [s for s in local if s.overlap_area(box) > 0.0] for k, box in boxes.items()}
+            if any(own.values()) and (all(own.values()) or not prj.location.is_set):
+                return paint({k: mtc._best_sample_for_bounds(s, boxes[k]) for k, s in own.items() if s}, checkpoint)
         source = source if source in SOURCES else self.map_paint_source()
+
+        def online(photo, step: bool = True) -> bool:
+            """The internet's *photo* on what still lies on it (the tiles take a while). True when it went on."""
+            if self.project is not prj:
+                return False  # another design was opened meanwhile
+            s = mtc.sample_from_map_photo(photo)
+            on = {k: s for k, box in places().items() if s is not None and s.overlap_area(box) > 0.0}
+            if not on:
+                self.statusBar().showMessage("Nothing was painted: it was moved before the map's photo came. "
+                                             "Click it again")
+                return False
+            return paint(on, step, f" · {SOURCES[source]['credit']}")
+
+        bounds = mapphoto.site_bounds([shapely.box(*box) for box in boxes.values()], 0.0)
         photo = self._photo_at_hand(source, bounds)
         if photo is not None:
-            return paint(mtc.sample_from_map_photo(photo))
+            return online(photo, checkpoint)
         if not prj.location.is_set:
             self.error(NEED_PLACE)
             return False
+        asked = ("walls", id(prj), repr(walls), tuple(mids), source)
+        again = asked, lambda: self.project is prj and self.paint_walls_from_map(walls, source, mids=mids)
+
+        def came(photo):  # (a step of its own: whatever the caller did may be undone by now)
+            self._map_material_thumb(photo)
+            online(photo)
+
+        e = mapphoto.EDGE
         try:
-            self.fetch_map_photo(mapphoto.site_bounds([b.polygon for b in here.values()], mapphoto.EDGE), source,
-                                 lambda got: paint(mtc.sample_from_map_photo(got)),
-                                 what=f"the {SOURCES[source]['name'].lower()} map for the walls")
-        except (LocationError, ValueError) as e:
-            self.error(str(e))
+            self.fetch_map_photo((bounds[0] - e, bounds[1] - e, bounds[2] + e, bounds[3] + e), source, came,
+                                 what=f"the {SOURCES[source]['name'].lower()} map for the walls", again=again)
+        except (LocationError, ValueError) as err:
+            self.error(str(err))
             return False
         return True
 
@@ -786,6 +863,10 @@ class MapPaintTools:
         walls = self._walls_clicked(hit, ids)
         note = "" if hit["normal"][2] > 0.5 else " (a photo from above shows roofs, so the roof took it)"
 
+        if walls and not any(walls.values()) and not mids_in_group:
+            self.statusBar().showMessage(NO_BARE_WALL)
+            return True
+
         if sample is not None and sample.is_projected:
             b_bounds = None
             xs0, ys0, xs1, ys1 = [], [], [], []
@@ -798,13 +879,13 @@ class MapPaintTools:
             is_online_source = source is not None and sample.source_key == source and source in SOURCES
             if not is_online_source or (b_bounds is not None and sample.covers_xy(b_bounds)) or not prj.location.is_set:
                 if walls:
-                    return self.paste_place_on(walls, sample, mids_in_group)
+                    return any(self.paste_place_on(walls, sample, mids_in_group))
                 return self._apply_projected_to_targets(sample, ids, mids_in_group, note=note)
 
         if source is not None:
             self.set_map_paint_source(source)
             if walls:
-                return self.paint_walls_from_map(walls, source)
+                return self.paint_walls_from_map(walls, source, mids=mids_in_group)
             return self.paint_roofs_from_map(ids, source, ground=False, note=note)
         return False
 

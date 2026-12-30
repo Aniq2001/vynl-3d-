@@ -7553,12 +7553,12 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
                 return
             prj, source, where = self.project, MAP_MATERIALS[name], self.t_target.currentData()
             ids = ids if ids is not None else [b.id for b in prj.buildings]
-            walls = {i: [fk for fk, kind in prj.building_face_keys(i) if kind == "walls"] for i in ids}
+            walls = None if where == "roof" else {
+                i: [fk for fk, kind in prj.building_face_keys(i) if kind == "walls"] for i in ids}
             if where == "walls":
                 self.paint_walls_from_map(walls, source)
-            else:  # the walls after the roofs, in the same undo step
-                self.paint_roofs_from_map(ids, source, ground=False, done=None if where == "roof" else lambda _r:
-                                          self.paint_walls_from_map(walls, source, checkpoint=False))
+            else:
+                self.paint_roofs_from_map(ids, source, ground=False, walls=walls)
             return
         if name in PRESETS:
             img = preset_texture(name)[0]

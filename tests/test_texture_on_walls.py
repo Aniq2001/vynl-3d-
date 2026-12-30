@@ -238,8 +238,9 @@ def _satellite(w, plate):
     photo = mapphoto.MapPhoto(img, (-50.0, -50.0, 50.0, 50.0), "satellite")
     asked = []
 
-    def fetch(bounds, source, done, what=""):
+    def fetch(bounds, source, done, what="", again=None):
         asked.append((bounds, source))
+        w._map_photos[(source, w._map_place_key())] = photo  # (kept, as the real one does)
         done(photo)
 
     w.fetch_map_photo = fetch
@@ -364,3 +365,413 @@ def test_a_part_that_is_one_wall_takes_the_photo_of_the_models_place(win):
     alone = _model(win, [_sheet(-9, 9, 0.0)])  # nothing else to take the place from: a square round the wall
     assert mtc.apply_sample_to_model(win.project, alone.id, mtc.sample_from_ground_model(win.gm), all_parts=True)
     assert _is_a_picture(alone.parts[0])
+
+
+# --------------------------------------------------------------------------- closed groups
+def _group(w):
+    w.project.make_group([w.b.id, w.c.id], [], name="yard")
+    w._after_model_change()
+
+
+@pytest.mark.parametrize("way", ["click", "paste", "paste chosen", "surface"])
+def test_the_satellite_photo_goes_on_the_walls_of_a_closed_group(win, way):
+    _group(win)
+    win.choose_material("Satellite photo")
+    steps = len(win.project._undo)
+    with mock.patch.object(win, "error") as error:
+        if way == "click":
+            win.set_mode("paint")
+            assert _click(win, _on(win.b))
+        elif way == "surface":
+            win.t_scope.setCurrentIndex(win.t_scope.findData("all"))
+            win.t_target.setCurrentIndex(win.t_target.findData("walls"))
+            win.apply_surface_from_ui()
+        else:
+            win.set_mode("select")
+            win._set_selection({win.b.id, win.c.id} if way == "paste chosen" else set(), set())
+            assert _paste(win, _on(win.b))
+    assert not error.called and len(win.project._undo) == steps + 1
+    assert _worn(win, win.b, "walls") and not _worn(win, win.b, "roof")
+    if way != "paste":
+        assert sorted(_worn(win, win.b)) == sorted(_walls(win, win.b)) and _worn(win, win.c, "walls")
+
+
+def test_a_group_with_all_its_walls_painted_says_so(win):
+    _take_with_ctrl_shift_c(win)
+    _group(win)
+    win.set_mode("paint")
+    assert _click(win, _on(win.b))
+    for name in ("copied", "Satellite photo"):
+        if name != "copied":
+            win.choose_material(name)
+            win.set_mode("paint")
+        steps, before = len(win.project._undo), _worn(win, win.b)
+        win.statusBar().showMessage("")
+        with mock.patch.object(win, "error") as error:
+            _click(win, _on(win.b))
+        assert "own material" in win.statusBar().currentMessage() and not error.called
+        assert len(win.project._undo) == steps and _worn(win, win.b) == before
+
+
+def test_really_locked_walls_are_refused(win):
+    g = win.project.make_group([win.b.id], [], name="held")
+    win.project.set_group_locked(g.id, True)
+    with mock.patch.object(win, "error") as error:
+        assert not win.paint_walls_from_map({win.b.id: _walls(win, win.b)}, "satellite")
+    assert "lock" in error.call_args[0][0] and not _worn(win, win.b)
+
+
+# --------------------------------------------------------------------------- each house the photo of its own place
+def _two_photos(w, tmp_path):
+    """The photo of w.b's and w.c's place gone; one TIF south of y = 7 (red with a dark half), one north of it."""
+    prj = w.project
+    prj.models.remove(w.gm)
+    for name, y0, y1, rgb in (("south", -20, 7, (200, 30, 30)), ("north", 7, 40, (30, 30, 200))):
+        img = np.full((80, 80, 3), rgb, np.uint8)
+        img[:, 40:] //= 2
+        _add_geotiff_ground_model(prj, tmp_path, name=f"{name}.tif", img=img, lock_group=True,
+                                  corners=np.array([[-20, y1], [20, y1], [20, y0], [-20, y0]], float))
+    w._after_model_change()
+
+
+def _colour(tex) -> str:
+    r, _g, b = np.asarray(tex.image)[..., :3].reshape(-1, 3).mean(axis=0)
+    return "south" if r > 2 * b else "north" if b > 2 * r else "neither"
+
+
+@pytest.mark.parametrize("way", ["walls", "all", "paste"])
+def test_houses_on_two_photos_each_take_their_own(win, tmp_path, way):
+    _two_photos(win, tmp_path)
+    win.choose_material("Satellite photo")
+    steps = len(win.project._undo)
+    if way == "paste":
+        win.set_mode("select")
+        win._set_selection({win.b.id, win.c.id}, set())
+        assert _paste(win, _on(win.b))
+    else:
+        win.t_scope.setCurrentIndex(win.t_scope.findData("all"))
+        win.t_target.setCurrentIndex(win.t_target.findData(way))
+        win.apply_surface_from_ui()
+    assert {_colour(t) for t in _worn(win, win.b, "walls").values()} == {"south"}
+    assert {_colour(t) for t in _worn(win, win.c, "walls").values()} == {"north"}
+    assert len(_worn(win, win.b, "walls")) == len(_worn(win, win.c, "walls")) == 4
+    assert len(win.project._undo) == steps + 1
+
+
+def test_a_house_beside_the_photo_takes_the_satellite_photo_as_its_roof_does(win, tmp_path):
+    asked = _satellite(win, plate=False)
+    img = np.full((40, 40, 3), (200, 30, 30), np.uint8)
+    _add_geotiff_ground_model(win.project, tmp_path, name="south.tif", img=img, lock_group=True,
+                              corners=np.array([[-20, 7], [20, 7], [20, -20], [-20, -20]], float))
+    win._after_model_change()
+    walls = {b.id: _walls(win, b) for b in (win.b, win.c)}
+    assert win.paint_walls_from_map(walls, "satellite") and len(asked) == 1
+    for b in (win.b, win.c):
+        assert {t.name.split(" of its")[0] for t in _worn(win, b).values()} == {"Satellite photo"}
+
+
+# --------------------------------------------------------------------------- the internet's photo
+class _Tiles:
+    """Stands in for the map servers; *hold*: the tiles come when send() is called."""
+
+    def __init__(self, hold=False):
+        self.hold, self.waiting, self.keys = hold, [], []
+
+    def tile(self, key, url, done):
+        import io
+
+        from PIL import Image
+
+        self.keys.append(key)
+        c, r = np.meshgrid(np.arange(256), np.arange(256))
+        img = np.dstack([c, r, np.full((256, 256), 90)]).astype(np.uint8)
+        buf = io.BytesIO()
+        Image.fromarray(img).save(buf, format="PNG")
+        if self.hold:
+            self.waiting.append(lambda: done(buf.getvalue(), False))
+        else:
+            done(buf.getvalue(), False)
+
+    def send(self):
+        while self.waiting:
+            self.waiting.pop(0)()
+
+    def get(self, url, done):
+        done(None, True)
+
+    def keep_only(self, keys):
+        return []
+
+    def stop(self):
+        pass
+
+
+def _online(w, hold=False):
+    w.project.models.remove(w.gm)
+    w.project.set_location(**KUCHING)
+    w._after_model_change()
+    w.map_fetcher = _Tiles(hold)
+    w.choose_material("Satellite photo")
+    w.set_mode("paint")
+    return w.map_fetcher
+
+
+def _plain_share(w, tex) -> float:
+    img = np.asarray(tex.image)[..., :3].astype(int)
+    return float((np.abs(img - np.array(mtc.plain_colour(w.project, "roof"))).max(axis=-1) <= 1).mean())
+
+
+def test_a_house_with_wide_eaves_gets_a_photo_without_a_white_frame_and_asks_once(win):
+    from postterra_sketchmapper.roofs import RoofSpec
+
+    win.project.set_roof(win.b.id, RoofSpec("hip", overhang=2.5))
+    tiles = _online(win)
+    assert _click(win, _on(win.b))
+    n = len(tiles.keys)
+    (tex,) = _worn(win, win.b, "walls").values()
+    assert n and _plain_share(win, tex) == 0.0
+    assert _click(win, _on(win.b, WEST)) and len(tiles.keys) == n
+    assert len([1 for t in _worn(win, win.b).values() if "Satellite" in t.name]) == 2
+
+
+def test_walls_and_roof_with_wide_eaves_is_one_step_from_one_photo(win):
+    from postterra_sketchmapper.roofs import RoofSpec
+
+    win.project.set_roof(win.b.id, RoofSpec("hip", overhang=2.5))
+    tiles = _online(win, hold=True)
+    win.t_scope.setCurrentIndex(win.t_scope.findData("all"))
+    win.t_target.setCurrentIndex(win.t_target.findData("all"))
+    steps = len(win.project._undo)
+    win.apply_surface_from_ui()
+    tiles.send()
+    assert not win.map_paint_busy and not tiles.waiting and len(win.project._undo) == steps + 1
+    for b in (win.b, win.c):
+        assert _worn(win, b, "roof") and len(_worn(win, b, "walls")) >= 4
+        assert all(_plain_share(win, t) == 0.0 for t in _worn(win, b, "walls").values())
+    win.undo()
+    assert not _worn(win, win.b) and not _worn(win, win.c)
+
+
+@pytest.mark.parametrize("second", ["wall", "roof"])
+def test_a_click_before_the_tiles_of_the_last_one_have_come_loses_neither(win, second):
+    tiles = _online(win, hold=True)
+    assert _click(win, _on(win.b)) and _click(win, _on(win.b, WEST if second == "wall" else ROOF))
+    assert _click(win, _on(win.c, EAST))
+    assert not _worn(win, win.b) and not _worn(win, win.c)
+    for _ in range(6):
+        tiles.send()
+    assert not win.map_paint_busy
+    assert len(_worn(win, win.b, "walls")) == (2 if second == "wall" else 1) and len(_worn(win, win.c, "walls")) == 1
+    assert bool(_worn(win, win.b, "roof")) == (second == "roof")
+
+
+def test_the_same_wall_clicked_twice_while_waiting_is_painted_once(win):
+    tiles = _online(win, hold=True)
+    steps = len(win.project._undo)
+    assert _click(win, _on(win.b)) and _click(win, _on(win.b))
+    for _ in range(3):
+        tiles.send()
+    assert len(_worn(win, win.b)) == 1 and len(win.project._undo) == steps + 1
+
+
+def test_a_photo_that_comes_after_another_design_was_opened_paints_nothing_there(win):
+    from postterra_sketchmapper.project import Project
+
+    tiles = _online(win, hold=True)
+    assert _click(win, _on(win.b))
+    other = Project()
+    b = other.add_building(box(50, 50, 60, 60), height=5.0, base_z=0.0)
+    other.build_3d()
+    win.project, steps = other, len(other._undo)
+    tiles.send()
+    assert not other.building_face_textures and not other.building_textures and len(other._undo) == steps
+    assert b.id == win.b.id
+
+
+def test_a_house_moved_away_before_the_photo_came_gets_no_empty_picture(win):
+    tiles = _online(win, hold=True)
+    assert _click(win, _on(win.b))
+    win.project.move_items([win.b.id], [], 300.0, 0.0)
+    steps = len(win.project._undo)
+    tiles.send()
+    assert not _worn(win, win.b) and len(win.project._undo) == steps
+    assert "moved" in win.statusBar().currentMessage()
+
+
+@pytest.mark.parametrize("photo", ["tif", "internet"])
+def test_a_3d_model_chosen_with_the_house_takes_the_satellite_photo_too(win, photo):
+    m = _model(win, [_box_part(10, -4, 16, 4)])
+    if photo == "internet":
+        _online(win)
+    win.choose_material("Satellite photo")
+    win.set_mode("select")
+    win._set_selection({win.b.id}, {m.id})
+    steps = len(win.project._undo)
+    assert _paste(win, _on(win.b))
+    assert len(_worn(win, win.b, "walls")) == 4 and win.project.model(m.id).parts[0].image is not None
+    assert len(win.project._undo) == steps + 1 and "3D model" in win.statusBar().currentMessage()
+
+
+# --------------------------------------------------------------------------- what was copied stays what it is
+@pytest.mark.parametrize("where", [SOUTH, ROOF])
+def test_a_copied_map_is_still_the_map_after_another_material_was_chosen(win, where):
+    _take_with_a_click(win)
+    win._set_selection({win.b.id}, set())
+    kind = "walls" if where == SOUTH else "roof"
+    assert _paste(win, _on(win.b, where))
+    want = _worn(win, win.b, kind)
+    win.undo()
+    win.choose_material("Brick")
+    win.set_mode("select")
+    win._set_selection({win.b.id}, set())
+    assert _paste(win, _on(win.b, where))
+    got = _worn(win, win.b, kind)
+    assert got.keys() == want.keys()
+    for fk, tex in got.items():
+        assert np.array_equal(tex.image, want[fk].image) and tex.pinned == want[fk].pinned
+
+
+def test_a_click_on_the_photo_after_a_wall_leaves_the_other_roof_alone(win):
+    _take_with_ctrl_shift_c(win)
+    win.set_mode("paint")
+    assert _click(win, _on(win.b, ROOF))
+    roof = _worn(win, win.b, "roof")
+    assert _click(win, _on(win.c)) and _click(win, _map(win))
+    assert _worn(win, win.b, "roof") == roof
+
+
+def test_the_message_does_not_call_the_sides_of_a_roof_walls(win):
+    from postterra_sketchmapper.roofs import RoofSpec
+
+    _take_with_a_click(win)
+    win.project.set_roof(win.b.id, RoofSpec("gable"))
+    win._after_model_change()
+    win._set_selection({win.b.id}, set())
+    assert _paste(win, _on(win.b))
+    said = win.statusBar().currentMessage()
+    n = len(_worn(win, win.b))
+    assert n > 4 and f"{n} walls" not in said and "wall" in said
+
+
+def test_many_painted_walls_are_drawn_as_one_by_one(win):
+    """Each painted wall is an object of its own; the drawing time must not grow with the square of their number."""
+    prj = win.project
+    look = prj.set_face_texture(win.b.id, _walls(win, win.b)[0], np.full((4, 4, 3), 90, np.uint8), 1.0, 1.0, "Mine")
+    prj.building_textures.setdefault(win.b.id, {})["walls"] = look  # the same picture on the house and on one wall
+    for i, fk in enumerate(_walls(win, win.c)):
+        prj.set_face_texture(win.c.id, fk, np.full((4, 4, 3), i, np.uint8), 1.0, 1.0, f"W{i}")
+    objs = prj._mesh_objects(prj.building_mesh)
+    assert sum(len(o.building_ids) for o in objs) == len(prj.building_mesh.faces)  # each triangle once
+    by = {o.name: sorted(set(o.face_keys)) for o in objs}
+    assert by["walls_Mine"] == sorted(_walls(win, win.b))
+    assert [by[f"walls_W{i}"] for i in range(4)] == [[fk] for fk in _walls(win, win.c)]
+
+
+# --------------------------------------------------------------------------- 3D models that are not boxes
+def _part(mesh, **kw):
+    return MeshPart(vertices=np.asarray(mesh.vertices, float), faces=np.asarray(mesh.faces, np.int64),
+                    color=(200, 200, 200), **kw)
+
+
+def _photo_from_above(part, W, bounds) -> np.ndarray:
+    x0, y0, x1, y1 = bounds
+    return np.clip(np.column_stack([(W[:, 0] - x0) / (x1 - x0), (W[:, 1] - y0) / (y1 - y0)]), 0, 1)
+
+
+def _terrain():
+    """20 x 20 m of ground with a pad 6 m up, a steep bank (80 degrees) round it."""
+    g = np.array([-10, -4, -3, 3, 4, 10], float)
+    X, Y = np.meshgrid(g, g)
+    Z = np.where((np.abs(X) <= 3) & (np.abs(Y) <= 3), 6.0, 0.0)
+    V = np.column_stack([X.ravel(), Y.ravel(), Z.ravel()])
+    F = [t for r in range(5) for c in range(5) for i in [r * 6 + c]
+         for t in ([i, i + 1, i + 7], [i, i + 7, i + 6])]
+    return MeshPart(vertices=V, faces=np.array(F, np.int64), color=(120, 140, 90))
+
+
+def test_ground_with_a_steep_bank_keeps_the_photo_as_seen_from_above(win):
+    from postterra_sketchmapper import sandbox
+
+    m = _model(win, [_terrain()])
+    V, F = m.world_mesh()
+    before = sandbox.heights(V, F, [(0.0, 0.0), (8.0, 8.0), (3.5, 0.0)])
+    sample = mtc.sample_from_ground_model(win.gm)
+    assert mtc.apply_sample_to_model(win.project, m.id, sample, all_parts=True)
+    part, W = m.parts[0], np.asarray(m.world_parts()[0][1])
+    assert len(part.vertices) == 36
+    assert np.allclose(part.uv, _photo_from_above(part, W, mtc._model_xy_bounds(m)))
+    assert np.allclose(sandbox.heights(*m.world_mesh(), [(0.0, 0.0), (8.0, 8.0), (3.5, 0.0)]), before)
+
+
+def test_the_height_of_ground_is_known_with_its_points_there_twice():
+    """A picture laid on a model doubles points; Drape and Stamp stopped with 'Triangulation is invalid'."""
+    from postterra_sketchmapper import sandbox
+
+    p = _terrain()
+    V, F = p.vertices[p.faces].reshape(-1, 3), np.arange(3 * len(p.faces)).reshape(-1, 3)
+    at = [(0.0, 0.0), (3.5, 0.0), (50.0, 0.0)]
+    assert np.allclose(sandbox.heights(V, F, at), sandbox.heights(p.vertices, p.faces, at), equal_nan=True)
+
+
+def test_a_ball_shows_the_photo_without_a_tear(win):
+    import trimesh
+
+    m = _model(win, [_part(trimesh.creation.icosphere(subdivisions=3, radius=6.0))])
+    n = len(m.parts[0].vertices)
+    assert mtc.apply_sample_to_model(win.project, m.id, mtc.sample_from_ground_model(win.gm), all_parts=True)
+    part, W = m.parts[0], np.asarray(m.world_parts()[0][1])
+    assert len(part.vertices) == n and np.allclose(part.uv, _photo_from_above(part, W, mtc._model_xy_bounds(m)))
+
+
+@pytest.mark.parametrize("mirrored", [False, True])
+def test_the_photo_reads_the_right_way_round_on_each_wall_of_a_model(win, mirrored):
+    m = _model(win, [_box_part(-9, -6, 9, 6, 0.0, 5.0)])
+    if mirrored:
+        m.matrix[0, 0] = -1.0
+    assert mtc.apply_sample_to_model(win.project, m.id, mtc.sample_from_ground_model(win.gm), all_parts=True)
+    _name, W, F, uv, *_ = m.world_parts()[0]
+    T = np.asarray(W)[F]
+    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    seen = 0
+    for k in np.nonzero(np.abs(n[:, 2]) < 1e-9)[0]:
+        right = np.cross([0, 0, 1.0], n[k])  # to the right, for someone who stands in front of the wall
+        along, u = T[k] @ right, np.asarray(uv)[F[k], 0]
+        assert np.polyfit(along, u, 1)[0] > 0, n[k]
+        seen += 1
+    assert seen == 8
+
+
+def test_faces_turned_this_way_and_that_do_not_break_the_photo_up(win):
+    p = _box_part(-9, -6, 9, 6, 0.0, 5.0)
+    F = np.array(p.faces)
+    F[::2] = F[::2, ::-1]  # every other triangle inside out, as some files have them
+    m = _model(win, [MeshPart(vertices=p.vertices, faces=F, color=p.color)])
+    assert mtc.apply_sample_to_model(win.project, m.id, mtc.sample_from_ground_model(win.gm), all_parts=True)
+    part, W = m.parts[0], np.asarray(m.world_parts()[0][1])
+    at = {}
+    for i, f in enumerate(part.faces):
+        T = W[f]
+        c = np.abs(np.cross(T[1] - T[0], T[2] - T[0]))
+        if c[2] < 1e-9:
+            for v, uv in zip(np.round(T, 6), np.asarray(part.uv)[f]):
+                at.setdefault((c[0] > c[1], *v), set()).add(tuple(np.round(uv, 6)))
+    assert at and all(len(s) == 1 for s in at.values())  # the two halves of a wall meet in the photo
+
+
+@pytest.mark.parametrize("paint", ["photo", "Brick"])
+def test_painting_a_round_model_draws_no_new_lines_on_it(win, paint):
+    import trimesh
+
+    m = _model(win, [_part(trimesh.creation.cylinder(radius=4.0, height=5.0, sections=48))])
+    win._edge_cache.clear()
+    ((_m, lines),) = win._model_edges(lambda x: x is m)
+    before = lines.n_cells
+    if paint == "photo":
+        assert mtc.apply_sample_to_model(win.project, m.id, mtc.sample_from_ground_model(win.gm), all_parts=True)
+        assert len(m.parts[0].vertices) > 98
+    else:
+        win.choose_material("Brick")
+        assert mtc.apply_sample_to_model(win.project, m.id, win._sample_from_current_bucket("Brick"), all_parts=True)
+    win._edge_cache.clear()  # as after a move or a reopened file
+    ((_m, lines),) = win._model_edges(lambda x: x is m)
+    assert lines.n_cells == before == 96

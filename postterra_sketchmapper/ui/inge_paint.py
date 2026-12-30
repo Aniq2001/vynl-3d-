@@ -530,6 +530,7 @@ class IngePaint:
                 n += len(chosen)
                 own = prj.building_textures.setdefault(bid, {})
                 if len(chosen) == len(all_k):  # the whole surface
+                    prj.clear_geotiff_follow(bid, {k})  # the map it showed does not come back over the paint
                     for fk in all_k:
                         slot.pop(fk, None)
                     if tex is None:
@@ -539,6 +540,7 @@ class IngePaint:
                     prj._clear_stickers_on_surfaces(bid, {k}, extra=extra)
                     continue
                 if tex is None and own.get(k) is not None:  # keep the rest of the surface as it looks now
+                    prj.clear_geotiff_follow(bid, {k})
                     for fk in all_k:
                         slot.setdefault(fk, own[k])
                     own.pop(k, None)
@@ -599,6 +601,7 @@ class IngePaint:
         before_st = len(prj.stickers)
         prj.checkpoint()
         for b in bids:
+            prj.clear_geotiff_follow(int(b), KINDS)  # the map it showed does not come back over the paint
             own = prj.building_textures.setdefault(int(b), {})
             for k in KINDS:
                 if tex is None:

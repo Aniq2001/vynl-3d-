@@ -9,7 +9,7 @@ without overwriting distinct textures, and decodes RGB / RGBA / grayscale /
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -30,6 +30,8 @@ SUPPORTED_EXTENSIONS: frozenset[str] = frozenset({
     ".tiff",
 })
 DEFAULT_TILE_SIZE: tuple[float, float] = (3.0, 3.0)
+THUMB_SIZE = 128  # longest side of the small pictures shown in the lists
+THUMB_DIR = "thumbs"
 MANIFEST_NAME = "index.json"
 MANIFEST_VERSION = 1
 
@@ -155,11 +157,12 @@ def _to_rgb_3ch(u8: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(out, dtype=np.uint8)
 
 
-def load_rgb_image(path: Path | str) -> np.ndarray:
+def load_rgb_image(path: Path | str, *, see_through: bool = False) -> np.ndarray:
     """Load any supported texture image as a contiguous ``(H, W, 3)`` ``uint8`` RGB array.
 
     Handles RGB, RGBA/LA/palette-with-transparency, grayscale (L/1), CMYK,
     16-bit TIFF (``I;16*``), 32-bit integer (``I``), and float32 (``F``) TIFFs cleanly.
+    With *see_through*, a picture with see-through places stays that way: ``(H, W, 4)``.
     """
     from PIL import Image, ImageOps
 
@@ -187,6 +190,8 @@ def load_rgb_image(path: Path | str) -> np.ndarray:
                 raise ValueError(f"Invalid RGBA image: {rgba.shape}")
             if np.all(rgba[..., 3] == 255):
                 return np.ascontiguousarray(rgba[..., :3])
+            if see_through:
+                return rgba.copy()
             alpha = rgba[..., 3:4].astype(np.float32) / 255.0
             bg = np.full((rgba.shape[0], rgba.shape[1], 3), 255.0, dtype=np.float32)
             blended = rgba[..., :3].astype(np.float32) * alpha + bg * (1.0 - alpha)
@@ -263,7 +268,7 @@ class UserMaterialItem:
 
 @dataclass
 class ImportSummary:
-    """Result summary returned by ``import_from_folder`` and ``refresh_folders``."""
+    """Result summary returned by ``import_from_folder``, ``import_files`` and ``refresh_folders``."""
 
     added: int = 0
     skipped: int = 0
@@ -371,6 +376,51 @@ class UserMaterialLibrary:
             raise FileNotFoundError(f"Copied material file missing: {path}")
         return load_rgb_image(path)
 
+    def load_picture(self, key: str) -> np.ndarray:
+        """The picture to paint with: as ``load_image``, but a file picked by itself keeps its see-through places."""
+        item = self.get(key)
+        if item is None or item.source_folder:
+            return self.load_image(key)
+        return load_rgb_image(self.item_path(item), see_through=True)
+
+    def _thumb_path(self, item: UserMaterialItem) -> Path | None:
+        """Named after the picture itself: never the one of another picture that had the same key before."""
+        return self.root / THUMB_DIR / f"{item.sha256}.png" if re.fullmatch(r"[0-9a-f]{64}", item.sha256) else None
+
+    def load_thumb(self, key: str) -> np.ndarray:
+        """A small RGB copy of the texture for the lists (big photos are only read whole to paint with them)."""
+        item = self.get(key)
+        path = self._thumb_path(item) if item is not None else None
+        if path is not None and path.is_file():
+            try:
+                return load_rgb_image(path)
+            except Exception:  # damaged: made again
+                pass
+        return self._make_thumb(item, self.load_image(key))
+
+    def _make_thumb(self, item: UserMaterialItem, image: np.ndarray) -> np.ndarray:
+        from PIL import Image
+
+        im = Image.fromarray(image)
+        im.thumbnail((THUMB_SIZE, THUMB_SIZE))
+        path = self._thumb_path(item)
+        if path is not None:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                im.save(path)
+            except OSError:  # it is made again next time
+                pass
+        return np.array(im)
+
+    def set_size(self, key: str, tile_w: float, tile_h: float) -> UserMaterialItem | None:
+        """Keep a new size (metres) for the material *key*."""
+        for i, it in enumerate(self._items):
+            if it.key == key and tile_w > 0 and tile_h > 0:
+                self._items[i] = replace(it, tile_w=float(tile_w), tile_h=float(tile_h))
+                self._save_manifest()
+                return self._items[i]
+        return None
+
     # ------------------------------------------------------------------ scanning & importing
     def _scan_folder(self, folder: Path, *, recursive: bool) -> list[Path]:
         """Deterministically list candidate image files in *folder*, skipping hidden/cache dirs and ``self.root``."""
@@ -429,19 +479,30 @@ class UserMaterialLibrary:
 
         self.root.mkdir(parents=True, exist_ok=True)
         self._record_folder(folder, recursive)
+        return self._copy_in(self._scan_folder(folder, recursive=recursive), str(folder), (tile_w, tile_h))
 
+    def import_files(self, paths) -> ImportSummary:
+        """Copy the picture files *paths* into the library, each ``DEFAULT_TILE_SIZE`` wide in its own shape. The
+        folders they are in are not remembered or searched. ``items`` holds the materials of all of them, in order,
+        those that were in the library already (``skipped``) too."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        return self._copy_in([Path(p) for p in paths], "", None)
+
+    def _copy_in(self, files: list[Path], folder: str, size: tuple[float, float] | None) -> ImportSummary:
+        """Copy *files* in; *size* is their tile (None: the picture's own shape, and known ones are listed too)."""
         active_items = self.list_materials()
-        existing_hashes: set[str] = {it.sha256 for it in active_items if it.sha256}
+        existing_hashes: dict[str, UserMaterialItem] = {it.sha256: it for it in active_items if it.sha256}
         existing_keys: set[str] = {it.key.lower() for it in self._items}
         existing_files: set[str] = {it.filename.lower() for it in self._items}
         existing_names: set[str] = {it.name.lower() for it in active_items}
 
-        added_items: list[UserMaterialItem] = []
+        items: list[UserMaterialItem] = []
+        added = 0
         skipped = 0
         failed = 0
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-        for src in self._scan_folder(folder, recursive=recursive):
+        for src in files:
             try:
                 digest = file_sha256(src)
             except OSError:
@@ -450,11 +511,13 @@ class UserMaterialLibrary:
 
             if digest in existing_hashes:
                 skipped += 1
+                if size is None and existing_hashes[digest] not in items:
+                    items.append(existing_hashes[digest])
                 continue
 
             # Validate that PIL/NumPy can decode this image cleanly before copying
             try:
-                load_rgb_image(src)
+                image = load_rgb_image(src)
             except Exception:
                 failed += 1
                 continue
@@ -487,31 +550,34 @@ class UserMaterialLibrary:
                 failed += 1
                 continue
 
+            tile_w, tile_h = size or (DEFAULT_TILE_SIZE[0], DEFAULT_TILE_SIZE[0] * image.shape[0] / image.shape[1])
             item = UserMaterialItem(
                 key=key,
                 name=display_name,
                 filename=filename,
                 source_path=str(src.resolve()),
-                source_folder=str(folder),
+                source_folder=folder,
                 sha256=digest,
                 tile_w=float(tile_w),
                 tile_h=float(tile_h),
                 added_at=now_iso,
             )
             self._items.append(item)
-            added_items.append(item)
-            existing_hashes.add(digest)
+            items.append(item)
+            added += 1
+            self._make_thumb(item, image)
+            existing_hashes[digest] = item
             existing_keys.add(key.lower())
             existing_files.add(filename.lower())
             existing_names.add(display_name.lower())
 
         self._save_manifest()
         return ImportSummary(
-            added=len(added_items),
+            added=added,
             skipped=skipped,
             failed=failed,
-            items=added_items,
-            source_folder=str(folder),
+            items=items,
+            source_folder=folder,
         )
 
     def refresh_folders(self, folder_path: Path | str | None = None) -> ImportSummary:
@@ -566,26 +632,23 @@ class UserMaterialLibrary:
         if idx is None:
             return False
         item = self._items.pop(idx)
-        dst = self.root / item.filename
-        try:
-            dst.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            pass
+        self._delete_files(item)
         self._save_manifest()
         return True
+
+    def _delete_files(self, item: UserMaterialItem) -> None:
+        for path in (self.root / item.filename, self._thumb_path(item)):
+            try:
+                if path is not None:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def clear_all(self) -> int:
         """Delete all copied local material files and reset the manifest."""
         count = len(self._items)
         for item in self._items:
-            try:
-                (self.root / item.filename).unlink()
-            except FileNotFoundError:
-                pass
-            except OSError:
-                pass
+            self._delete_files(item)
         self._items = []
         self._folders = []
         self._save_manifest()

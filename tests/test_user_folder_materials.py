@@ -401,7 +401,7 @@ def test_user_material_context_menu_refresh_open_and_remove(qapp, tmp_path):
     menu = win._build_user_material_context_menu(key)
     assert menu is not None
     labels = [a.text() for a in menu.actions() if not a.isSeparator()]
-    assert labels == ["Refresh from folder", "Open materials folder", "Remove from Materials"]
+    assert labels == ["Size…", "Refresh from folder", "Open materials folder", "Remove from Materials"]
 
     # Add a brand-new texture to the source folder, then trigger "Refresh from folder"
     new_px = _save_rgb(tex_dir / "marble.png", (240, 240, 245))

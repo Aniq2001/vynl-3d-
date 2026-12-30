@@ -1374,6 +1374,7 @@ class SketchUpExtras(GuideLook):
             ii = int(i)
             touched_b.add(ii)
             if mode == "surface":
+                prj.clear_geotiff_follow(ii, {k})  # the map it showed does not come back over the paint
                 prj.building_textures.setdefault(ii, {})[k] = tex
                 fov = prj.building_face_textures.get(ii)
                 if fov:

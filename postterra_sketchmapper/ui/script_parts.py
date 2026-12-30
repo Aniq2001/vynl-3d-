@@ -556,8 +556,9 @@ class Player(QtCore.QObject):
                     self._fail(f"{name.capitalize()} cannot use an Enter there.")
                 break
             if win._draw_pts or win._circle_center is not None or i == 0:
+                win._last_hint = ""  # what is said now is why, not the size the command line repeated before it
                 if win._tool_typed(text) is False:
-                    self._fail(self._last_said() if self._last_said() else (win._last_hint or "That value does not fit."))
+                    self._fail(win._last_hint or self._last_said() or "That value does not fit.")
             else:
                 self._fail(f"The shape was finished before “{text}” could be used.")
         if name == "polygon" and win._draw_pts and not win.finish_polygon():

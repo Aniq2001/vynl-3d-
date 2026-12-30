@@ -483,10 +483,14 @@ def test_eraser_modifier_triad_erase_shift_hide_ctrl_soften_ctrl_shift_unsoften(
     assert not win.click_at(100, 100, ctrl=False, shift=True)
     assert len(win.project.buildings) == 2
 
-    # 6. Normal click (no modifiers) on an edge of it -> only that line goes, the building stays
+    # 6. Normal click (no modifiers) on an edge of it -> the edge goes with the two faces that meet on it, as in
+    #    SketchUp (the owner's video of 18 December); the building stays, open, and one undo closes it again
+    faces = len(_solid_of(win.project.building(b2.id)).faces)
     monkeypatch.setattr(win, "_er_on_edge", lambda x, y, hit, outline=True: ("building", hit["bid"]))
     monkeypatch.setattr(win, "_er_segment", lambda *a, **k: (edge_a + [10, 0, 0], edge_b + [10, 0, 0], np.array([10.0, 0.0, 1.5])))
     hit_state["bid"] = b2.id
     assert win.click_at(100, 100, ctrl=False, shift=False)
-    assert set(_solid_of(win.project.building(b2.id)).marks.values()) == {"hidden"}
+    assert len(_solid_of(win.project.building(b2.id)).faces) == faces - 2
+    win.undo()
+    assert len(_solid_of(win.project.building(b2.id)).faces) == faces
     assert win.project.building(b1.id) is not None

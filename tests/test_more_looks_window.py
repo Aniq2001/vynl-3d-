@@ -24,6 +24,7 @@ Win = gui.MainWindow
 
 @pytest.fixture
 def win(qapp):
+    was = graphics._current  # the quality a test sets is put back: the festive tests after it need their animation
     w = Win()
     w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w.synchronous = True
@@ -31,6 +32,7 @@ def win(qapp):
     yield w
     w._may_close = lambda *a: True
     w.close()
+    graphics._current = was
 
 
 def _model(prj, x, y, name, textured=False):
@@ -431,7 +433,7 @@ def test_a_script_is_played_as_one_undo_step(win):
 
 @pytest.mark.parametrize("line, why", [
     ("move ; 0,0 ; @5,0", "selected"), ("erase", "selected"), ("rectangle ; 0,0", "opposite corner"),
-    ("rectangle ; 0,0 ; 5,5 ; 6,6", "finished before"), ("rectangle ; frog ; 1,1", "Can't read"),
+    ("rectangle ; 10,0 ; 5,5 ; 6,6", "finished before"), ("rectangle ; 0,0 ; 5,5", "cannot overlap"), ("rectangle ; frog ; 1,1", "Can't read"),
     ("polygon ; 0,0", "three"), ("frobnicate 1", "no command"), ("pick building 99", "no building 99"),
     ("pick new building 2", "so far"), ("menu: View > Nothing", "no such menu"), ("set: colour = red", "no setting"),
     ("set: new height = -1", "from 0 to 500"), ("save", "tick"), ("menu: File > Quit", "cannot be used"),

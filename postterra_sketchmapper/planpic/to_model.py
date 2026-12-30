@@ -17,7 +17,7 @@ from .. import designs as ds
 from .. import rectpoly as rp
 from .. import room_ops
 from .. import rooms as rm
-from .model import DEFAULT_WALL_M, Opening, Plan, Room
+from .model import DEFAULT_WALL_M, Opening, Plan, Room, door_swing_sign_px
 
 MIN_THICKNESS_M = 0.08
 MAX_THICKNESS_M = 0.50
@@ -209,6 +209,23 @@ def _opening_design(opening: Opening, width_m: float, thickness: float, wall_hei
     return d, vals, z0, shape
 
 
+def _door_axes(plan: Plan, opening: Opening, at: tuple[float, float], z0: float, half: float) -> np.ndarray:
+    """Where the panel door of *opening* stands (*at*: the middle of its hole, on the wall's middle line), turned as the
+    plan draws it. The design's handle is at its +x end and its leaf opens to +y: the hinge is at the plan's hinge end
+    and the leaf opens to the side the plan's door swings to, so one of the two ways round is its mirror image."""
+    sign = float(door_swing_sign_px(plan, opening))
+    if opening.horizontal:  # (y runs down in the picture)
+        to, free = np.array([0.0, -sign]), np.array([1.0, 0.0])
+    else:
+        to, free = np.array([sign, 0.0]), np.array([0.0, -1.0])
+    if opening.hinge:  # hinge 0 is the end with the lower picture coordinate
+        free = -free
+    axes = np.eye(4)
+    axes[:2, 0], axes[:2, 1] = free, to
+    axes[:3, 3] = (at[0] - half * to[0], at[1] - half * to[1], z0)
+    return axes
+
+
 def _place_openings(prj, plan: Plan, added_rooms: list[rm.Room], thickness: float,
                     height: float, shift_x: float) -> tuple[int, int, int]:
     """Place each opening of *plan* into the matching wall of *added_rooms* with ``undo=False``."""
@@ -284,6 +301,8 @@ def _place_openings(prj, plan: Plan, added_rooms: list[rm.Room], thickness: floa
         ])
         axes = np.eye(4)
         axes[:3, 0], axes[:3, 1], axes[:3, 2], axes[:3, 3] = (*u2, 0.0), (*-n2, 0.0), (0.0, 0.0, 1.0), origin
+        if d.key == "door_panel":
+            axes = _door_axes(plan, o, (seg[0][0] + at * u2[0], seg[0][1] + at * u2[1]), z0, half)
         ds._add_component(prj, d, vals, ds.build(d.key, vals), axes, undo=False)
         placed_spans.append((o.horizontal, v_line, o_lo, o_hi))
         if o.kind == "door":

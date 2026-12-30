@@ -15,7 +15,7 @@ from . import picture as _picture
 from . import plausible as _plausible
 from . import straighten as _straighten
 from . import walls as _walls
-from .model import DEFAULT_WALL_M, DOOR_M, Plan, Scale, rooms_from
+from .model import DEFAULT_WALL_M, DOOR_M, Plan, Scale, Wall, rooms_from
 
 MIN_WALLS = 3  # fewer walls than this means the picture does not hold a readable floor plan
 MIN_PLAN_LEN_SHARE = 1.2  # without any room, total wall length must reach this * long side to count as a floor plan
@@ -25,6 +25,7 @@ NO_WALLS_MSG = (
     "No walls found in this picture. Is it a floor plan? "
     "Try a clearer picture, or move the Wall darkness slider and press Find again."
 )
+MIN_DOOR_M = 0.45  # no door is narrower
 FAINT_SHARE = 0.2  # how far from the walls' darkness to the paper's the lighter level for faint thin walls is
 
 
@@ -95,9 +96,12 @@ def convert(source, settings: Settings | None = None) -> Plan:
         scale = Scale.from_thickness(T, DEFAULT_WALL_M, guessed=True)
         longest = max(wall_bounds[2] - wall_bounds[0], wall_bounds[3] - wall_bounds[1])
         search = scale if longest * scale.sx >= MIN_PLAN_M else Scale(MIN_PLAN_M / longest, MIN_PLAN_M / longest)
-    found_openings = _openings.find_openings(found_walls, out_rgb, mask, outside, search)
+    kept_walls = list(found_walls)  # (find_openings takes the dark windows out of them)
+    found_openings = _openings.find_openings(kept_walls, out_rgb, mask, outside, search)
     if _walls.close_small_gaps(found_walls, found_openings, T):  # what is outside depends on them
         found_openings = _openings.find_openings(found_walls, out_rgb, mask, outside, search)
+    else:
+        found_walls = kept_walls
     outside = _openings.closed_outside(found_walls, found_openings, outside)
 
     guess = f"walls taken as {DEFAULT_WALL_M:.2f} m thick"
@@ -105,6 +109,10 @@ def convert(source, settings: Settings | None = None) -> Plan:
         by_doors = Scale.from_doors(found_openings, T)
         if by_doors is not None:
             scale, guess = by_doors, f"ordinary doors taken as {DOOR_M:.2f} m wide"
+            for o in [o for o in found_openings if o.kind == "door" and not o.exterior
+                      and o.width * scale.sx < MIN_DOOR_M]:  # a break in a line, at the size the doors gave
+                found_openings.remove(o)
+                found_walls.append(Wall(o.x0, o.y0, o.x1, o.y1, o.thickness))
     found_rooms = rooms_from(found_walls, found_openings, outside, scale)
     long_side = float(max(out_rgb.shape[:2]))
     total_wall_len = sum(w.length for w in found_walls)

@@ -61,7 +61,7 @@ STUB_MIN_WALLS = 6               # only drop isolated stubs when total wall coun
 STUB_MAX_LEN_T = 3.5             # floating pieces shorter than this * T are stub candidates
 STUB_PERP_DIST_T = 2.5           # stub is kept if any perpendicular wall lies within this * T
 STUB_COLLINEAR_GAP_T = 18.0      # stub is kept if any collinear wall lies within opening reach (this * T)
-NUB_OUT_T = 0.7                  # a piece sticking out of a wall across it by no more than this * T is part of it
+NUB_OUT_T = 0.8                  # a piece sticking out of a wall across it by no more than this * T is part of it
 
 # Faint thin walls: in a blurred picture only the middle line of a thin wall is as dark as the threshold
 FAINT_MIN_T = 0.35               # such a wall, measured at the lighter level, is this * T to ...

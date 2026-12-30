@@ -40,12 +40,15 @@ COLLINEAR_TOL_T = 0.6            # two walls share a line when their centre line
 THICK_RATIO_MAX = 1.8            # collinear walls pair up when their thicknesses are within this factor
 TOUCH_TOL_T = 0.6                # a wall end within this * T of a perpendicular wall is already joined, not free
 OUTSIDE_PROBE_T = 1.5            # immediate outside probe distance (from wall face)
-OUTSIDE_FACADE_T = 9.0           # max march distance across a render's white exterior wall side to reach outside
+OUTSIDE_FACADE_T = 7.0           # max march distance across a render's white exterior wall side to reach outside
+BAR_FACADE_T = 16.0              # ... in front of a dark window drawn as a thick bar
 OUTSIDE_SHARE = 0.5              # fraction of sample rays that must reach outside for a side to count as outside
 OUTSIDE_SAMPLES = 15
 
 # Window vs door classification
 WINDOW_DRAWN_SHARE = 0.25        # fraction of the gap's length with drawn pixels inside the wall band
+DARK_PAGE = 100.0                # a page darker than this: its blurred edge is dark too, and no drawing either
+DARK_EDGE_T = 0.35               # ... this * T wide
 WINDOW_DARK_DELTA = 30.0         # grey levels darker than the adjacent room floor to count as drawn
 DOOR_SWING_OUTSIDE_PAPER = 180.0 # outside grey level at or above which out-swinging exterior doors are checked
 DOOR_SWING_ANGLES = 20           # number of angle samples along the quarter-circle swing arc
@@ -73,6 +76,7 @@ def find_openings(
     wall_map = _rasterise_walls(walls, mask_b.shape)
 
     openings: list[Opening] = []
+    barred: list[Opening] = []  # the ones a dark window is drawn in
     used_ends: set[tuple[int, str]] = set()
     id_of = {id(w): idx for idx, w in enumerate(walls)}
 
@@ -114,6 +118,7 @@ def find_openings(
                     openings.append(op)
                     if bar is not None:
                         bars.append(bar)
+                        barred.append(op)
                     used_ends.add((id_of[id(a)], "hi"))
                     used_ends.add((id_of[id(b)], "lo"))
         for bar in bars:  # the window itself, not a wall
@@ -150,12 +155,13 @@ def find_openings(
                         best = (gap, face, p)
                 if best is None:
                     continue
-                gap, face, _ = best
+                gap, face, far = best
                 gap_m = gap * sc
                 if not (END_TO_FACE_MIN_M <= gap_m <= END_TO_FACE_MAX_M):
                     continue
                 g0, g1 = (face, end) if side == "lo" else (end, face)
-                if _span_has_collinear_wall(w, same, horiz, pos, g0, g1, collinear_tol):
+                if _span_has_collinear_wall(w, same, horiz, pos, g0, g1, collinear_tol,
+                                            0.5 * far.thickness + touch + 2.0):
                     continue
                 op = _gap(horiz, pos, g0, g1, w.thickness)
                 if not _overlaps_existing(op, openings, T):
@@ -202,8 +208,12 @@ def find_openings(
     if len(openings) > along_walls:  # the corners close the outline further
         outside_b = closed_outside(walls, openings, out_b)
         _mark_exterior(walls, outside_b, wall_map, T)
+    page = out_b
+    if out_b.any() and float(np.median(gray[out_b])) < DARK_PAGE:
+        page = ndimage.binary_dilation(out_b, iterations=max(1, int(round(DARK_EDGE_T * T))))
     for op in openings:
-        _classify(op, gray, mask_b, outside_b, wall_map, T, out_b)
+        _classify(op, gray, mask_b, outside_b, wall_map, T, page,
+                  BAR_FACADE_T if any(op is o for o in barred) else OUTSIDE_FACADE_T)
     return openings
 
 
@@ -249,6 +259,7 @@ def _side_outside(
     outside: np.ndarray,
     wall_map: np.ndarray,
     T: float,
+    facade: float = OUTSIDE_FACADE_T,
 ) -> bool:
     """Whether moving in direction ``sign`` (-1 or +1) from a horizontal/vertical segment reaches ``outside``
     without crossing another wall."""
@@ -260,7 +271,7 @@ def _side_outside(
     samples = np.linspace(lo + pad, hi - pad, OUTSIDE_SAMPLES)
     d_near = thick / 2.0 + OUTSIDE_PROBE_T * T
     d_start = max(1, int(math.ceil(thick / 2.0 + 2.0)))
-    d_max = max(d_start + 1, int(math.ceil(thick / 2.0 + OUTSIDE_FACADE_T * T)))
+    d_max = max(d_start + 1, int(math.ceil(thick / 2.0 + facade * T)))
 
     # Fast check at the standard 1.5 * T probe distance.
     c_near = int(round(pos + sign * d_near))
@@ -319,9 +330,10 @@ def _both_sides_outside(
     outside: np.ndarray,
     wall_map: np.ndarray,
     T: float,
+    facade: float = OUTSIDE_FACADE_T,
 ) -> tuple[bool, bool]:
-    o_neg = _side_outside(horiz, pos, lo, hi, thick, -1, outside, wall_map, T)
-    o_pos = _side_outside(horiz, pos, lo, hi, thick, +1, outside, wall_map, T)
+    o_neg = _side_outside(horiz, pos, lo, hi, thick, -1, outside, wall_map, T, facade)
+    o_pos = _side_outside(horiz, pos, lo, hi, thick, +1, outside, wall_map, T, facade)
     return o_neg, o_pos
 
 
@@ -390,9 +402,10 @@ def _end_touches_perp(
 
 
 def _span_has_collinear_wall(
-    w: Wall, same: list[Wall], horiz: bool, pos: float, g0: float, g1: float, tol: float
+    w: Wall, same: list[Wall], horiz: bool, pos: float, g0: float, g1: float, tol: float, slack: float = 2.0
 ) -> bool:
-    """True when any other collinear wall overlaps the proposed end-to-face gap."""
+    """True when any other collinear wall overlaps the proposed end-to-face gap by more than *slack* (the end of the
+    wall on the far side sticks a little way through the wall across)."""
     for c in same:
         if c is w:
             continue
@@ -400,7 +413,7 @@ def _span_has_collinear_wall(
         if abs(pc - pos) > max(tol, 0.5 * (c.thickness + w.thickness) - 1.0):  # (a thicker wall beside its line, too)
             continue
         c0, c1 = (c.x0, c.x1) if horiz else (c.y0, c.y1)
-        if c1 > g0 + 2.0 and c0 < g1 - 2.0:
+        if c1 > g0 + slack and c0 < g1 - slack:
             return True
     return False
 
@@ -413,12 +426,12 @@ def _gap(horiz: bool, pos: float, g0: float, g1: float, thick: float) -> Opening
 
 
 def _classify(op: Opening, gray: np.ndarray, mask: np.ndarray, outside: np.ndarray, wall_map: np.ndarray,
-              T: float, background: np.ndarray) -> None:
+              T: float, background: np.ndarray, facade: float = OUTSIDE_FACADE_T) -> None:
     """Set an opening's ``exterior`` flag and tell a window from a door. *background*: the picture's own outside, which
     is no drawing of a window however dark it is (an entrance on a black page)."""
     horiz, thick = op.horizontal, op.thickness
     pos, g0, g1 = (op.y0, op.x0, op.x1) if horiz else (op.x0, op.y0, op.y1)
-    o_neg, o_pos = _both_sides_outside(horiz, pos, g0, g1, thick, outside, wall_map, T)
+    o_neg, o_pos = _both_sides_outside(horiz, pos, g0, g1, thick, outside, wall_map, T, facade)
     op.exterior = o_neg != o_pos
     if op.exterior:
         inside_sign = +1 if o_neg else -1

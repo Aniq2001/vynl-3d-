@@ -14,7 +14,7 @@ from postterra_sketchmapper import rectpoly as rp
 from postterra_sketchmapper import room_ops
 from postterra_sketchmapper import rooms as rm
 from postterra_sketchmapper.planpic import convert
-from postterra_sketchmapper.planpic.model import Opening, Plan, Room, Scale, Wall
+from postterra_sketchmapper.planpic.model import Opening, Plan, Room, Scale, Wall, door_swing_sign_px
 from postterra_sketchmapper.planpic.to_model import AddResult, add_to_project
 from postterra_sketchmapper.project import Project
 
@@ -226,7 +226,7 @@ def test_render_plan_into_rooms():
     prj = _prj()
     res = add_to_project(prj, plan)
     assert len(res.rooms) >= 5
-    assert res.open_left_out >= 1
+    assert res.open_left_out == 0  # every room is closed: small gaps between wall pieces are bridged
     for r in prj.rooms:
         assert rp.is_rectilinear(r.outline)
         assert rp.signed_area(r.outline) > 0.0
@@ -235,3 +235,44 @@ def test_render_plan_into_rooms():
     # Every placed opening group stands in at least one imported room wall.
     placed_gids = {gid for r in prj.rooms for gid in prj.room_openings(r.id)}
     assert placed_gids == {g.id for g in prj.groups}
+
+
+@pytest.mark.parametrize("upright", (False, True))
+@pytest.mark.parametrize("swing", (1, -1))
+@pytest.mark.parametrize("hinge", (0, 1))
+def test_a_flipped_door_is_flipped_in_the_3d_model(upright, swing, hinge):
+    """The handle is at the end away from the plan's hinge, on the side the leaf does not open to; the hole goes right
+    through the wall whichever way round the door is."""
+    walls = [Wall(10, 10, 610, 10, 20.0), Wall(10, 410, 610, 410, 20.0),
+             Wall(10, 10, 10, 410, 20.0), Wall(610, 10, 610, 410, 20.0)]
+    door = Opening("door", 610, 150, 610, 240, 20.0) if upright else Opening("door", 100, 410, 190, 410, 20.0)
+    plan = Plan(walls=walls, openings=[door], rooms=[Room("Studio", box(20, 20, 600, 400), closed=True)],
+                scale=Scale(0.01, 0.01, guessed=False), thickness=20.0, origin_px=(0.0, 420.0))
+    if swing < 0:
+        plan.flip_door_swing(door)
+    if hinge:
+        plan.flip_door_hinge(door)
+    prj = _prj()
+    res = add_to_project(prj, plan)
+    assert (res.doors, res.skipped) == (1, 0)
+    parts = [(v, color) for _n, v, _f, _uv, _im, color in prj.models[0].world_parts()]
+    whole = np.vstack([v for v, _c in parts])
+    lo, hi = whole.min(axis=0), whole.max(axis=0)
+    # it fills its hole in the wall: 0.9 m wide, in the plan's place
+    mid = plan.to_metres((door.x0 + door.x1) / 2, (door.y0 + door.y1) / 2)
+    along, across = (1, 0) if upright else (0, 1)
+    assert hi[along] - lo[along] == pytest.approx(0.9, abs=1e-6)
+    assert (hi[along] + lo[along]) / 2 == pytest.approx(mid[along], abs=1e-6)
+    handle = min((v for v, _c in parts), key=lambda v: np.ptp(v[:, 2])).mean(axis=0)
+    # the picture's y runs down: its hinge end 0 is the west end of a level door and the north end of an upright one
+    hinge_end = plan.to_metres(*((door.x1, door.y1) if hinge else (door.x0, door.y0)))
+    assert (handle[along] - mid[along]) * (hinge_end[along] - mid[along]) < 0
+    sign = door_swing_sign_px(plan, door)
+    opens_to = sign if upright else -sign
+    assert (handle[across] - mid[across]) * opens_to < 0
+    solid = prj.rooms_solid()
+    assert solid.is_closed()
+    x, y = mid
+    way = np.array([1.0, 0, 0]) if upright else np.array([0, 1.0, 0])
+    for side in (-1, 1):  # no wall in front of the door's middle, on either side
+        assert solid.face_at(np.array([x, y, 1.0]) + side * 0.1 * way, side * way, tol=0.01) is None

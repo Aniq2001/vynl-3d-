@@ -662,7 +662,7 @@ def _standing(W: np.ndarray, F: np.ndarray) -> np.ndarray:
     ground = np.all(z > 1e-3) or np.all(z < -1e-3)  # (or a tower without a bottom whose walls lean in: mostly wall)
     if not wall.any() or ground and size[wall].sum() < size[~wall].sum():
         return none
-    a, b, against = _neighbours(W, F)
+    a, b, against, closed = _neighbours(W, F)
     smooth = np.abs(np.einsum("ij,ij->i", n[a], n[b])) > FOLD
     if np.any(smooth & (wall[a] != wall[b])):
         from scipy.sparse import coo_matrix
@@ -671,16 +671,17 @@ def _standing(W: np.ndarray, F: np.ndarray) -> np.ndarray:
         pairs = coo_matrix((np.ones(int(smooth.sum()), np.int8), (a[smooth], b[smooth])), shape=(len(F), len(F)))
         count, piece = connected_components(pairs, directed=False)
         wall &= ~(np.bincount(piece[~wall], minlength=count) > 0)[piece]
-    n[_inside_out(T, size, a, b, against)] *= -1
+    n[_inside_out(T, size, a, b, against, closed)] *= -1
     way = np.where(np.abs(n[:, 0]) > np.abs(n[:, 1]) + 1e-3, 2, 0)  # (a wall at 45 degrees: all of it the same way)
     way += np.where(way == 2, n[:, 0] < 0, n[:, 1] > 0)
     return np.where(wall, way, -1)
 
 
-def _inside_out(T: np.ndarray, size: np.ndarray, a: np.ndarray, b: np.ndarray, against: np.ndarray) -> np.ndarray:
-    """Which of the triangles *T* (their areas: *size*; *a*, *b*, *against*: _neighbours) are inside out, as some files
-    have them: those that differ from most of the piece they are in, or all the others when the whole holds less than
-    nothing."""
+def _inside_out(T: np.ndarray, size: np.ndarray, a: np.ndarray, b: np.ndarray, against: np.ndarray,
+                closed: bool) -> np.ndarray:
+    """Which of the triangles *T* (their areas: *size*; the others: _neighbours) are inside out, as some files have
+    them: those that differ from most of the piece they are in, or all the others when the whole is closed and holds
+    less than nothing. (A flat wall or an open front has no inside: which way it looks is all there is to know.)"""
     N = len(T)
     turned = np.zeros(N, bool)
     if against.any():
@@ -694,14 +695,16 @@ def _inside_out(T: np.ndarray, size: np.ndarray, a: np.ndarray, b: np.ndarray, a
         own, other = piece[:N], piece[N:]
         as_is = np.bincount(own, weights=size, minlength=count)
         turned = (as_is[own] < as_is[other]) | (as_is[own] == as_is[other]) & (own > other)
+    if not closed:
+        return turned
     C = T - T.reshape(-1, 3).mean(axis=0)
     holds = np.einsum("ij,ij->i", C[:, 0], np.cross(C[:, 1], C[:, 2])) * np.where(turned, -1, 1)
     return ~turned if holds.sum() < -1e-6 * np.abs(holds).sum() else turned
 
 
 def _neighbours(W: np.ndarray, F: np.ndarray) -> tuple:
-    """(a, b, against): the pairs of triangles *F* that share an edge, and whether one of the two is inside out (they
-    go along that edge the same way, and no third one is there)."""
+    """(a, b, against, closed): the pairs of triangles *F* that share an edge, whether one of the two is inside out
+    (they go along that edge the same way, and no third one is there), and whether no edge is an open one."""
     from .solid_ops import _welded
 
     _V, F = _welded(W, F)
@@ -713,7 +716,9 @@ def _neighbours(W: np.ndarray, F: np.ndarray) -> tuple:
     two = np.nonzero(same & (A[order][1:] != B[order][1:]))[0]
     i, j = order[two], order[two + 1]
     more = np.r_[False, same, False]  # (more[k]: edge k - 1 is edge k)
-    return i // 3, j // 3, (A[i] == A[j]) & ~more[two] & ~more[two + 2]
+    first = np.flatnonzero(~more)  # (where each edge begins, and the end)
+    closed = not np.any(np.diff(first)[(A != B)[order][first[:-1]]] % 2)
+    return i // 3, j // 3, (A[i] == A[j]) & ~more[two] & ~more[two + 2], closed
 
 
 def _photo_on_part(part, W: np.ndarray, way: np.ndarray, box, low: float, high: float) -> tuple:

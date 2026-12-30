@@ -374,9 +374,11 @@ class MapPiecePart:
         faces = {b: fks for b, fks in faces.items() if fks and b not in no_b}
         mids = [m for m in self._selection_with_groups()[1]
                 if m not in no_m and not mtc.is_ground_map_model(prj.model(m))]
-        if faces and sample is None:  # nothing copied, but the Satellite photo or the Street map is the material
+        if (faces or mids) and sample is None:  # nothing copied, but the Satellite photo or the Street map is the material
             return self.paint_walls_from_map(faces, self.map_material_chosen(), mids=mids)
         if not faces:
+            if mids:
+                return self.paste_texture_to_selection([], mids)
             self.statusBar().showMessage("Nothing could be pasted: that building is locked, unlock it first")
             return False
         if piece is not None:

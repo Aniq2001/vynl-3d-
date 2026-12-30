@@ -435,6 +435,27 @@ def test_a_group_with_all_its_walls_painted_says_so(win):
         assert len(win.project._undo) == steps and _worn(win, win.b) == before
 
 
+@pytest.mark.parametrize("copied", ["map", "piece", "Brick", "Satellite photo"])
+def test_a_3d_model_chosen_with_a_locked_house_takes_it_alone(win, copied):
+    m = _model(win, [_box_part(10, -4, 16, 4)])
+    if copied == "map":
+        _take_with_a_click(win)
+    elif copied == "piece":
+        win.take_map_piece(mp.MapPiece(np.full((6, 6, 3), 90, np.uint8), (0.0, 0.0, 6.0, 6.0), "Map piece", "the map"))
+    else:
+        win.choose_material(copied)
+        if copied == "Brick":
+            win._copied_texture = win._sample_from_current_bucket("Brick")
+    win.project.set_group_locked(win.project.make_group([win.b.id], [], name="held").id, True)
+    win._after_model_change()
+    win.set_mode("select")
+    win._set_selection({win.b.id}, {m.id})
+    steps = len(win.project._undo)
+    assert _paste(win, _on(win.b))
+    assert not _worn(win, win.b) and win.project.model(m.id).parts[0].image is not None
+    assert len(win.project._undo) == steps + 1
+
+
 def test_really_locked_walls_are_refused(win):
     g = win.project.make_group([win.b.id], [], name="held")
     win.project.set_group_locked(g.id, True)
@@ -647,6 +668,36 @@ def test_the_map_the_last_click_laid_on_the_ground_stays(win):
     (plate,) = [m for m in win.project.models if str(m.source).startswith(mapphoto.SOURCE_PREFIX)]
     x0, _y0, x1, _y1 = mtc._model_xy_bounds(plate)
     assert x0 < 60 and x1 > 76
+
+
+def test_a_house_deleted_while_its_roof_waits_for_the_photo_is_not_called_locked(win):
+    tiles = _online(win, hold=True)
+    assert _click(win, _on(win.b, ROOF)) and _click(win, _on(win.c, ROOF))
+    win.project.remove_buildings([win.b.id])
+    win._after_model_change()
+    with mock.patch.object(win, "error") as error:
+        for _ in range(4):
+            tiles.send()
+    assert not error.called and _worn(win, win.c, "roof") and not win.map_paint_busy
+
+
+@pytest.mark.parametrize("first", ["model", "match", "wall"])
+def test_opening_another_file_forgets_the_photos_still_on_their_way(win, first, tmp_path):
+    m = _model(win, [_box_part(10, -4, 16, 4)])
+    tiles = _online(win, hold=True)
+    win.project.save(tmp_path / "other.ptsm")
+    if first == "match":
+        win._set_selection({win.b.id}, {m.id})
+        assert win.retexture_selected_from_map()
+    else:
+        assert _click(win, _on_model(m) if first == "model" else _on(win.b))
+    win.open_project(str(tmp_path / "other.ptsm"))
+    prj = win.project
+    for _ in range(4):
+        tiles.send()
+    assert not win.map_paint_busy and not prj._undo
+    assert not prj.building_textures.get(win.b.id) and not prj.building_face_textures.get(win.b.id)
+    assert prj.model(m.id).parts[0].image is None
 
 
 def test_new_scene_forgets_the_photos_still_on_their_way(win):
@@ -871,6 +922,42 @@ def test_the_photo_reads_the_right_way_round_on_each_wall_of_a_model(win, how):
         assert np.polyfit(along, u, 1)[0] > 0, (n[k], inner)
         seen += 1
     assert seen == (16 if how == "a room" else 8)
+
+
+def _along(part, W, n) -> np.ndarray:
+    """For each triangle that looks towards *n*: does the photo run to the right, seen by someone in front of it?"""
+    T, uv = W[part.faces], np.asarray(part.uv)[part.faces][..., 0]
+    m = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    m /= np.linalg.norm(m, axis=1)[:, None]
+    right = np.cross([0, 0, 1.0], n)
+    return np.array([np.polyfit(T[k] @ right, uv[k], 1)[0] > 0 for k in np.nonzero(m @ n > 0.99)[0]])
+
+
+@pytest.mark.parametrize("shape", ["wall", "wall with a window", "yard"])
+@pytest.mark.parametrize("way", [SOUTH, EAST, NORTH, WEST])
+def test_a_wall_that_is_a_3d_model_reads_right_wherever_it_stands(win, shape, way):
+    """What holds nothing (a flat wall) or is open has no inside: only its own faces say which side is the front."""
+    if shape == "wall":
+        V, F = [[-4, 0, 0], [4, 0, 0], [4, 0, 3], [-4, 0, 3]], [[0, 1, 2], [0, 2, 3]]
+    elif shape == "yard":  # four walls that look at each other
+        V = [[x, y, z] for z in (0, 3) for x, y in ((-4, -3), (4, -3), (4, 3), (-4, 3))]
+        F = [t for i in range(4) for j in [(i + 1) % 4] for t in ([j, i, i + 4], [j, i + 4, j + 4])]
+    else:  # a window 1 m deep in the middle: its sides and its glass
+        V = [[x, y, z] for y, a, lo, hi in ((0, 4, 0, 3), (0, 2, 1, 2), (1, 2, 1, 2))
+             for x, z in ((-a, lo), (a, lo), (a, hi), (-a, hi))]
+        F = [t for o in (0, 4) for i in range(4) for j in [(i + 1) % 4]
+             for t in ([o + i, o + j, o + j + 4], [o + i, o + j + 4, o + i + 4])] + [[8, 9, 10], [8, 10, 11]]
+    V, F = np.array(V, float), np.array(F, np.int64)
+    k = [SOUTH, EAST, NORTH, WEST].index(way)
+    c, s = [(1, 0), (0, 1), (-1, 0), (0, -1)][k]
+    V = V @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]], float).T
+    m = _model(win, [MeshPart(vertices=V, faces=F, color=(200, 200, 200))])
+    sample = mtc.sample_from_ground_model(win.gm)
+    for step in range(8):
+        m.matrix[:2, 3] = [0.37 * step - 1.0, 0.21 * step - 4.1]
+        assert mtc.apply_sample_to_model(win.project, m.id, sample, all_parts=True)
+        reads = _along(m.parts[0], np.asarray(m.world_parts()[0][1]), np.array(way))
+        assert len(reads) and reads.all(), step
 
 
 @pytest.mark.parametrize("foot", [True, False])

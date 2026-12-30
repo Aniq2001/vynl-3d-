@@ -7721,6 +7721,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self._roof_project_changed()  # so does a roof handle drag, and no roof is being edited (ui/rooftools.py)
         if hasattr(self, "stop_walkthrough"):
             self.stop_walkthrough(restore_camera=False)
+        self._forget_photos_on_their_way()  # (ui/mappaint.py)
         self.project = prj
         self.selected_models, self.hidden_models = set(), set()
         self.selected_roof = None

@@ -305,7 +305,7 @@ class MapPaintTools:
         return ask()
 
     def _forget_photos_on_their_way(self):
-        """New scene: what was clicked in the old one takes no photo any more."""
+        """New scene, or another file opened: what was clicked in the old one takes no photo any more."""
         self._map_job_n += 1
         self.map_paint_busy, self._photo_again, self._photo_waiting = False, None, []
 
@@ -335,8 +335,9 @@ class MapPaintTools:
             return [m.id for m in prj.models if str(m.source).startswith(mapphoto.SOURCE_PREFIX)]
 
         def ask_again(before=laid()):  # (a map a newer click laid on the ground meanwhile stays there)
-            if self.project is prj:
-                self.paint_roofs_from_map(ids, source, ground if laid() == before else False, done, note, walls)
+            left = [b.id for b in prj.buildings if b.id in wanted]
+            if left and self.project is prj:
+                self.paint_roofs_from_map(left, source, ground if laid() == before else False, done, note, walls)
 
         again = asked, ask_again
         wanted, locked = {int(i) for i in ids}, prj.locked_items()[0]

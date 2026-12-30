@@ -909,7 +909,7 @@ class TexturePositionTools:
                                      tuple(float(v) for v in pinned.ravel()))
             else:
                 rolled = tiled_for_world_uv(warped, s0, t0, w_m, h_m)
-                tex = SurfaceTexture(rolled, w_m, h_m, st["tex_name"])
+                tex = SurfaceTexture(rolled, w_m, h_m, st["tex_name"], photo=getattr(st["orig_tex"], "photo", None))
             face_key = st.get("face_key")
             if face_key:
                 slot = prj.building_face_textures.setdefault(bid, {})

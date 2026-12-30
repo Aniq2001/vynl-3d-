@@ -448,7 +448,7 @@ def _component_preset(prj, bids, mids, info):
     def build(side, thumb_png):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
-            w = ZipWriter(z, "content/")
+            w = ZipWriter(z, "content/", photos=False)
             rows = [w.definition(d) for d in _fitted(every, side)]
         with zipfile.ZipFile(io.BytesIO(buf.getvalue())) as z:
             files = {n: z.read(n) for n in z.namelist()}

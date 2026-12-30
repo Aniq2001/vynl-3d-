@@ -64,10 +64,11 @@ def _digest(*arrays) -> bytes:
 
 
 class ZipWriter:
-    """Writes into an open zip (mode "w"). *compact*: a compact project's saving options (compact.py), or None."""
+    """Writes into an open zip (mode "w"). *compact*: a compact project's saving options (compact.py), or None.
+    *photos*: say which ground photo a roof's picture was cut from (not in what is shared with the community)."""
 
-    def __init__(self, z: zipfile.ZipFile, prefix: str = "", compact: dict | None = None):
-        self.z, self.prefix, self.compact = z, str(prefix), compact
+    def __init__(self, z: zipfile.ZipFile, prefix: str = "", compact: dict | None = None, photos: bool = True):
+        self.z, self.prefix, self.compact, self.photos = z, str(prefix), compact, photos
         self._textures = {}  # id(texture) -> file
         self._stickers = {}  # id(sticker picture) -> file
         self._geometry = {}  # model parts (by identity) -> (file, part rows)
@@ -96,6 +97,8 @@ class ZipWriter:
             row["pinned"] = [float(v) for v in t.pinned]
         if getattr(t, "cut", None) is not None:
             row["cut"] = [float(v) for v in t.cut]
+        if self.photos and getattr(t, "photo", None) is not None:
+            row["photo"] = str(t.photo)
         return row
 
     def sticker(self, st: Sticker) -> dict:
@@ -212,7 +215,7 @@ class ZipReader:
             except (TypeError, ValueError):
                 return None
         return SurfaceTexture(self._picture(t["file"]), t["tile_w"], t["tile_h"], t.get("name", ""), six("pinned"),
-                              six("cut"))
+                              six("cut"), None if t.get("photo") is None else str(t["photo"]))
 
     def kept_materials(self, rows) -> list:
         """The design's own material list (materials.py). Nothing is painted from it, so a damaged row is left out."""

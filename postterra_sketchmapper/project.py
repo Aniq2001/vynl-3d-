@@ -237,6 +237,7 @@ class SurfaceTexture:
     # the building keeps the same picture. None: tiled in world metres, as before.
     pinned: tuple | None = None
     cut: tuple | None = None  # where on the map a roof's photo of its place was cut (map_piece.place_of)
+    photo: str | None = None  # the ground photo that a roof's picture was cut from (map_texture_copy.photo_of)
 
 
 def _subset(V, F, mask):

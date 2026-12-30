@@ -355,6 +355,7 @@ def _swap(prj, old: Material, new: SurfaceTexture, sized: bool) -> int:
 
     names = _Names(prj)
     on_walls = new if new.tile_w > 0 and new.tile_h > 0 else replace(new, tile_w=1.0, tile_h=1.0)
+    from_photo: dict[str, SurfaceTexture] = {}  # a roof still says which ground photo it was cut from
     parts: dict[tuple, object] = {}
     new_rgb = rgb_of(look_of(new.image)) if look_of(new.image)[0] == "#" else None
     count = old.faces
@@ -363,7 +364,8 @@ def _swap(prj, old: Material, new: SurfaceTexture, sized: bool) -> int:
         out = dict(slot)
         for k, t in slot.items():
             if key_of(t) == old.key:
-                out[k] = on_walls
+                p = getattr(t, "photo", None)
+                out[k] = on_walls if p is None else from_photo.setdefault(p, replace(on_walls, photo=p))
         return out
 
     def hit(slot) -> bool:

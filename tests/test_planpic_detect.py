@@ -125,7 +125,7 @@ def test_first_guess_on_the_render_comes_from_its_doors():
     assert plan.scale.guessed
     assert "Scale is a guess (ordinary doors taken as 0.85 m wide): measure a length you know." in plan.notes
     assert 55.0 <= plan.total_area_m2() <= 95.0, plan.total_area_m2()
-    assert len(plan.rooms) == 6
+    assert len(plan.rooms) == 8
     assert 30.0 <= max(plan.room_area_m2(r) for r in plan.rooms) <= 45.0
 
 
@@ -244,3 +244,38 @@ def test_only_a_picture_failing_every_sign_is_refused():
     assert plausible.judge(0.9, ring, [], room) == "plan"
     assert plausible.only_scraps(0.05, loose * 100) and not plausible.only_scraps(0.05, loose)
     assert not plausible.only_scraps(0.5, loose * 1000)  # a big building
+
+
+# ---- the owner's example: rooms that ran into each other, the entrance taken for a window (29 December)
+SPOTS = {"living": (330, 800), "bedroom 1": (780, 480), "bedroom 2": (1200, 600), "bathroom 1": (1330, 930),
+         "bathroom 2": (900, 1100), "bedroom 3": (1200, 1250), "utility": (690, 1400), "service": (890, 1450)}
+
+
+@pytest.fixture(scope="module")
+def render_plan():
+    return convert(os.path.join(DATA, "render_apartment.png"))
+
+
+def test_every_room_of_the_render_is_one_of_its_own(render_plan):
+    plan = render_plan
+    of = {name: [r.name for r in plan.rooms if r.polygon.covers(Point(at))] for name, at in SPOTS.items()}
+    assert all(len(v) == 1 for v in of.values()), of
+    assert len({v[0] for v in of.values()}) == len(SPOTS), of
+    assert all(r.closed for r in plan.rooms)
+    corridor = [r.name for r in plan.rooms if r.polygon.covers(Point(1100, 850))]
+    assert corridor == of["living"]  # open to the hall, a wall and a door away from bedroom 3
+
+
+@pytest.mark.parametrize("name, at, kind", (
+    ("entrance", (320, 228), "door"), ("bedroom 1", (917, 655), "door"), ("bedroom 2", (1137, 790), "door"),
+    ("bedroom 3", (1145, 922), "door"), ("bathroom 1", (1211, 995), "door"), ("bathroom 2", (919, 922), "door"),
+    ("bedroom 1's window", (989, 330), "window"), ("bedroom 2's window", (1460, 613), "window"),
+    ("bathroom 1's window", (1460, 860), "window"), ("bedroom 3's window", (1215, 1424), "window")))
+def test_the_doors_and_windows_of_the_render(render_plan, name, at, kind):
+    got = [o for o in render_plan.openings if o.polygon().buffer(8).covers(Point(at))]
+    assert [o.kind for o in got] == [kind], (name, got)
+
+
+def test_a_dark_window_is_not_left_behind_as_a_wall(render_plan):
+    for at in ((989, 330), (1457, 613), (1457, 860), (1215, 1438)):
+        assert not [w for w in render_plan.walls if w.polygon().covers(Point(at))], at

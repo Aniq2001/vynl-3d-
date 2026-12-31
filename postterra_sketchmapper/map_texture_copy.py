@@ -306,9 +306,9 @@ def _model_fingerprint(model) -> tuple:
 def photo_of(model, rgb=None) -> str:
     """Which photo the ground map / GeoTIFF *model* is, as "number|file" (no file: a pasted picture): the same one after
     it was moved, saved and opened or (a TIF) had its colours changed. The map laid for the next house takes the place
-    of the last one, number and all, but it is another photo: for a map, "|" and what it shows come after that (the mean
-    colours of 8 x 8 parts of it, see _among). Where the photo came from on this PC is not told: textures are shared.
-    *rgb*: its picture, if that was read already."""
+    of the last one, number and all, but it is another photo: for a map, "|look|place" comes after that (the mean colours
+    of 8 x 8 parts of it, and where in the design it lies, see _among). Where the photo came from on this PC is not
+    told: textures are shared. *rgb*: its picture, if that was read already."""
     from PIL import Image
 
     src = str(getattr(model, "source", "") or "")
@@ -317,7 +317,9 @@ def photo_of(model, rgb=None) -> str:
     if _is_map_source(src) is None:
         return name
     rgb = _to_rgb_uint8(model.parts[0].image) if rgb is None else rgb
-    return f"{name}|{Image.fromarray(rgb).resize((8, 8), Image.BOX).tobytes().hex()}"
+    look = Image.fromarray(rgb).resize((8, 8), Image.BOX).tobytes().hex()
+    at = np.asarray(model.world_parts()[0][1], float)[:, :2]
+    return f"{name}|{look}|{','.join(f'{v:.2f}' for v in (*at.min(axis=0), *at.max(axis=0)))}"
 
 
 def name_photos(project) -> None:
@@ -338,17 +340,21 @@ def name_photos(project) -> None:
 
 
 def _among(photo: str, photos) -> bool:
-    """Is *photo* one of *photos* (names that photo_of gave)? A map kept smaller in a compact file is still the same."""
+    """Is *photo* one of *photos* (names that photo_of gave)? A map is still the same one after it was moved or kept
+    smaller in a compact file (it looks the same), and after it was painted on (it lies in the same place)."""
     if photo in photos:
         return True
-    name, _, look = photo.rpartition("|")
+    said = photo.split("|")
     for p in photos:
-        if len(look) >= 64 and len(p) == len(photo) and p.startswith(name + "|"):
+        other = p.split("|")
+        if len(said) != len(other) or len(said) < 3 or said[:-2] != other[:-2]:
+            continue
+        for i, read, n, near in ((-2, bytes.fromhex, 192, 4.0), (-1, lambda s: s.split(","), 4, 0.02)):
             try:
-                a, b = (np.frombuffer(bytes.fromhex(s), np.uint8).astype(int) for s in (look, p[len(name) + 1:]))
+                a, b = (np.array(list(read(t[i])), float) for t in (said, other))
             except ValueError:  # a damaged file
                 continue
-            if len(a) == len(b) and np.abs(a - b).max() <= 4:
+            if len(a) == len(b) == n and np.isfinite(a).all() and np.abs(a - b).max() <= near:
                 return True
     return False
 

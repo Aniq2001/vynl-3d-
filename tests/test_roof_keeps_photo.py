@@ -635,8 +635,8 @@ def test_a_map_full_of_fine_detail_is_known_again_in_a_compact_file(n, size):
     im = np.clip(im, 0, 255).astype(np.uint8)
     small = np.asarray(Image.open(io.BytesIO(compact.image_bytes(im, {"lock_textures": False, "texture_size": size})[0])))
     names = []
-    for image in (im, small, np.roll(im, n // 3, axis=1)):
-        part = MeshPart(np.zeros((3, 3)), np.array([[0, 1, 2]]), image=image)
+    for x, image in ((0.0, im), (50.0, small), (90.0, np.roll(im, n // 3, axis=1))):  # (each elsewhere: by its look)
+        part = MeshPart(np.array([[x, 0, 0], [x + 60, 0, 0], [x, 60, 0]]), np.array([[0, 1, 2]]), image=image)
         names.append(mtc.photo_of(ModelObject(id=1, name="Map", parts=[part], matrix=np.eye(4),
                                               source="map-photo:satellite")))
     assert mtc._among(names[0], {names[1]})
@@ -661,25 +661,65 @@ def test_a_compact_file_with_smaller_pictures_goes_on_following_the_map(tmp_path
     assert came.any() and not plain.any(), "it is still plain where the map lies under it now"
 
 
+def _spot(im):  # Tools > Materials and pictures > Paint on a surface
+    im[-60:-20, 20:60] = 128
+    return im
+
+
+CHANGED = {"a spot painted on it": _spot, "brighter": lambda im: np.clip(im * 1.2 + 9, 0, 255).astype(np.uint8)}
+
+
+@pytest.mark.parametrize("change", CHANGED)
+def test_a_map_that_was_painted_on_is_still_followed(change, tmp_path):
+    """House b stands half past the edge of the map laid for house a, and goes on following it."""
+    prj, a, b = _houses(16.0)
+    _from_the_map(prj, a, 100)
+    (m,) = prj.models
+    x0, x1 = (float(f(np.asarray(m.world_parts()[0][1])[:, 0])) for f in (np.min, np.max))
+    prj.move_items([b.id], [], x1 - 11.0, 0.0)
+    assert mtc.retexture_selection_from_map(prj, bids=[b.id])["buildings"] == 1
+    prj._rebuild()
+    _follows(prj, b.id, x0, x1)
+    m.parts = [replace(m.parts[0], image=CHANGED[change](np.array(m.parts[0].image)))]
+    prj._rebuild()
+    was = prj.building_textures[b.id]["roof"]
+    for prj in (prj, _just_opened(prj, tmp_path)):
+        prj.move_items([b.id], [], -1.0, 0.0)
+        prj._rebuild()
+        now = prj.building_textures[b.id]["roof"]
+        assert now is not was and mtc._among(now.photo, {mtc.photo_of(prj.models[0])})
+        was = now
+        if "spot" in change:
+            _follows(prj, b.id, x0, x1)
+
+
 def test_the_same_map_is_known_again_and_another_one_is_not():
-    def name(*shade, number=1, source="map-photo:satellite"):
+    def name(*shade, number=1, source="map-photo:satellite", at=0.0):
         im = np.clip(_picture(-26, -11, -4, 11, 100).astype(int) + shade, 0, 255).astype(np.uint8)
-        part = MeshPart(np.zeros((3, 3)), np.array([[0, 1, 2]]), image=im)
+        part = MeshPart(np.array([[at, 0, 0], [at + 22, 0, 0], [at, 22, 0]], float), np.array([[0, 1, 2]]), image=im)
         return mtc.photo_of(ModelObject(id=number, name="Map", parts=[part], matrix=np.eye(4), source=source))
 
     here = name(0, 0, 0)
     assert mtc._among(here, {name(1, -1, 2)})  # a little off, as JPEG leaves it
-    assert not mtc._among(here, {name(8, 0, 0), name(0, 0, 0, number=2), name(0, 0, 0, source="map-photo:street")})
+    assert mtc._among(here, {name(0, 0, 0, at=30.0)})  # it was moved
+    assert mtc._among(here, {name(80, 0, 0)})  # it was painted on
+    assert not mtc._among(here, {name(8, 0, 0, at=30.0), name(0, 0, 0, number=2),
+                                 name(0, 0, 0, source="map-photo:street")})
     land = np.full((600, 600, 3), (242, 239, 233), np.uint8)  # two street maps of 60 m, one with a 3 m road in it
     road = land.copy()
     road[290:320] = 255
-    parts = [MeshPart(np.zeros((3, 3)), np.array([[0, 1, 2]]), image=im) for im in (land, road)]
+    parts = [MeshPart(np.array([[x, 0, 0], [x + 60, 0, 0], [x, 60, 0]], float), np.array([[0, 1, 2]]), image=im)
+             for x, im in ((0.0, land), (40.0, road))]
     a, b = (mtc.photo_of(ModelObject(id=1, name="Map", parts=[p], matrix=np.eye(4), source="map-photo:streets"))
             for p in parts)
     assert not mtc._among(a, {b})
-    assert not mtc._among("1|damaged", {here}) and not mtc._among(here[:-2] + "zz", {here})
-    for damaged in (here[:-2] + "  ", here[:-4] + " \n  ", here[:60] + "    " + here[64:]):
-        assert not mtc._among(damaged, {here})
+    there = name(0, 0, 0, at=30.0)
+    number, file, look, place = here.split("|")
+    assert not mtc._among("1|damaged", {here}) and not mtc._among("1|damaged||", {here})
+    for damaged in (look[:-2] + "zz", look[:-2] + "  ", look[:-4] + " \n  ", look[:60] + "    " + look[64:], ""):
+        assert not mtc._among("|".join((number, file, damaged, place)), {there})
+    for damaged in ("", "x", "nan,nan,nan,nan", "inf,0,1,2", place + ",1", place.replace(",", ";")):
+        assert not mtc._among("|".join((number, file, "00" * 192, damaged)), {here, there})
 
 
 @pytest.mark.parametrize("gone", GONE[:3], ids=lambda f: f.__name__.strip("_"))

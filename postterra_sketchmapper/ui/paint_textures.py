@@ -4,6 +4,8 @@ Materials tray shows the model's materials. A click on a picture paints with it 
 Beside the pictures, always there: No texture (Default), as the owner drew it on 18 December. Faces clicked with it
 lose their paint (the plain building), a 3D model takes back its own texture (IngeTrazo's Default material,
 ui/inge_paint.py).
+After the copies come your own pictures (Own picture…, or Materials › Image… and Folder…): they are kept, so they are
+there the next time as well. Right-click one for its size.
 Under them, Colours: plain colours to paint with in one click, and More… for any other (the owner's sketch of
 18 December, the empty space under the pictures).
 
@@ -41,6 +43,16 @@ def _no_texture_pixmap(size: int) -> QtGui.QPixmap:
     p.drawLine(size - m, m, m, size - m)
     p.end()
     return pm
+
+
+def _picture_icon(image) -> QtGui.QIcon:
+    """The picture as it is, also while it is the one marked (Qt tints that one)."""
+    from .mappaint import _rgb_swatch_pixmap
+
+    pm = _rgb_swatch_pixmap(image, THUMB)
+    icon = QtGui.QIcon(pm)
+    icon.addPixmap(pm, QtGui.QIcon.Selected)
+    return icon
 
 
 class _FlowLayout(QtWidgets.QLayout):
@@ -104,6 +116,10 @@ class PaintTexturesPart:
 
     def _install_paint_textures(self) -> tuple:
         self._ptx_entries = []  # [(sample, map piece or None)], newest first
+        self._ptx_own = []  # after them in the list: the keys of the own pictures (user_materials.py), newest first
+        self._ptx_copy = None  # (the copy taken last, what the Paint Bucket held then: _ptx_paint)
+        self._ptx_synced = None  # the _copied_texture that was put in the list last
+        self._ptx_icons = {}  # sha256 -> its picture
         tree = getattr(self, "scene_tree", None)
         page = tree.parentWidget() if tree is not None else None
         lay = page.layout() if page is not None else None
@@ -127,7 +143,8 @@ class PaintTexturesPart:
         lst.setContextMenuPolicy(Qt.CustomContextMenu)
         lst.itemClicked.connect(self._ptx_clicked)
         lst.customContextMenuRequested.connect(self._ptx_menu)
-        note = QtWidgets.QLabel("Copy a map or a face with the Paint Bucket: it shows here. Click one to paint with it.")
+        note = QtWidgets.QLabel("Copy a map or a face with the Paint Bucket, or add your own picture: it shows here. "
+                                "Click one to paint with it.")
         note.setWordWrap(True)
         note.setProperty("muted", True)
         none = QtWidgets.QToolButton()
@@ -140,6 +157,11 @@ class PaintTexturesPart:
         none.setToolTip("No texture (Default) · click, then click faces to take their paint off (the plain building) "
                         "or 3D models to bring back their own texture · Ctrl / Shift for more faces")
         none.clicked.connect(lambda _=False: self.use_no_texture())
+        own = QtWidgets.QPushButton("Own picture…")
+        own.setToolTip("Paint with your own pictures (a photo of brick, tiles, a front…): choose one or more files. "
+                       "They stay here for the next time")
+        own.clicked.connect(lambda _=False: self.pick_own_pictures())
+        self._ptx_own_button = own
         colours = QtWidgets.QWidget()
         cv = QtWidgets.QVBoxLayout(colours)
         cv.setContentsMargins(0, 2, 0, 0)
@@ -179,7 +201,12 @@ class PaintTexturesPart:
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
         row.addWidget(lst, 1)
-        row.addWidget(none, 0, Qt.AlignTop)
+        beside = QtWidgets.QVBoxLayout()
+        beside.setSpacing(4)
+        beside.addWidget(none, 0, Qt.AlignHCenter)
+        beside.addWidget(own)
+        beside.addStretch(1)
+        row.addLayout(beside)
         v.addLayout(row)
         v.addWidget(colours)
         v.addWidget(note)
@@ -226,6 +253,8 @@ class PaintTexturesPart:
     def _ptx_show(self, on: bool):
         box = self._ptx_box
         if box is not None and box.isHidden() == bool(on):  # isHidden: its own flag (isVisible needs the window shown)
+            if on and (self._user_material_library().reload() or self._ptx_own != self._ptx_own_keys()):
+                self._refresh_user_material_items()  # another window of the app changed the pictures
             box.setVisible(bool(on))
 
     # ------------------------------------------------------------------ each copy is kept
@@ -234,66 +263,138 @@ class PaintTexturesPart:
         sample = getattr(self, "_copied_texture", None)
         if sample is None or getattr(sample, "image", None) is None or self._ptx_list is None:
             return
+        if sample is self._ptx_synced:  # nothing new was copied; one that was removed stays away
+            self._ptx_sync_none()
+            return
+        self._ptx_synced = sample
+        self._ptx_copy = sample, self._ptx_paint()
         piece = getattr(self, "_map_piece", None)
         if piece is not None and getattr(piece, "name", None) != getattr(sample, "label", None):
             piece = None  # the piece held is not this copy
         entries = self._ptx_entries
         for i, (s, p) in enumerate(entries):
             if s is sample or (p is not None and p is piece):
+                self._ptx_copy = s, self._ptx_paint()
                 if i:  # already there: it comes first again
                     entries.insert(0, entries.pop(i))
                     self._ptx_fill()
-                self._ptx_mark(0)
+                self._ptx_sync_none()
                 return
         entries.insert(0, (sample, piece))
         del entries[MAX_TEXTURES:]
         self._ptx_fill()
-        self._ptx_mark(0)
+
+    def _ptx_took(self):
+        """The copy is what the Paint Bucket holds from now on (also one that was held before)."""
+        self._ptx_synced = None
+        self._sync_copied_texture_ui()
+
+    def _activate_copied_sample(self, sample, **k):
+        super()._activate_copied_sample(sample, **k)
+        self._ptx_took()
+
+    def take_map_piece(self, piece) -> bool:
+        ok = super().take_map_piece(piece)
+        if ok:
+            self._ptx_took()
+        return ok
+
+    def _ptx_own_keys(self) -> list:
+        return [it.key for it in reversed(self._user_material_library().list_materials())]
 
     def _ptx_fill(self):
-        from .mappaint import _rgb_swatch_pixmap
-
         lst = self._ptx_list
         lst.blockSignals(True)
         lst.clear()
         for sample, piece in self._ptx_entries:
             try:
-                icon = QtGui.QIcon(_rgb_swatch_pixmap(sample.preview_image(THUMB), THUMB))
+                icon = _picture_icon(sample.preview_image(THUMB))
             except Exception:  # a picture that cannot be shown: its name still is
                 icon = QtGui.QIcon()
             it = QtWidgets.QListWidgetItem(icon, "")
             what = "map piece" if piece is not None else ("map photo" if sample.is_projected else "texture")
             it.setToolTip(f"{sample.label} ({what}) · click to paint with it · right-click to remove")
             lst.addItem(it)
+        lib = self._user_material_library()
+        self._ptx_own = self._ptx_own_keys()
+        icons, self._ptx_icons = self._ptx_icons, {}
+        for key in self._ptx_own:
+            which = lib.get(key).sha256 or key  # a key can become another picture's
+            try:
+                self._ptx_icons[which] = icons.get(which) or _picture_icon(lib.load_thumb(key))
+            except Exception:
+                self._ptx_icons[which] = QtGui.QIcon()
+            it = QtWidgets.QListWidgetItem(self._ptx_icons[which], "")
+            it.setToolTip(f"{lib.get(key).name} (your picture) · click to paint with it · right-click for its size or "
+                          "to remove it")
+            lst.addItem(it)
         lst.blockSignals(False)
-        self._ptx_note.setVisible(not self._ptx_entries)
-
-    def _ptx_mark(self, row: int):
-        """Mark texture *row* (of _ptx_entries; -1: No texture) as the one painting."""
-        lst = self._ptx_list
-        lst.blockSignals(True)
-        if row < 0:
-            lst.clearSelection()
-        lst.setCurrentRow(row)
-        lst.blockSignals(False)
+        self._ptx_note.setVisible(not lst.count())
         self._ptx_sync_none()
 
+    def _refresh_user_material_items(self):
+        r = super()._refresh_user_material_items()
+        if self._ptx_list is not None:
+            self._ptx_fill()
+        return r
+
+    def choose_user_material(self, key: str, **k) -> bool:
+        ok = super().choose_user_material(key, **k)
+        self._ptx_sync_none()
+        return ok
+
+    def _ptx_paint(self):
+        """What the Paint Bucket holds, to know it again: a picture, a copied map, the name of a preset; None: No
+        texture."""
+        if getattr(self, "_ig_default", False):
+            return None
+        if getattr(self, "_paint_projected_active", False):
+            return self._copied_texture
+        src = getattr(self, "t_source", None)
+        return self._ptx_custom() or (src.currentText() if src is not None else None)
+
+    def _ptx_held_row(self) -> int:
+        """The texture (of _ptx_entries, then _ptx_own) that the Paint Bucket holds; -1: none of them."""
+        key = self._own_picture_held()
+        if key in self._ptx_own:
+            return len(self._ptx_entries) + self._ptx_own.index(key)
+        now = self._ptx_paint()
+        if self._ptx_copy is None or now is None:
+            return -1
+        copy, then = self._ptx_copy
+        if now is not then and not (isinstance(now, str) and isinstance(then, str) and now == then):
+            return -1
+        return next((i for i, (s, _p) in enumerate(self._ptx_entries) if s is copy), -1)
+
     def _ptx_sync_none(self):
-        """The No texture button pressed while it is the paint, and the colour painting pressed."""
+        """The No texture button pressed while it is the paint, the colour painting pressed, and the texture painting
+        marked in the list."""
         none = getattr(self, "_ptx_none", None)
         if none is not None:
             none.setChecked(bool(getattr(self, "_ig_default", False)))
         now = self._ptx_colour_now()
         for rgb, b in getattr(self, "_ptx_swatches", ()):
             b.setChecked(rgb == now)
+        lst = self._ptx_list
+        if lst is not None:
+            row = self._ptx_held_row()
+            lst.blockSignals(True)
+            if row < 0:
+                lst.clearSelection()
+            lst.setCurrentRow(row)
+            lst.blockSignals(False)
 
-    def _ptx_colour_now(self):
-        """The plain colour the Paint Bucket paints with, or None."""
+    def _ptx_custom(self):
+        """The picture (name, image) the Paint Bucket holds, or None: a preset, a map or No texture paints."""
         if getattr(self, "_ig_default", False) or getattr(self, "_paint_projected_active", False):
             return None
         src = getattr(self, "t_source", None)
-        custom = getattr(self, "_custom_texture", None)
-        if src is None or custom is None or src.currentIndex() != src.count() - 1:
+        return self._custom_texture if src is not None and src.currentIndex() == src.count() - 1 else None
+
+    def _ptx_colour_now(self):
+        """The plain colour the Paint Bucket paints with, or None."""
+        custom = self._ptx_custom()
+        if custom is None:
             return None
         name = str(custom[0])
         if not name.startswith("Colour #") or len(name) != 14:
@@ -319,9 +420,10 @@ class PaintTexturesPart:
     # ------------------------------------------------------------------ a click paints with it again
     def _ptx_clicked(self, item):
         row = self._ptx_list.row(item)
-        if not 0 <= row < len(self._ptx_entries):
+        if not 0 <= row < len(self._ptx_entries) + len(self._ptx_own):
             return
         self._ptx_use(row)
+        self._ptx_sync_none()  # Qt marked it: not if its file is gone
 
     def use_no_texture(self) -> bool:
         """The Paint Bucket takes paint off: each face clicked next shows the plain building again (Ctrl+click the
@@ -332,8 +434,7 @@ class PaintTexturesPart:
             self.set_sample_pick_mode(False, quiet=True)  # the next click takes paint off, it does not copy
         self._paint_projected_active = False
         self._ig_default = True  # IngeTrazo's Default material (ui/inge_paint.py): painting with it takes paint off
-        if self._ptx_list is not None:
-            self._ptx_mark(-1)
+        self._ptx_sync_none()
         msg = ("No texture (Default): click a wall or roof to take its paint off, or a 3D model to bring back its own "
                "texture · Ctrl+click joined faces (a whole model) · Ctrl+Shift the building")
         self.statusBar().showMessage(msg)
@@ -353,12 +454,6 @@ class PaintTexturesPart:
         self._set_colour_material(rgb)
         if getattr(self, "click_mode", None) != "paint" and hasattr(self, "set_mode"):
             self.set_mode("paint")
-        if self._ptx_list is not None:
-            lst = self._ptx_list
-            lst.blockSignals(True)
-            lst.clearSelection()
-            lst.setCurrentRow(-1)
-            lst.blockSignals(False)
         self._ptx_sync_none()
         self.statusBar().showMessage("Painting with colour #%02x%02x%02x: click faces to paint them" % rgb)
         return True
@@ -369,7 +464,18 @@ class PaintTexturesPart:
         if c.isValid():
             self.use_paint_colour((c.red(), c.green(), c.blue()))
 
+    def _ptx_own_key(self, row: int):
+        """The key of the own picture in *row*; None: a copy is there."""
+        i = row - len(self._ptx_entries)
+        return self._ptx_own[i] if 0 <= i < len(self._ptx_own) else None
+
     def _ptx_use(self, row: int) -> bool:
+        key = self._ptx_own_key(row)
+        if key is not None:
+            ok = self.choose_user_material(key)
+            if ok:
+                self.statusBar().showMessage(f"Painting with {self._custom_texture[0]}: click faces to paint them")
+            return ok
         sample, piece = self._ptx_entries[row]
         self._ig_default = False  # not No texture any more
         if getattr(self, "_sample_pick_mode", False) and hasattr(self, "set_sample_pick_mode"):
@@ -385,7 +491,7 @@ class PaintTexturesPart:
             self._paint_projected_active = False
             self._copied_texture = sample
             self._set_material(sample.label, sample.image, tile=sample.tile, fit=bool(sample.fit))
-            self._sync_copied_texture_ui()
+            self._ptx_took()
             self.statusBar().showMessage(f"Painting with {sample.label}: click faces to paint them")
             ok = True
         if ok and getattr(self, "click_mode", None) != "paint" and hasattr(self, "set_mode"):
@@ -400,14 +506,22 @@ class PaintTexturesPart:
         row = lst.row(item)
         menu = QtWidgets.QMenu(lst)
         use = menu.addAction("Paint with it")
+        size = menu.addAction("Size…") if self._ptx_own_key(row) is not None else None
         drop = menu.addAction("Remove")
         got = menu.exec(lst.viewport().mapToGlobal(pos))
         if got is use:
             self._ptx_use(row)
         elif got is drop:
             self._ptx_remove(row)
+        elif got is not None and got is size:
+            self.set_own_picture_size(self._ptx_own_key(row))
+        self._ptx_sync_none()  # a right-click marks the picture under the mouse: back to the one that paints
 
     def _ptx_remove(self, row: int):
+        key = self._ptx_own_key(row)
+        if key is not None:
+            self.remove_user_material(key)
+            return
         if 0 <= row < len(self._ptx_entries):
             del self._ptx_entries[row]
             self._ptx_fill()

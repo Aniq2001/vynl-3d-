@@ -94,7 +94,7 @@ class ModelTextureTools:
     def _current_tile_size(self) -> tuple[float, float]:
         tw = float(self.t_w.value()) if hasattr(self, "t_w") else 1.0
         th = float(self.t_h.value()) if hasattr(self, "t_h") else 1.0
-        return (max(tw, 0.05), max(th, 0.05))
+        return (max(tw, 0.001), max(th, 0.001))
 
     def _model_texture_fit_checked(self) -> bool:
         box = getattr(self, "mdl_tex_fit", None)

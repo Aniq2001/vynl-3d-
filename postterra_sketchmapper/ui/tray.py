@@ -10,6 +10,7 @@ My warehouse, files downloaded from SketchUp's 3D Warehouse in the browser, the 
 Designs; a click places one."""
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -1023,7 +1024,7 @@ class TrayPanels:
         colour.setToolTip("A plain colour material")
         colour.clicked.connect(self._pick_colour_material)
         image = QtWidgets.QPushButton("Image…")
-        image.setToolTip("A material from a picture (a photo of brick, tiles…)")
+        image.setToolTip("Materials from your own pictures (a photo of brick, tiles…): they stay in the list")
         image.clicked.connect(lambda: self._image_material())
         folder = QtWidgets.QPushButton("Folder…")
         folder.setObjectName("MaterialFolder")
@@ -1056,6 +1057,7 @@ class TrayPanels:
             mine.setValue(theirs.value())
             mine.valueChanged.connect(lambda v, t=theirs: t.setValue(v) if t.value() != v else None)
             theirs.valueChanged.connect(lambda v, m=mine: m.setValue(v) if m.value() != v else None)
+            mine.lineEdit().textEdited.connect(self._tile_as_shown)
         f.addRow("Tile width", self.mat_w)
         f.addRow("Tile height", self.mat_h)
         lay.addLayout(f)
@@ -1124,7 +1126,7 @@ class TrayPanels:
         active_item = None
         for item in lib.list_materials():
             try:
-                img = lib.load_image(item.key)
+                img = lib.load_thumb(item.key)
             except Exception:
                 continue
             lw = QtWidgets.QListWidgetItem(thumb_icon(img, 56), item.name)
@@ -1135,7 +1137,7 @@ class TrayPanels:
             tip_lines = [item.name, f"Source: {src_detail}"]
             if folder_line and item.source_folder != src_detail:
                 tip_lines.append(folder_line)
-            tip_lines.append("Right-click to refresh, open folder, or remove")
+            tip_lines.append("Right-click for its size, its folder, or to remove it")
             lw.setToolTip("\n".join(tip_lines))
             mat_list.addItem(lw)
             added.append(lw)
@@ -1157,20 +1159,32 @@ class TrayPanels:
             return
         self.choose_material(item.data(Qt.UserRole))
 
-    def choose_user_material(self, key: str) -> bool:
-        """Activate a copied user-folder material for the Paint Bucket tool and model texturing."""
+    _own_paint = None  # (the own picture chosen last, the _custom_texture it became)
+
+    def _own_picture_held(self) -> str | None:
+        """The key of the own picture the Paint Bucket holds now; None: a colour, a preset, a copy, No texture, or a
+        picture that was removed."""
+        if self._own_paint is None or self._ptx_custom() is not self._own_paint[1]:
+            return None
+        item = self._user_material_library().get(self._own_paint[0].key)
+        return item.key if item is not None and item.sha256 == self._own_paint[0].sha256 else None
+
+    def choose_user_material(self, key: str, *, keep_tile: bool = False) -> bool:
+        """Activate a copied user-folder material for the Paint Bucket tool and model texturing. *keep_tile*: with the
+        size that is in the tile boxes, not its own."""
         lib = self._user_material_library()
         item = lib.get(key)
         if item is None:
             return False
         try:
-            img = lib.load_image(key)
+            img = lib.load_picture(key)
         except Exception as exc:
             self.statusBar().showMessage(f"Could not load material '{item.name}': {exc}")
             return False
         self._paint_projected_active = False
         self._active_user_material_key = key
-        self._set_material(item.name, img, tile=(item.tile_w, item.tile_h))
+        self._set_material(item.name, img, tile=None if keep_tile else (item.tile_w, item.tile_h))
+        self._own_paint = item, self._custom_texture
         self.set_mode("paint")
         if getattr(self, "mat_note", None) is not None:
             self.mat_note.setText(
@@ -1202,10 +1216,172 @@ class TrayPanels:
         s.sync()
         return self.import_user_material_folder(folder)
 
-    def import_user_material_folder(self, folder_path, *, recursive: bool = True):
-        """Copy texture images from *folder_path* into Materials, refresh thumbnails, and select the first one."""
+    def pick_own_pictures(self, tile=None):
+        """Choose picture files of your own: they stay in Materials and in the Textures box; the first one paints.
+        *tile*: the size (metres) that new ones get and that is painted, as the tile boxes have it."""
+        from ..gui import IMAGE_FILTER
+
+        s = store.settings()
+        last_dir = str(s.value("materials/last_picture_folder", "") or "")
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Choose your own pictures", last_dir, IMAGE_FILTER)
+        if not paths:
+            return None
+        s.setValue("materials/last_picture_folder", str(Path(paths[0]).parent))
+        s.sync()
+        return self.add_own_pictures(paths, tile)
+
+    @staticmethod
+    def _too_large_text(names) -> str:
+        """What to say about picture files that have too many pixels to read; "" without any."""
+        if not names:
+            return ""
+        return f"{', '.join(names[:3])} {'is' if len(names) == 1 else 'are'} too large: save it smaller first"
+
+    def add_own_pictures(self, paths, tile=None):
+        """Copy the picture files *paths* into Materials and paint with the first one (*tile*: pick_own_pictures)."""
+        paths = [Path(p) for p in paths]
+        try:
+            got = self._user_material_library().import_files(paths, size=tile)
+        except OSError:  # its list cannot be written
+            got = None
+        if got is None or (got.not_kept and not got.items):
+            return self._paint_not_kept(paths, tile)
+        large = self._too_large_text(got.too_large)
+        if not got.items:
+            bad = [p.name for p in paths if p.name not in got.too_large]
+            msg = f"Could not read {', '.join(bad[:3])}: choose a picture file (PNG, JPG, TIF, BMP, WEBP)"
+            self.statusBar().showMessage(" · ".join(t for t in (bad and msg, large) if t))
+            return got
+        self._show_own_materials()
+        self.choose_user_material(got.items[0].key, keep_tile=tile is not None)
+        msg = f"Painting with {got.items[0].name}: click faces to paint them · right-click its picture for its size"
+        unreadable = got.failed - len(got.too_large) - got.not_kept
+        if unreadable:
+            msg += f" · {unreadable} unreadable"
+        if got.not_kept:
+            msg += f" · {got.not_kept} could not be kept"
+        self.statusBar().showMessage(" · ".join(t for t in (msg, large) if t))
+        return got
+
+    def _paint_not_kept(self, paths, tile=None):
+        """Paint with the first of the picture files *paths* that can be read: they could not be kept (the folder for
+        them is read-only, the disk is full…). *tile*: pick_own_pictures."""
+        from ..user_materials import DEFAULT_TILE_SIZE, load_rgb_image
+
+        for p in paths:
+            try:
+                image = load_rgb_image(p, see_through=True)
+            except Exception:
+                continue
+            wide = DEFAULT_TILE_SIZE[0]
+            self._paint_projected_active = False
+            self._active_user_material_key = None
+            self._set_material(p.stem, image, None if tile else (wide, wide * image.shape[0] / image.shape[1]))
+            self.set_mode("paint")
+            self._ptx_sync_none()
+            self.statusBar().showMessage(f"Painting with {p.stem}: click faces to paint them · it could not be kept for "
+                                         f"the next time: nothing can be saved in {self._user_material_library().root}")
+            return None
+        self.statusBar().showMessage(f"Could not read {', '.join(p.name for p in paths[:3])}")
+        return None
+
+    def set_own_picture_size(self, key: str, width: float | None = None) -> bool:
+        """How wide (metres) the picture *key* is painted; its height follows from its shape. Everything in the design
+        that shows it takes the new size, in one undo step. The paint held and the tool in use stay."""
+        from .. import materials as mats
+
+        lib = self._user_material_library()
+        item = lib.get(key)
+        if item is None:
+            return False
+        try:
+            looks, shape = self._own_picture_looks(item)
+        except Exception:  # its file is gone: only the size is kept
+            looks, shape = set(), item.tile_h / item.tile_w
+        # both sides within the 1 mm to 10 km that can be painted
+        low = math.ceil(max(0.01, 0.001 / shape) * 100 - 1e-6) / 100
+        high = math.floor(min(10000.0, 10000.0 / shape) * 100 + 1e-6) / 100
+        if width is None:
+            width, ok = QtWidgets.QInputDialog.getDouble(
+                self, "Size of the picture", f"Width of “{item.name.replace('&', '&&')}” in metres, from {low:g} to "
+                f"{high:g} (its height follows):", item.tile_w, low, high, 2)
+            if not ok:
+                return False
+        if not low <= width <= high:
+            self.statusBar().showMessage(f"The width of {item.name} must be between {low:g} and {high:g} m")
+            return False
+        new = (float(width), float(width) * shape)
+        own = self._own_picture_held()
+
+        def shows_it(name, image) -> bool:
+            look = mats.look_of(image) if image is not None else None
+            return look in looks and (look[0] != "#" or name == item.name)  # not each paint of that plain colour
+
+        custom, samples = self._ptx_custom(), [s for s, _piece in self._ptx_entries] + [self._copied_texture]
+        copy_held = own is None and custom is not None and not self._paint_fits() and shows_it(*custom)
+        copies = [s for s in samples if s is not None and not s.fit and not s.is_projected
+                  and shows_it(s.label, s.image)]
+        try:
+            kept = lib.set_size(key, *new)
+        except OSError:
+            return self._own_list_locked()
+        if kept is None or self._ptx_own != self._ptx_own_keys():  # another window of the app changed the pictures
+            self._refresh_user_material_items()
+        if kept is None:
+            return False
+        if own == key or copy_held:
+            self._set_tile(new)
+        for s in copies:
+            s.tile = new
+        n = mats.resize_picture(self.project, looks, new, item.name, leave=self._is_placed_picture)
+        text = f"{item.name} is now {new[0]:g} × {round(new[1], 4):g} m"
+        if n:
+            self._mt_changed(f"{text} on {n} face{'s' if n != 1 else ''} (Ctrl+Z to undo)")
+        else:
+            self.statusBar().showMessage(f"{text} for what you paint next: nothing painted has changed")
+        return True
+
+    def _own_list_locked(self) -> bool:
+        """The list of your pictures cannot be written now (read-only, no room…): it stays, and the status bar says so."""
+        lib = self._user_material_library()
+        lib.reload()
+        self.statusBar().showMessage(f"Nothing was changed: the list of your pictures cannot be written ({lib.root})")
+        return False
+
+    def _own_picture_looks(self, item) -> tuple:
+        """(materials.look_of the own picture *item* in all the ways it can be on a face, its height / its width). One
+        with see-through places can be painted with them, on white (a folder's), or without (pasted)."""
+        from ..materials import look_of
+        from ..user_materials import load_rgb_image
+
+        lib = self._user_material_library()
+        picture = lib.load_picture(item.key)
+        looks = {look_of(picture)}
+        if item.source_folder and not item.picked:
+            picture = load_rgb_image(lib.item_path(item), see_through=True)
+        if picture.shape[2] == 4:
+            more = {look_of(v) for v in (picture, picture[..., :3], lib.load_image(item.key))}
+            looks |= {k for k in more if k[0] != "#"}  # not every face in that plain colour
+        return looks, picture.shape[0] / picture.shape[1]
+
+    def _is_placed_picture(self, m) -> bool:
+        """Is model *m* a picture itself (a map, a photo on the ground, an image placed on a face), not painted?"""
+        from .image_place_tools import PLACED_IMAGE_SOURCE_PREFIX
+
+        return self._ig_is_picture(m) or str(m.source or "").startswith(PLACED_IMAGE_SOURCE_PREFIX)
+
+    def _show_own_materials(self) -> None:
+        """The Materials panel's list made anew, on the page that has the own materials."""
         from .tray_heads import HOME_LIBRARY
 
+        self._refresh_user_material_items()
+        if getattr(self, "mat_library", None) is not None and self.mat_library.currentText() != HOME_LIBRARY:
+            self.mat_library.setCurrentText(HOME_LIBRARY)
+        if getattr(self, "mat_tabs", None) is not None and self.mat_tabs.currentIndex() != 0:
+            self.mat_tabs.setCurrentIndex(0)
+
+    def import_user_material_folder(self, folder_path, *, recursive: bool = True):
+        """Copy texture images from *folder_path* into Materials, refresh thumbnails, and select the first one."""
         lib = self._user_material_library()
         folder = Path(folder_path)
         folder_name = folder.name or str(folder)
@@ -1215,11 +1391,7 @@ class TrayPanels:
             self.statusBar().showMessage(f"Could not read folder '{folder_name}': {exc}")
             return None
 
-        self._refresh_user_material_items()
-        if getattr(self, "mat_library", None) is not None and self.mat_library.currentText() != HOME_LIBRARY:
-            self.mat_library.setCurrentText(HOME_LIBRARY)
-        if getattr(self, "mat_tabs", None) is not None and self.mat_tabs.currentIndex() != 0:
-            self.mat_tabs.setCurrentIndex(0)
+        self._show_own_materials()
 
         target_key = None
         if summary.items:
@@ -1250,7 +1422,8 @@ class TrayPanels:
             msg = f"Could not read {summary.failed} image file(s) in {folder_name}"
         else:
             msg = f"No supported texture images found in {folder_name}"
-        self.statusBar().showMessage(msg)
+        large = self._too_large_text(summary.too_large)
+        self.statusBar().showMessage(f"{msg} · {large}" if large else msg)
         return summary
 
     def refresh_user_material_folder(self, folder_path: str | None = None):
@@ -1282,12 +1455,17 @@ class TrayPanels:
         if item is None:
             return False
         name = item.name
-        ok = lib.remove_material(key)
+        try:
+            ok = lib.remove_material(key)
+        except OSError:
+            return self._own_list_locked()
         if ok:
             if getattr(self, "_active_user_material_key", None) == key:
                 self._active_user_material_key = None
             self._refresh_user_material_items()
             self.statusBar().showMessage(f"Removed '{name}' from Materials")
+        else:  # another window of the app removed it
+            self._refresh_user_material_items()
         return ok
 
     def _build_user_material_context_menu(self, key: str) -> QtWidgets.QMenu | None:
@@ -1298,10 +1476,12 @@ class TrayPanels:
         from . import theme as th
 
         menu = QtWidgets.QMenu(self.mat_list)
-        menu.addAction(
-            "Refresh from folder",
-            lambda _c=False, folder=item.source_folder or None: self.refresh_user_material_folder(folder),
-        )
+        menu.addAction("Size…", lambda _c=False, k=key: self.set_own_picture_size(k))
+        if item.source_folder:  # a picture chosen by itself has no folder to look through
+            menu.addAction(
+                "Refresh from folder",
+                lambda _c=False, folder=item.source_folder: self.refresh_user_material_folder(folder),
+            )
         menu.addAction("Open materials folder", lambda _c=False: self.open_user_materials_folder())
         menu.addSeparator()
         menu.addAction("Remove from Materials", lambda _c=False, k=key: self.remove_user_material(k))
@@ -1352,20 +1532,11 @@ class TrayPanels:
         self.mat_note.setText(f"Painting with {name}: click a wall or roof.")
         if hasattr(self, "_dt_sync_swatch"):
             self._dt_sync_swatch()
+        self._ptx_sync_none()  # the Textures box marks what paints
 
     def _image_material(self):
-        last = self.t_source.count() - 1
-        if self.t_source.currentIndex() == last:
-            self._texture_source_changed()
-        else:
-            self.t_source.setCurrentIndex(last)  # asks for the image
-        if getattr(self, "_custom_texture", None):
-            self._paint_projected_active = False
-            self._active_user_material_key = None
-            self.set_mode("paint")
-            self.mat_note.setText(f"Painting with {self._custom_texture[0]}: click a wall or roof.")
-            if hasattr(self, "_dt_sync_swatch"):
-                self._dt_sync_swatch()
+        """Materials › Image…: your own picture, painted with the tile size that is set in the panel."""
+        self.pick_own_pictures(tile=(self.t_w.shown(), self.t_h.shown()))
 
     # ------------------------------------------------------------------ Styles
     def _tray_styles(self, lay):

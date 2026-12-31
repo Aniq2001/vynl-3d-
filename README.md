@@ -823,6 +823,13 @@ is hidden; showing the Scene hides the tray).
 * **Materials** has a swatch and the material's name at the top, *Select* / *Edit* tabs (Edit holds the size and
   sharing), back / forward / home arrows and a library box (*In this app*, Brick, Stone, Concrete, Wood, Tiles,
   Roofing, Glass, Metal, Ground, Map pictures) that filters the list and searches the free textures.
+* **Your own pictures as textures**: with the Paint Bucket, **Own picture…** in the *Textures* box takes one or more
+  picture files (a photo of brick, tiles, a front…), and you paint walls, roofs and 3D models with them. They stay in
+  that box and in Materials for the next time, whichever design is open, even if you move or delete the file. A new one
+  is 3 m wide: right-click it › **Size…** sets how wide it is for real, and everything that shows it in the open design
+  takes the new size too, whatever size it had (Ctrl+Z takes that back; a picture you placed by hand, or fitted to the
+  faces of a 3D model, stays as it is). *Remove* leaves what is painted as it is. **Image…** in *Materials* keeps your
+  pictures there as well, but paints with the tile width and height that are set in that panel.
 
 **Status bar**: with View › Toolbars › *Tool instruction in the status bar* ticked (the default), the status bar says
 what the current tool does, e.g. *Click or drag to select. Shift = add or take out. Ctrl = add. Shift + Ctrl = take

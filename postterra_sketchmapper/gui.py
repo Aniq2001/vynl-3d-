@@ -427,8 +427,21 @@ def saved_lines_mesh(lines, theme: str = "dark", default=(0, 0, 0)) -> pv.PolyDa
     return m
 
 
-def spin(lo, hi, value, step=0.1, decimals=1, suffix="", tip=""):
-    s = QtWidgets.QDoubleSpinBox()
+class TileSpin(QtWidgets.QDoubleSpinBox):
+    """A side of the Paint Bucket's tile, in metres. *exact* is the size of the picture it holds, which the box may only
+    show rounded or limited (0.08 as 0.10): value() is that one, until a number in the boxes is changed."""
+
+    exact = None
+
+    def value(self) -> float:
+        return self.shown() if self.exact is None else self.exact
+
+    def shown(self) -> float:
+        return super().value()
+
+
+def spin(lo, hi, value, step=0.1, decimals=1, suffix="", tip="", box=QtWidgets.QDoubleSpinBox):
+    s = box()
     s.setRange(lo, hi)
     s.setDecimals(decimals)
     s.setSingleStep(step)
@@ -2209,8 +2222,11 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self.t_source = QtWidgets.QComboBox()
         self.t_source.addItems(PRESETS + list(MAP_MATERIALS) + ["Custom image…"])
         self.t_source.currentIndexChanged.connect(self._texture_source_changed)
-        self.t_w = spin(0.1, 100, 3.0, 0.1, 2, " m", "Real-world width of one repeat of the image.")
-        self.t_h = spin(0.1, 100, 3.0, 0.1, 2, " m", "Real-world height of one repeat of the image.")
+        self.t_w = spin(0.1, 100, 3.0, 0.1, 2, " m", "Real-world width of one repeat of the image.", TileSpin)
+        self.t_h = spin(0.1, 100, 3.0, 0.1, 2, " m", "Real-world height of one repeat of the image.", TileSpin)
+        for side in (self.t_w, self.t_h):
+            side.valueChanged.connect(self._tile_as_shown)
+            side.lineEdit().textEdited.connect(self._tile_as_shown)  # also the number it shows already
         row = QtWidgets.QHBoxLayout()
         ab = QtWidgets.QPushButton("Apply")
         ab.clicked.connect(self.apply_surface_from_ui)
@@ -7509,7 +7525,18 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         return True
 
     # ------------------------------------------------------------------ surface materials
+    def _tile_as_shown(self, *_):
+        """The numbers in the tile boxes count, not the exact size of a picture (TileSpin)."""
+        self.t_w.exact = self.t_h.exact = None
+
+    def _set_tile(self, tile):
+        """Paint with a tile of exactly *tile* (metres), also where the boxes can only show it rounded or limited."""
+        self.t_w.setValue(float(tile[0]))
+        self.t_h.setValue(float(tile[1]))
+        self.t_w.exact, self.t_h.exact = float(tile[0]), float(tile[1])
+
     def _texture_source_changed(self, *_):
+        self._tile_as_shown()
         self._paint_projected_active = False
         name = self.t_source.currentText()
         if name in PRESETS:

@@ -62,10 +62,11 @@ would put the published app in their place.
 Copies installed with a setup update themselves. Every five minutes they look at the `live` release of the public
 repository **Anthony03s/postterra-sketchmapper-updates**. When there is a newer version they download it in the
 background and show **Update ready · Restart** at the bottom of the window. It goes in at the next start.
-**Help > Check for updates** looks straight away; **Help > Get updates automatically** turns it off. If a new
-version fails to start twice, the third start goes back to the old one and never takes that version again. When an
-update needs a newer Python or new libraries, the window says **New setup needed · Download** instead. Copies
-installed before 11 December 2026 need the new setup once, by hand.
+**Help > Check for updates** looks straight away, and a small box says so when you have the latest version;
+**Help > Get updates automatically** turns the automatic check off. If a new version fails to start twice,
+the third start goes back to the old one and never takes that version again. When an update needs a newer Python or
+new libraries, the window says **New setup needed · Download** instead. Copies installed before
+11 December 2026 need the new setup once, by hand.
 
 On the owner's PC, `tools/autosync.py` starts `tools/publish_update.py` after each sync. The publisher builds the
 compiled app (no source code), checks that it starts, saves and opens a project and can still take later updates,

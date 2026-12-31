@@ -1785,6 +1785,8 @@ class SketchUpExtras(GuideLook):
             rise = float(q[2]) - g["z"]
             on_wall = g.get("face_n") is not None and abs(float(np.asarray(g["face_n"], float)[2])) < 0.3
             min_rise = 1e-3 if on_wall else 0.05
+            if rise > 0.05 and off < 0.1 * rise:  # a wall goes up from the edge: it is not the edge of a roof
+                g["foot"] = True
             if abs(rise) > min_rise and off < max(0.05, 0.1 * abs(rise)):
                 # Guard against dragging UP above an elevated edge and hitting the ground behind the building
                 if rise < -0.05 and abs(float(q[2]) - ground_z) < 0.05:
@@ -1813,10 +1815,10 @@ class SketchUpExtras(GuideLook):
 
     def _guide_back_on_roof(self, g, x, y) -> bool:
         """Is the mouse on the roof that the guide's edge belongs to, flat at its height or sloping up from it, and so
-        not in the air above it? (Never from an edge on the ground.)"""
+        not in the air above it? (Never from an edge on the ground, or from the foot of what stands on something.)"""
         q, start = g["on"], np.array([*self._guide_anchor(g), g["z"]], float)
         rise = -1.0 if q is None else float(q[2]) - g["z"]
-        if rise < -0.05 or g["z"] <= float(self.project.ground_z()) + 0.05:
+        if rise < -0.05 or g.get("foot") or g["z"] <= float(self.project.ground_z()) + 0.05:
             return False
         hit = self._model_hit(x, y)
         level = hit is not None and abs(float(hit["normal"][2])) > 0.9
@@ -1833,9 +1835,10 @@ class SketchUpExtras(GuideLook):
                 box = np.reshape(a.GetBounds(), (3, 2))
                 if (box[:, 0] - 0.05 <= start).all() and (start <= box[:, 1] + 0.05).all():
                     return True
-        return any((level and b.id == hit["bid"] or abs(b.roof_z - g["z"]) <= 0.05)  # (or the dot on its corner)
-                   and b.id not in self.hidden_ids and b.polygon.buffer(0.05).covers(ends)
-                   for b in self.project.buildings)
+        near = [b.polygon for b in self.project.buildings if b.id not in self.hidden_ids
+                and (level and b.id == hit["bid"] or abs(b.roof_z - g["z"]) <= 0.05)]  # (or the dot on its corner)
+        near = [p for p in near if shapely.dwithin(p, shapely.Point(start[:2]), 0.05)]
+        return any(p.buffer(0.05).covers(ends) for p in near)
 
     def _guide_on_dot(self, g, q) -> bool:
         """Does the guide go exactly to *q*, off the grid: is *q* the corner or midpoint that the dot shows, or on an
@@ -2121,6 +2124,8 @@ class SketchUpExtras(GuideLook):
             else:
                 x, y = self.plotter.iren.interactor.GetEventPosition()
                 cur = self._guide_target(g, x, y)
+                if cur is not None and not g["up"] and abs(float(g["_raw_val"])) <= 1e-3:
+                    cur = g["now"][1]  # still on the edge's own dot: the side of the ground behind it
                 if lock == "z":
                     g["up"] = True
             side = -1.0 if cur is not None and cur < -1e-6 else 1.0

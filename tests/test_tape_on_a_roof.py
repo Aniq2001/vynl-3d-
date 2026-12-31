@@ -8,7 +8,7 @@ from shapely.geometry import Polygon, box
 
 from postterra_sketchmapper.roofs import RoofSpec
 
-from test_erase_edges import aim, px, win  # noqa: F401
+from test_erase_edges import aim, box_model, px, win  # noqa: F401
 
 VIEWS = {"from above": ((6.0, 9.9, 45.0), (6.0, 10.0, 0.0)), "slanted": ((34.0, -10.0, 26.0), (7.0, 10.0, 1.0)),
          "low": ((36.0, -6.0, 9.0), (8.0, 10.0, 1.0))}
@@ -230,3 +230,49 @@ def test_from_a_foot_edge_up_the_wall_and_over_the_roof_it_goes_on_up(yard):
     for p in ((4.3, 0.0, 1.0), (4.3, 0.0, 2.5), (4.3, 1.5, 3.5), (4.3, 3.0, 4.1), (4.3, 0.0, 9.0)):
         win._guide_preview(*px(win, p))
         assert g["up"], p
+
+
+ON = {"a slab": (0.3, lambda win: (win.project.add_building(box(-8, -5, 18, 30), height=0.3),
+                                   win.project.add_building(box(0, 0, 10, 6), height=3.0, base_z=0.3))),
+      "a podium": (3.0, lambda win: (win.project.add_building(box(-8, -5, 18, 30), height=3.0),
+                                     win.project.add_building(box(0, 0, 10, 6), height=3.0, base_z=3.0))),
+      "a slab, a garden wall": (0.3, lambda win: (win.project.add_building(box(-8, -5, 18, 30), height=0.3),
+                                                  win.project.add_building(box(0, 0, 10, 0.2), height=1.0,
+                                                                           base_z=0.3))),
+      "a 3D model": (0.5, lambda win: (win.project.add_building(box(40, 0, 46, 6), height=3.0),
+                                       box_model(win.project, (-6, -6, 0.0), (26, 40, 0.5)),
+                                       win.project.add_building(box(0, 0, 10, 6), height=3.0, base_z=0.5)))}
+
+
+@pytest.mark.parametrize("on", ON)
+def test_from_the_foot_of_what_stands_on_something_it_goes_on_up_past_the_top(yard, on):
+    """The mouse goes up the wall and past the top, where the slab shows again behind: that is not the edge's roof."""
+    z, build = ON[on]
+    win = yard()  # noqa: F811
+    build(win)
+    win.project.build_3d()
+    win._after_model_change(select=[])
+    aim(win, (5.0, -22.0, 14.0), (5.0, 4.0, 2.0))
+    g = _start(win, (4.3, 0.0, z))
+    top = px(win, (4.3, 0.0, z + (1.8 if "garden" in on else 6.0)))
+    _lead(win, (4.3, 0.0, z), top, 4)
+    behind = win._model_hit(*top)
+    assert behind is not None and behind["pos"][2] == pytest.approx(z, abs=0.02), "the slab"
+    assert g["up"] and win._guide_target(g, *top) == pytest.approx(1.8 if "garden" in on else 6.0, abs=0.1)
+    win._cmd_submit("5")
+    assert win.guides[-1]["z"] == pytest.approx(z + 5.0, abs=0.01)
+
+
+@pytest.mark.parametrize("view", [SOUTH, SOUTH_EAST, ((-16.0, 26.0, 14.0), (5.0, 4.0, 2.0))])
+def test_typed_right_after_the_click_it_goes_away_from_the_viewer_as_before(yard, view):
+    win = yard((0, 0, 10, 8, 3.0))  # noqa: F811
+    for at, on in (((4.3, 0.0, 3.0), (0, 1)), ((4.3, 8.0, 3.0), (0, 1)), ((10.0, 3.1, 3.0), (1, 0)),
+                   ((0.0, 3.1, 3.0), (1, 0))):
+        aim(win, *view)
+        _start(win, at)
+        win.plotter.iren.interactor.SetEventInformation(*(int(v) for v in px(win, at)), 0, 0, "\0", 0)
+        win._cmd_submit("1")
+        g, way = win.guides[-1], np.array(on, float)
+        way *= np.sign((np.array(at[:2]) - np.array(view[0][:2])) @ way)
+        assert g["z"] == pytest.approx(3.0, abs=0.01)
+        assert float((np.asarray(g["p"], float)[:2] - np.array(at[:2])) @ way) == pytest.approx(1.0), at

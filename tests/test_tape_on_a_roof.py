@@ -276,3 +276,24 @@ def test_typed_right_after_the_click_it_goes_away_from_the_viewer_as_before(yard
         way *= np.sign((np.array(at[:2]) - np.array(view[0][:2])) @ way)
         assert g["z"] == pytest.approx(3.0, abs=0.01)
         assert float((np.asarray(g["p"], float)[:2] - np.array(at[:2])) @ way) == pytest.approx(1.0), at
+
+
+@pytest.mark.parametrize("view", [SOUTH, SOUTH_EAST, ((-16.0, 26.0, 14.0), (5.0, 4.0, 2.0))])
+def test_typed_right_after_a_click_beside_a_ground_edge_it_goes_the_same_way_every_time(yard, view):
+    """A few pixels beside the edge are less than the grid step: they don't say a side (as before)."""
+    win = yard((0, 0, 10, 8, 3.0))  # noqa: F811
+    win.snap.setCurrentIndex(win.snap.findData(0.5))
+    for at, way, out in (((4.3, 0.0, 0.0), 1, -1), ((10.0, 3.1, 0.0), 0, 1), ((0.0, 3.1, 0.0), 0, -1),
+                         ((4.3, 8.0, 0.0), 1, 1)):
+        if (view[0][way] - at[way]) * out < 5.0:
+            continue  # (behind the house)
+        went = set()
+        for beside in ((0, 0), (3, 3), (-3, -3)):
+            aim(win, *view)
+            x, y = (int(v) + d for v, d in zip(px(win, at), beside))
+            win.plotter.iren.interactor.SetEventInformation(x, y, 0, 0, "\0", 0)
+            assert win._guide_click(x, y)
+            assert win._guide["kind"] == "line"
+            win._cmd_submit("1")
+            went.add(round(float(win.guides[-1]["p"][way]) - at[way], 2))
+        assert len(went) == 1, (at, went)

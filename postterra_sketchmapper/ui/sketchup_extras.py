@@ -2125,7 +2125,8 @@ class SketchUpExtras(GuideLook):
                 x, y = self.plotter.iren.interactor.GetEventPosition()
                 cur = self._guide_target(g, x, y)
                 if cur is not None and not g["up"] and abs(float(g["_raw_val"])) <= 1e-3:
-                    cur = g["now"][1]  # still on the edge's own dot: the side of the ground behind it
+                    cur, step = g["now"][1], self._snap_step()  # still on the edge's own dot: the side of the ground
+                    cur = round(cur / step) * step if cur and step else cur  # behind it
                 if lock == "z":
                     g["up"] = True
             side = -1.0 if cur is not None and cur < -1e-6 else 1.0

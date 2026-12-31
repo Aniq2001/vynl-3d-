@@ -671,8 +671,8 @@ class MapPaintTools:
     def _sample_from_current_bucket(self, name: str, *, color=None) -> mtc.MapTextureSample | None:
         """Build a non-projected MapTextureSample matching the Paint Bucket's current material."""
         tile = (
-            max(float(self.t_w.value()), 0.05) if hasattr(self, "t_w") else 2.0,
-            max(float(self.t_h.value()), 0.05) if hasattr(self, "t_h") else 2.0,
+            max(float(self.t_w.value()), 0.001) if hasattr(self, "t_w") else 2.0,
+            max(float(self.t_h.value()), 0.001) if hasattr(self, "t_h") else 2.0,
         )
         if color is not None:
             rgb = tuple(int(c) for c in list(color)[:3])
@@ -1287,6 +1287,7 @@ class MapPaintTools:
         """Make *name* the Paint Bucket's material: a preset or map material by name, else the picture *image*
         (*fit*: a whole photo, stretched over each part of a model it paints)."""
         self._fit_image = None
+        self._tile_as_shown()
         if image is None and self.t_source.findText(name) >= 0:
             self.t_source.setCurrentIndex(self.t_source.findText(name))
         else:
@@ -1296,8 +1297,9 @@ class MapPaintTools:
             self.t_source.setCurrentIndex(self.t_source.count() - 1)
             self.t_source.blockSignals(False)
         if tile is not None:
-            self.t_w.setValue(float(tile[0]))
-            self.t_h.setValue(float(tile[1]))
+            self._set_tile(tile)
+            if image is None or fit:  # a preset, a whole photo: the size as the boxes show it
+                self._tile_as_shown()
         note = getattr(self, "mat_note", None)
         if note is not None:
             note.setText(f"Painting with {name}: click a wall, roof or 3D model (Alt+click takes a face's material).")

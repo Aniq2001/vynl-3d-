@@ -199,6 +199,7 @@ class IngePaint:
             if photo is None and prj.face_texture_at(bid, hit["pos"], hit["normal"],
                                                      roof_part=bool(hit.get("roof", False)), face_key=fk) is None:
                 self._ig_default = True  # an unpainted face: the paint is Default
+                self._ptx_sync_none()  # the Textures box marks that
                 self.statusBar().showMessage("Default material sampled — click a face to take its paint off")
                 return True
         ok = super().sample_material(hit)

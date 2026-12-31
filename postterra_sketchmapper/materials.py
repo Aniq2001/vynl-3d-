@@ -464,6 +464,82 @@ def edit(prj, key: str, name: str | None = None, image=None, colour=None, tile=N
     return key_of(new), n
 
 
+def resize_picture(prj, looks, tile, name: str, leave=None) -> int:
+    """Every face and model part that shows the picture (*looks*: look_of it) gets the size *tile* (metres), whatever
+    size it has and whatever it is called, in one undo step. A picture placed by hand on its face stays
+    (SurfaceTexture.pinned; on models all that the Paint Bucket did not lay: picture_size), and so does a model that
+    *leave* (model -> bool) says is a picture itself, like a photo on the ground, unless it was painted. A model has
+    the size in its own axes, as new paint: one made bigger shows it bigger. *name*: what the picture is called on
+    models from now on. Returns how many faces and parts changed; 0, and no undo step, when nothing shows it or all
+    have that size."""
+    from .groups import content_signature
+
+    w, h = _size(tile)
+    textures, parts = {}, {}  # id of what there was -> (it, what it becomes): what is shared stays shared
+
+    def sized(t):
+        if id(t) not in textures:
+            look = look_of(t.image)
+            stays = (look not in looks or t.pinned is not None or np.allclose((t.tile_w, t.tile_h), (w, h), rtol=1e-6)
+                     or look[0] == "#" and t.name != name)  # a picture of one colour looks like that colour's paint
+            textures[id(t)] = t, t if stays else replace(t, tile_w=w, tile_h=h)
+        return textures[id(t)][1]
+
+    def slots(all_slots) -> dict:
+        return {bid: {k: sized(t) for k, t in slot.items()} for bid, slot in all_slots.items()}
+
+    def sized_part(m, p):
+        if m.color is not None or p.image is None or p.uv is None or look_of(p.image) not in looks:
+            return p
+        if getattr(p, "orig", None) is None and leave is not None and leave(m):
+            return p
+        if id(p) not in parts:
+            size = dm.picture_size(p)
+            stays = size is None or np.allclose(size, (w, h), rtol=1e-4)
+            k = None if stays else (size[0] / w, size[1] / h)
+            parts[id(p)] = p, p if stays else dm.remembered(replace(p, uv=np.asarray(p.uv, float) * k), p)
+        return parts[id(p)][1]
+
+    def sized_model(m):
+        new = [sized_part(m, p) for p in m.parts]
+        return replace(m, parts=new) if any(a is not b for a, b in zip(new, m.parts)) else m
+
+    contents = []
+    for d in prj.definitions:
+        new = {part: slots(d.content[part]) for part in ("textures", "face_textures")
+               if any(sized(t) is not t for slot in d.content.get(part, {}).values() for t in slot.values())}
+        there = d.content.get("models", [])
+        models = [sized_model(m) for m in there]
+        if any(a is not b for a, b in zip(models, there)):
+            new["models"] = models
+        contents.append(new)
+    models = [sized_model(m) for m in prj.models]
+    changed = [q for a, b in zip(prj.models, models) for p, q in zip(a.parts, b.parts) if p is not q]
+    n = len(changed)
+    for b in prj.buildings:
+        own, faces = prj.building_textures.get(b.id, {}), prj.building_face_textures.get(b.id, {})
+        if own or faces or prj.textures:
+            for fk, kind, *_rest in prj._face_records(b):
+                t = faces.get(fk) or own.get(kind) or prj.textures.get(kind)
+                n += t is not None and sized(t) is not t
+    if not n:
+        return 0
+    prj.checkpoint()
+    prj.textures = {k: sized(t) for k, t in prj.textures.items()}
+    prj.building_textures = slots(prj.building_textures)
+    prj.building_face_textures = slots(prj.building_face_textures)
+    for m, new in zip(prj.models, models):
+        m.parts = new.parts
+    for d, new in zip(prj.definitions, contents):
+        if new:
+            d.content = dict(d.content, **new)
+            d.signature = content_signature(d.content)
+    prj.materials = list({key_of(sized(t)): sized(t) for t in kept_of(prj)}.values())
+    if changed and not any(look_of(t.image) in looks for t in kept_of(prj)):
+        prj.materials = [*kept_of(prj), SurfaceTexture(changed[0].image, w, h, name)]  # parts have no name of their own
+    return n
+
+
 def put_in_place(prj, key: str, other: str) -> int:
     """Every face with material *key* gets material *other* (one undo step). The first one stays in the list, unused,
     until Delete unused. Returns how many faces and parts changed."""

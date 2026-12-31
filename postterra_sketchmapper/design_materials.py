@@ -305,6 +305,74 @@ def fitted_uv(vertices, faces):
     return P, np.arange(len(P), dtype=np.int64).reshape(-1, 3), uv
 
 
+def picture_size(part):
+    """(width, height) in metres, in the part's own axes, of the picture on model part *part* when it lies as the Paint
+    Bucket lays one (tiled_uv), also in a model that was turned, mirrored, merged or made from a building since: there
+    it starts elsewhere, and on flat faces it can be turned. None when it was placed by hand or fitted to the faces, or
+    when that cannot be told."""
+    from .texturing import face_normals
+
+    V, F = np.asarray(part.vertices, float), np.asarray(part.faces, np.int64)
+    if part.uv is None or not len(F):
+        return None
+    uv, metres = np.asarray(part.uv, float)[F], tiled_uv(V, F, 1.0, 1.0)[2].reshape(-1, 3, 2)
+    if np.allclose([uv.min(axis=(0, 1)), uv.max(axis=(0, 1))], [(0, 0), (1, 1)], atol=1e-6):
+        return None  # one whole picture on it (fitted_uv)
+    n, area = face_normals(V, F), np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1)
+    wall = np.abs(n[:, 2]) < 0.5  # as box_uv
+    area[np.abs(np.abs(n[:, 2]) - 0.5) < 0.01] *= 1e-6  # a wall or a roof by a hair: the other faces say it
+    side, side_uv = metres - np.roll(metres, 1, axis=1), uv - np.roll(uv, 1, axis=1)  # the triangles' sides
+    most = np.abs(side_uv).max(axis=(0, 1))
+    if not ((most > 0) & (most < np.inf)).all():
+        return None
+    # the size that makes the sides as long in the picture as on the face
+    rows = (side_uv / most) ** 2 * area[:, None, None]
+    squares = np.linalg.lstsq(rows.reshape(-1, 2), ((side ** 2).sum(axis=2) * area[:, None]).ravel(), rcond=None)[0]
+    if not (squares > 0).all():
+        return None
+    size = np.sqrt(squares) / most
+    side_uv *= size
+    off = np.abs(np.linalg.norm(side_uv, axis=2) - np.linalg.norm(side, axis=2))
+    off[wall] = np.maximum(off, np.abs(np.abs(side_uv[..., 1]) - np.abs(side[..., 1])))[wall]  # upright there
+    longest = np.linalg.norm(side, axis=2).max(axis=1)[:, None]
+    slack = np.minimum(0.001, 0.05 * longest)  # a compact file rounds the points
+    right = (off <= slack + 3e-4 * longest).all(axis=1)
+    one_way = max(np.linalg.eigvalsh((n * area[:, None]).T @ n)[-1], area[~wall].sum()) > 0.9 * area.sum()
+    if part.orig is not None and one_way:
+        # laid from one side, as Texture > Position does it too: it must start where the paint starts, or where the
+        # picture did that the part had of its own
+        start, was = np.abs(uv * size - metres).max(axis=2), picture_size(part.orig)
+        own = np.asarray(part.orig.uv, float)[np.asarray(part.orig.faces)] * was if was is not None else None
+        if own is not None and own.shape == uv.shape:
+            start = np.minimum(start, np.abs(uv * size - own).max(axis=2))
+        near = slack + 3e-4 * np.abs(metres).max(axis=2)
+        starts = (start <= near).all(axis=1)
+        if area[right & starts].sum() <= 0.95 * area.sum():
+            starts = _within_the_first(uv * size, metres, n, n[np.argmax(area)], part.orig, near)
+        right &= starts
+    return tuple(float(v) for v in size) if area[right].sum() > 0.95 * area.sum() else None
+
+
+def _within_the_first(at, metres, n, way, first, near) -> np.ndarray:
+    """Which triangles (normals *n*, most of them *way*; new paint would lie at *metres* on their points) have a
+    picture, *at* in metres, that lies on them as it did on *first*, the face they were cut out of or that was made
+    thick since (its picture shows on the back too, as seen through it)? Their points start elsewhere since then, all
+    by the same way, and put back they are within that face."""
+    from .texturing import face_normals
+
+    V, F = np.asarray(first.vertices, float), np.asarray(first.faces, np.int64)
+    there, n0, out = tiled_uv(V, F, 1.0, 1.0)[2].reshape(-1, 3, 2), face_normals(V, F), np.zeros(len(n), bool)
+    for u in (way, -way):
+        mine, on, lies = n @ u > 0.999, n0 @ u > 0.999, metres
+        if not on.any():  # the back: along an upright face it runs the other way
+            on, lies = n0 @ u < -0.999, metres * ((-1.0, 1.0) if abs(u[2]) < 0.5 else (1.0, 1.0))
+        if mine.any() and on.any():
+            slack, moved = 2.0 * near[mine].max(), at[mine] - lies[mine]
+            lo, hi = there[on].min(axis=(0, 1)) - slack, there[on].max(axis=(0, 1)) + slack
+            out[mine] = np.ptp(moved, axis=(0, 1)).max() <= slack and bool(((at[mine] >= lo) & (at[mine] <= hi)).all())
+    return out
+
+
 def remembered(new, old):
     """*new*, a repaint of model part *old*, remembering how the part looked before it was first painted (its
     texture from the file), so No texture can bring that back (unpainted)."""

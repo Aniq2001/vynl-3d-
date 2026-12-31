@@ -47,6 +47,7 @@ AUTO_KEY, LAST_CHECK_KEY = "updates/auto", "updates/last_check"
 
 CHECKING = "Checking for updates…"
 NEWEST = "You have the newest version"
+LATEST = "You have the latest version"  # the box's words for it
 DOWNLOADING = "Downloading the update…"
 READY_SAID = "An update is ready: restart the app to use it"
 SETUP_SAID = "This update needs a new setup: click Download at the bottom of the window"
@@ -152,6 +153,24 @@ def _say(win, text: str) -> None:
         win.statusBar().showMessage(text, MESSAGE_MS)
     except (AttributeError, RuntimeError):
         pass
+
+
+def _show_latest(win, more: str = "") -> None:
+    """Nothing newer: said in a small box as well, as the line at the bottom of the window is easily missed."""
+    if not win.isVisible():  # closed while the check ran
+        return
+    Box = QtWidgets.QMessageBox
+    box = Box(Box.Information, "Check for updates", LATEST, Box.Ok, win)
+    box.setInformativeText(more)
+    box.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+    box.open()  # not waited for
+
+
+def _answer(win, text: str) -> None:
+    """What the updater has to say to the user."""
+    _say(win, text)
+    if text == NEWEST:  # said only when the user asked (Updater._finish)
+        _show_latest(win)
 
 
 class _Relay(QtCore.QObject):
@@ -712,7 +731,7 @@ def install(win) -> Updater | None:
         strip.layout().insertWidget(1, chip)  # beside the memory display, before the messages
     else:
         win.statusBar().addPermanentWidget(chip)
-    updater.message.connect(lambda text: _say(win, text))
+    updater.message.connect(lambda text: _answer(win, text))
     app = QtCore.QCoreApplication.instance()
     if app is not None:
         app.aboutToQuit.connect(updater.stop)
@@ -751,6 +770,7 @@ def check_source_copy(win) -> None:
     """Help › Check for updates in the development copy: new files in the project folder need a restart."""
     if not source_changed():
         _say(win, DEV_NEWEST)
+        _show_latest(win, f"{DEV_NEWEST}.")
     elif not _ask_restart(win):
         _say(win, DEV_LATER)
     elif win.close():

@@ -446,3 +446,99 @@ def test_restart_closes_the_window_then_starts_the_app(env, qapp, monkeypatch):
         w.close()
         w.deleteLater()
         QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+
+
+# ---------------------------------------------------------------- "You have the latest version", in a box of its own
+def boxes(win) -> list:
+    return [b for b in win.findChildren(QtWidgets.QMessageBox) if b.isVisible()]
+
+
+def said_below(win) -> str:
+    return win.status_message.text_shown()
+
+
+@pytest.fixture
+def source_copy(win, monkeypatch):
+    """The app run from its project folder, none of whose files changed since it was opened."""
+    monkeypatch.setattr(lu, "install_dir", lambda: None)
+    monkeypatch.delenv("POSTTERRA_NO_UPDATES", raising=False)
+    monkeypatch.setattr(uc, "_STARTED", time.time() + 1e6)
+    win.show()
+    return win
+
+
+def test_the_source_copy_says_latest_version_in_a_box(source_copy):
+    help_items(source_copy)["Check for updates"].trigger()
+    (box,) = boxes(source_copy)
+    assert box.text() == "You have the latest version"
+    assert box.informativeText() == "This copy already uses the newest files of its project folder."
+    assert box.icon() == QtWidgets.QMessageBox.Information
+    assert [b.text().replace("&", "") for b in box.buttons()] == ["OK"]
+    assert said_below(source_copy) == "This copy already uses the newest files of its project folder", "still there"
+    box.button(QtWidgets.QMessageBox.Ok).click()
+    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+    assert source_copy.findChildren(QtWidgets.QMessageBox) == [], "closed, and nothing of it is kept"
+    help_items(source_copy)["Check for updates"].trigger()
+    assert len(boxes(source_copy)) == 1, "each check answers"
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_changed_files_ask_for_a_restart_as_before(source_copy, monkeypatch, restart):
+    asked, started = [], []
+    monkeypatch.setattr(uc, "_STARTED", 0.0)  # every file is newer than this run
+    monkeypatch.setattr(uc, "_ask_restart", lambda win: asked.append(win) or restart)
+    monkeypatch.setattr(uc, "start_detached", lambda exe, *a, cwd=None: started.append(a) or True)
+    help_items(source_copy)["Check for updates"].trigger()
+    assert asked == [source_copy] and boxes(source_copy) == []
+    assert started == ([("-m", "postterra_sketchmapper")] if restart else [])
+
+
+def test_the_installed_app_says_latest_version_in_a_box(env, win):
+    (env.inst / "app" / "postterra_sketchmapper" / "BUILD.txt").write_text(build_txt(NEW, NEW_AT), encoding="utf-8")
+    publish(env.server)
+    win.show()
+    up = uc.install(win)
+    up.check_now()  # the timer's own check
+    assert wait_until(lambda: "/manifest.json.sig" in env.server.hits and not up.busy)
+    assert boxes(win) == [] and said_below(win) == "", "a check nobody asked for stays quiet"
+    help_items(win)["Check for updates"].trigger()
+    assert wait_until(lambda: boxes(win))
+    (box,) = boxes(win)
+    assert box.text() == "You have the latest version" and box.informativeText() == ""
+    assert said_below(win) == "You have the newest version", "still there"
+    up.check_now()
+    assert wait_until(lambda: not up.busy)
+    assert len(boxes(win)) == 1
+
+
+@pytest.mark.parametrize("case", ["update", "no list", "read only", "no key", "off"])
+def test_no_other_answer_opens_the_box(env, win, monkeypatch, case):
+    if case != "no list":
+        publish(env.server)
+    if case == "read only":
+        (env.inst / "updates").write_text("a file where the updates folder should be")
+    if case == "no key":
+        monkeypatch.setattr(lu, "PUBLIC_KEY", bytes(32))
+    if case == "off":
+        monkeypatch.setenv("POSTTERRA_NO_UPDATES", "1")
+    win.show()
+    up = uc.install(win)
+    help_items(win)["Check for updates"].trigger()
+    last = {"update": "An update is ready: restart the app to use it",
+            "no list": "Couldn't check for updates right now. Try again later.",
+            "read only": "Updates need the per-user install: install the newest setup again.",
+            "no key": "Updates aren't switched on in this copy yet.",
+            "off": "Updates are turned off for this copy of the app"}[case]
+    assert wait_until(lambda: said_below(win) == last), said_below(win)
+    assert boxes(win) == [] and (up is None or not up.busy)
+
+
+def test_an_answer_that_comes_after_closing_opens_no_box(env, win):
+    (env.inst / "app" / "postterra_sketchmapper" / "BUILD.txt").write_text(build_txt(NEW, NEW_AT), encoding="utf-8")
+    publish(env.server)
+    win.show()
+    up = uc.install(win)
+    up.check_now(manual=True)
+    win.close()
+    assert wait_until(lambda: not up.busy)
+    assert boxes(win) == []

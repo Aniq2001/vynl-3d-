@@ -506,14 +506,19 @@ def _directional_inference(
     allow_axis: bool,
     allow_parallel: bool,
     prev_dir: np.ndarray | None = None,
+    near=None,
 ) -> InferenceResult | None:
-    """Check Red/Green axis, Parallel to edge, and Perpendicular to edge from *base*."""
+    """Check Red/Green axis, Parallel to edge, and Perpendicular to edge from *base*. *near*(direction, metres from the
+    line): is the mouse near enough on the screen (ui/cadtools._pull_near)? None: only the angle counts."""
     rel = xy - base
     length = float(math.hypot(rel[0], rel[1]))
     if length < 1e-5:
         return None
     ang = math.degrees(math.atan2(rel[1], rel[0]))
     best = None  # (off_deg, rank, kind, unit_dir, ref_edge)
+
+    def pulls(off, u):
+        return off <= tol_deg and (near is None or near(u, abs(float(u[0] * rel[1] - u[1] * rel[0]))))
 
     if allow_axis:
         red, green = rd.axis_dirs(axes_angle)
@@ -522,7 +527,7 @@ def _directional_inference(
                 u = vec * sign
                 target = math.degrees(math.atan2(u[1], u[0]))
                 off = abs(rd.norm_angle(ang - target))
-                if off <= tol_deg and (best is None or (round(off, 6), 0) < (round(best[0], 6), best[1])):
+                if pulls(off, u) and (best is None or (round(off, 6), 0) < (round(best[0], 6), best[1])):
                     best = (off, 0, kind, u, None)
 
     if allow_parallel:
@@ -535,7 +540,7 @@ def _directional_inference(
                     u = perp_prev * sign
                     target = math.degrees(math.atan2(u[1], u[0]))
                     off = abs(rd.norm_angle(ang - target))
-                    if off <= tol_deg and (best is None or (round(off, 6), 1) < (round(best[0], 6), best[1])):
+                    if pulls(off, u) and (best is None or (round(off, 6), 1) < (round(best[0], 6), best[1])):
                         best = (off, 1, "perpendicular", u, None)
 
         for rank_offset, edge in enumerate(edges):
@@ -553,7 +558,7 @@ def _directional_inference(
                     target = math.degrees(math.atan2(u[1], u[0]))
                     off = abs(rd.norm_angle(ang - target))
                     rank = 1 + (0 if rank_offset < MAX_TAUGHT_EDGES else 1)
-                    if off <= tol_deg and (best is None or (round(off, 6), rank) < (round(best[0], 6), best[1])):
+                    if pulls(off, u) and (best is None or (round(off, 6), rank) < (round(best[0], 6), best[1])):
                         best = (off, rank, kind, u, edge)
 
     if best is None:
@@ -628,8 +633,10 @@ def resolve_inference(
     lock: InferenceLock | None = None,
     extra_points=(),
     extra_edges=(),
+    near=None,
 ) -> InferenceResult | None:
-    """Resolve SketchUp-style smart inference for cursor position *raw_xy* on the ground plane."""
+    """Resolve SketchUp-style smart inference for cursor position *raw_xy* on the ground plane. *near*: see
+    _directional_inference."""
     xy = np.asarray(raw_xy, float).ravel()[:2]
     if not np.all(np.isfinite(xy)) or not (math.isfinite(tolerance) and tolerance >= 0.0):
         return None
@@ -770,6 +777,7 @@ def resolve_inference(
             allow_axis=allow_axis,
             allow_parallel=allow_parallel,
             prev_dir=prev_dir,
+            near=near,
         )
         if dir_res is not None:
             # Check if a From-Point guide crosses this directional line right near the cursor!

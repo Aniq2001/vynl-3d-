@@ -287,8 +287,10 @@ class InferenceTools:
         cached_geom=None,
         teach: bool = True,
         now: float | None = None,
+        near=None,
     ) -> inf.InferenceResult | None:
-        """Resolve smart inference for ground coordinate *raw_xy* and update hover memory."""
+        """Resolve smart inference for ground coordinate *raw_xy* and update hover memory. *near*: how near a line the
+        mouse must be on the screen to be pulled onto it (ui/cadtools._pull_near)."""
         if not getattr(self, "inference_on", True):
             self._infer_result = None
             return None
@@ -344,6 +346,7 @@ class InferenceTools:
             lock=getattr(self, "_infer_lock", None) if allow_lock else None,
             extra_points=extra_points,
             extra_edges=extra_edges,
+            near=near,
         )
         if res is not None and not res.locked:
             res = self._infer_snap_axis_step(raw_xy, base, res)

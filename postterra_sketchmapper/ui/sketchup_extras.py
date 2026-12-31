@@ -32,6 +32,7 @@ import math
 import re
 
 import numpy as np
+import shapely
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
@@ -569,9 +570,11 @@ class SketchUpExtras(GuideLook):
         g = getattr(self, "_guide", None)
         if g is not None:
             new_axis = None if self._axis_lock is None else self._axis_lock["axis"]
-            if g.get("kind") == "line" and new_axis == "z" and g.get("last_up") is False:
-                g.pop("last_up", None)
-                g.pop("last_val", None)
+            if g.get("kind") == "line" and new_axis == "z":
+                for up, val in (("last_up", "last_val"), ("was_up", "was")):
+                    if g.get(up) is False:
+                        g.pop(up)
+                        g.pop(val, None)
             elif g.get("kind") == "point" and new_axis is not None:
                 ld = g.get("last_dir")
                 if ld is not None and abs(float(np.asarray(ld, float) @ np.array(AXIS_UNITS[new_axis], float))) < 0.5:
@@ -1773,7 +1776,7 @@ class SketchUpExtras(GuideLook):
         if self._axis_lock_now(self._tape_start) == "z":
             o, ray = self._display_ray(x, y)
             return float(line_ray_param(a3, np.array(AXIS_UNITS["z"]), o, ray))
-        q = self._tape_point(x, y)
+        q = g["on"] = self._tape_point(x, y)  # (what the mouse is on: _guide_target measures to it)
         ground_z = float(self.project.ground_z())
         n = np.array([-g["u"][1], g["u"][0]])
         if q is not None:
@@ -1782,6 +1785,8 @@ class SketchUpExtras(GuideLook):
             rise = float(q[2]) - g["z"]
             on_wall = g.get("face_n") is not None and abs(float(np.asarray(g["face_n"], float)[2])) < 0.3
             min_rise = 1e-3 if on_wall else 0.05
+            if rise > 0.05 and off < 0.1 * rise:  # a wall goes up from the edge: it is not the edge of a roof
+                g["foot"] = True
             if abs(rise) > min_rise and off < max(0.05, 0.1 * abs(rise)):
                 # Guard against dragging UP above an elevated edge and hitting the ground behind the building
                 if rise < -0.05 and abs(float(q[2]) - ground_z) < 0.05:
@@ -1798,14 +1803,54 @@ class SketchUpExtras(GuideLook):
             return None
         open_air = (
             q is None
-            or (g.get("last_up") and float(g.get("last_val", 0.0)) > 0.05)
-            or (float(g["z"]) > ground_z + 0.05 and float(q[2]) < float(g["z"]) - 0.05 and g.get("last_up") is not False)
+            or (g.get("was_up") and float(g.get("was", 0.0)) > 0.05)
+            or (float(g["z"]) > ground_z + 0.05 and float(q[2]) < float(g["z"]) - 0.05 and g.get("was_up") is not False)
         )
         if open_air:
             t_z = self._ray_rise(a3, x, y)
             if t_z is not None and t_z > 0.05:
+                g["air"] = True
                 return t_z
         return None
+
+    def _guide_back_on_roof(self, g, x, y) -> bool:
+        """Is the mouse on the roof that the guide's edge belongs to, flat at its height or sloping up from it, and so
+        not in the air above it? (Never from an edge on the ground, or from the foot of what stands on something.)"""
+        q, start = g["on"], np.array([*self._guide_anchor(g), g["z"]], float)
+        rise = -1.0 if q is None else float(q[2]) - g["z"]
+        if rise < -0.05 or g.get("foot") or g["z"] <= float(self.project.ground_z()) + 0.05:
+            return False
+        hit = self._model_hit(x, y)
+        level = hit is not None and abs(float(hit["normal"][2])) > 0.9
+        ends = shapely.MultiPoint([start[:2], np.asarray(q, float)[:2]])
+        if rise > 0.05:  # a sloping roof, and its edge
+            b = self.project.building(hit["bid"]) if hit is not None and hit.get("roof") else None
+            if b is None or b.roof is None or abs(float(hit["normal"][2])) < 0.3:
+                return False
+            return bool(g["z"] > float(np.asarray(b.roof.solid.vertices)[:, 2].min()) - 0.05
+                        and b.polygon.buffer(float(b.roof.spec.overhang or 0.0) + 0.05).covers(ends))
+        mid = hit.get("mid") if level else None
+        for a, obj in zip(self.model_actors, self.model_objs) if mid is not None else ():  # a 3D model's roof
+            if getattr(obj, "model_id", None) == mid:
+                box = np.reshape(a.GetBounds(), (3, 2))
+                if (box[:, 0] - 0.05 <= start).all() and (start <= box[:, 1] + 0.05).all():
+                    return True
+        near = [b.polygon for b in self.project.buildings if b.id not in self.hidden_ids
+                and (level and b.id == hit["bid"] or abs(b.roof_z - g["z"]) <= 0.05)]  # (or the dot on its corner)
+        near = [p for p in near if shapely.dwithin(p, shapely.Point(start[:2]), 0.05)]
+        return any(p.buffer(0.05).covers(ends) for p in near)
+
+    def _guide_on_dot(self, g, q) -> bool:
+        """Does the guide go exactly to *q*, off the grid: is *q* the corner or midpoint that the dot shows, or on an
+        edge alongside the guide (along a crossing edge it goes by the grid)?"""
+        dot = getattr(self, "_pp_last", None)
+        if dot is None or not np.allclose(dot.point, np.asarray(q, float)[:3]):
+            return False
+        if dot.kind != "on_edge":
+            return dot.kind in ("endpoint", "midpoint", "intersection", "center")
+        along = np.zeros(3) if dot.along is None else np.asarray(dot.along, float)
+        size = float(np.linalg.norm(along))
+        return size > 1e-9 and abs(float(along[:2] @ g["u"])) > 0.9999 * size
 
     def _guide_target(self, g, x, y):
         """Line guides: the signed distance from the edge to the cursor (snapped), across the ground or straight up
@@ -1897,16 +1942,26 @@ class SketchUpExtras(GuideLook):
             return round(d / step) * step if step else d
 
         if g["kind"] == "line":
+            g["on"], g["air"] = None, False
             d = self._guide_rise(g, x, y)
+            n = np.array([-g["u"][1], g["u"][0]])
+            ground = self._ground_point(x, y) if d is None else None
+            # what says at the next move whether the drag is up in the air: the ground behind a roof counts as out
+            g["now"] = d is not None, d if ground is None else float((np.asarray(ground[:2], float) - g["a"]) @ n)
+            if g["air"] and self._guide_back_on_roof(g, x, y):
+                d = None
             g["up"] = d is not None
+            step = self._snap_step()
             if d is None:
-                q = self._ground_point(x, y)
+                q = g["on"]  # what the mouse is on: the ground behind a roof is further away than the roof
+                if q is None:
+                    q = ground
                 if q is None:
                     return None
-                n = np.array([-g["u"][1], g["u"][0]])
                 d = float((np.asarray(q[:2], float) - g["a"]) @ n)
+                if self._guide_on_dot(g, q):
+                    step = 0.0
             g["_raw_val"] = float(d)
-            step = self._snap_step()
             return round(d / step) * step if step else d
         q = self._tape_locked(self._tape_point(x, y), x, y)
         if q is None:
@@ -1948,6 +2003,14 @@ class SketchUpExtras(GuideLook):
             return
         if g["kind"] == "line":
             raw = float(g.get("_raw_val", v))
+            up, was = g.get("now", (False, None))
+            if record and was is not None and abs(was) > 1e-3:
+                g["was_up"], g["was"] = up, was
+            if abs(raw) <= 1e-3:  # still on the edge's own dot: the side it is dragged to
+                from ..modeling import ray_plane_z
+
+                p = ray_plane_z(*self._display_ray(x, y), g["z"])
+                raw = 0.0 if p is None else float((p[:2] - g["a"]) @ np.array([-g["u"][1], g["u"][0]]))
             if record and abs(raw) > 1e-3:
                 g["last_up"] = bool(g.get("up"))
                 g["last_val"] = raw
@@ -2061,6 +2124,9 @@ class SketchUpExtras(GuideLook):
             else:
                 x, y = self.plotter.iren.interactor.GetEventPosition()
                 cur = self._guide_target(g, x, y)
+                if cur is not None and not g["up"] and abs(float(g["_raw_val"])) <= 1e-3:
+                    cur, step = g["now"][1], self._snap_step()  # still on the edge's own dot: the side of the ground
+                    cur = round(cur / step) * step if cur and step else cur  # behind it
                 if lock == "z":
                     g["up"] = True
             side = -1.0 if cur is not None and cur < -1e-6 else 1.0

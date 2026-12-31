@@ -54,13 +54,15 @@ def test_the_lock_does_not_flicker_at_its_edge(win):
     _snap(win, 0.0)
     _three_corners(win)
     assert np.allclose(_end(win, 344, 520), (8.5, 13.0))  # 0.1 m off straight: on the line
-    # the hand drifts out past 2.5 degrees (0.46 m at 10.5 m): the line holds until it is clearly meant to lean
-    for x in range(344, 368):
+    # the hand drifts out past 15 px, where the line is pulled straight: it holds to 20 px, until it is clearly meant
+    # to lean (it held to twice the angle: a long line hardly came free, tests/test_lines_go_free.py)
+    for x in range(344, 360):
         assert np.isclose(_end(win, x, 520)[0], 8.5), x / PX
     leaning = _end(win, 400, 520)  # 1.5 m off (8 degrees): it leans, following the hand
     assert np.allclose(leaning, (10.0, 13.0))
-    # coming back from a lean it locks only within 2.5 degrees again
+    # coming back from a lean it locks only within 15 px again
     assert np.isclose(_end(win, 368, 520)[0], 9.2)
+    assert np.isclose(_end(win, 357, 520)[0], 8.925)
     assert np.isclose(_end(win, 350, 520)[0], 8.5)
 
 

@@ -387,7 +387,8 @@ fold the left / right panels · **Ctrl+Space** command line.
   guide points; Edit › Delete Guides removes them. Guides are saved with the design. They look as SketchUp's: thin black
   dashes of one size on the screen at any zoom (grey in the dark themes). With Select a click picks one: it turns bold and
   bright blue (**Ctrl**+click adds or takes out more, guides and measurements alike; **Delete** removes them). While you
-  drag, the thin measuring line with its arrow is red, green or blue when it runs along that axis, else black.
+  drag, the thin measuring line with its arrow is red, green or blue when it runs along that axis, else black. Off a
+  roof's edge the guide goes where the mouse is on the roof, and exactly onto a corner or midpoint that the dot shows.
   ☰ View › **Guide thickness** (or type `GUIDETHICKNESS medium`) makes them thicker: Thin, Medium or Thick.
 
 ### Follow Me, 3D Text, Walk, Sandbox and more SketchUp tools
@@ -425,7 +426,9 @@ fold the left / right panels · **Ctrl+Space** command line.
   click two corners for one side at any angle (or type its length, `length,angle`, `length<angle` or
   `length,width,angle`), then click or type the width (on the side the mouse is): a flat face for Push/Pull.
   The first side snaps to the red and green axes and to lines parallel or at right angles to a nearby edge; a
-  dashed red / green / magenta guide and the lit edge show which.
+  dashed red / green / magenta guide and the lit edge show which. It is pulled there only from close by on the screen
+  (15 pixels), so zoomed in it goes freely, however long it is; so does the Line. On a photo of the ground the axes
+  are those of the building on it, and the label says so. **AXIS** (F6) off: no pull at all.
 * **Turn axes** (the *Turn axes* chip, or `AXES`): click the new origin and a point along the new red axis, or type
   `AXES 30`. The Rectangle, the grid and Ortho follow the turned axes (saved with the project); `AXES 0` puts them
   back. A Rectangle started on a building edge that is not square to the axes lines up with that edge.

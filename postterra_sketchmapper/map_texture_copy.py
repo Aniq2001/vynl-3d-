@@ -17,6 +17,7 @@ Zero Qt, zero AI, 100% offline-capable:
 """
 from __future__ import annotations
 
+import hashlib
 import math
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -48,6 +49,7 @@ class MapTextureSample:
     fit: bool = False
     color: tuple[int, int, int] | None = None
     model_id: int | None = None
+    photo: str | None = None  # which ground photo this is (photo_of)
     _fingerprint: tuple | None = None
 
     @property
@@ -301,6 +303,62 @@ def _model_fingerprint(model) -> tuple:
     return (mid, src, mat_bytes, v.shape, v_key, uv_key, img_key)
 
 
+def photo_of(model, rgb=None) -> str:
+    """Which photo the ground map / GeoTIFF *model* is, as "number|file" (no file: a pasted picture): the same one after
+    it was moved, saved and opened or (a TIF) had its colours changed. The map laid for the next house takes the place
+    of the last one, number and all, but it is another photo: for a map, "|look|place" comes after that (the mean colours
+    of 8 x 8 parts of it, and where in the design it lies, see _among). Where the photo came from on this PC is not
+    told: textures are shared. *rgb*: its picture, if that was read already."""
+    from PIL import Image
+
+    src = str(getattr(model, "source", "") or "")
+    file = "" if not src or src.endswith(":") else hashlib.sha1(src.encode("utf-8", "replace")).hexdigest()[:16]
+    name = f"{int(getattr(model, 'id', 0) or 0)}|{file}"
+    if _is_map_source(src) is None:
+        return name
+    rgb = _to_rgb_uint8(model.parts[0].image) if rgb is None else rgb
+    look = Image.fromarray(rgb).resize((8, 8), Image.BOX).tobytes().hex()
+    at = np.asarray(model.world_parts()[0][1], float)[:, :2]
+    return f"{name}|{look}|{','.join(f'{v:.2f}' for v in (*at.min(axis=0), *at.max(axis=0)))}"
+
+
+def name_photos(project) -> None:
+    """A file from before roofs said which photo they were cut from: say it, as long as nothing has moved since."""
+    todo = [(bid, t) for bid, surfs in project.geotiff_follow_surfaces.items()
+            for t in (project.building_textures.get(bid, {}).get(s) for s in surfs) if t is not None and t.photo is None]
+    samples = []
+    for m in find_ground_map_models(project) if todo else ():
+        at = np.asarray(m.world_parts()[0][1], float)[:, :2]
+        samples.append(MapTextureSample("projected_map", "", bounds=(*at.min(axis=0), *at.max(axis=0)),
+                                        photo=photo_of(m)))
+    for bid, t in todo if samples else ():
+        b = project.building(bid)
+        bounds = _building_roof_bounds(b) if b is not None else None
+        chosen = _best_sample_for_bounds(samples, bounds)
+        if bounds is not None and chosen.overlap_area(bounds) > 0.0:
+            t.photo = chosen.photo  # (the same texture: copies go on sharing it)
+
+
+def _among(photo: str, photos) -> bool:
+    """Is *photo* one of *photos* (names that photo_of gave)? A map is still the same one after it was moved or kept
+    smaller in a compact file (it looks the same), and after it was painted on (it lies in the same place)."""
+    if photo in photos:
+        return True
+    said = photo.split("|")
+    for p in photos:
+        other = p.split("|")
+        if len(said) != len(other) or len(said) < 3 or said[:-2] != other[:-2]:
+            continue
+        for i, read, n, near in ((-2, bytes.fromhex, 192, 4.0), (-1, lambda s: s.split(","), 4, 0.02)):
+            try:
+                a, b = (np.array(list(read(t[i])), float) for t in (said, other))
+            except ValueError:  # a damaged file
+                continue
+            if len(a) == len(b) == n and np.isfinite(a).all() and np.abs(a - b).max() <= near:
+                return True
+    return False
+
+
 def find_ground_map_models(project, *, include_hidden: bool = False) -> list:
     """Return all ground map / GeoTIFF models in *project.models*, local GeoTIFFs first, then highest-res / newest.
 
@@ -395,6 +453,7 @@ def sample_from_ground_model(model) -> MapTextureSample | None:
         fit=False,
         color=_mean_rgb(rgb),
         model_id=int(getattr(model, "id", 0) or 0) or None,
+        photo=photo_of(model, rgb),
         _fingerprint=_model_fingerprint(model),
     )
 
@@ -819,7 +878,7 @@ def apply_sample_to_building(
             if sample.source_key in mapphoto.NAMES
             else (sample.label or "Projected map")
         )
-        tex = SurfaceTexture(rolled, float(w), float(h), tex_name)
+        tex = SurfaceTexture(rolled, float(w), float(h), tex_name, photo=getattr(sample, "photo", None))
     else:
         tex = surface_of(sample)
         if tex is None:
@@ -1076,6 +1135,30 @@ def retexture_selection_from_map(
 
 
 # --------------------------------------------------------------------------- live GeoTIFF texture follow
+def _covers(sample: MapTextureSample, bounds_xy, slack: float = 0.02) -> bool:
+    """Does the photo *sample* lie under all of *bounds_xy* (to *slack* metres)?"""
+    M = sample.world_to_uv if sample.world_to_uv is not None else _bounds_to_world_to_uv(sample.bounds)
+    if M is None:
+        return False
+    M = np.asarray(M, float)
+    x0, y0, x1, y1 = bounds_xy
+    uv = np.array([(x, y, 1.0) for x in (x0, x1) for y in (y0, y1)]) @ M[:2].T
+    eps = slack * np.linalg.norm(M[:2, :2], axis=1)
+    return bool(((uv >= -eps) & (uv <= 1.0 + eps)).all())
+
+
+def _photo_gone(tex, photos, chosen: MapTextureSample, bounds) -> bool:
+    """Is the photo that the roof picture *tex* was cut from no longer among *photos* (deleted, hidden, or replaced by
+    the map of another place)? Not when *chosen*, the one under the roof, is the same file under another number (cut and
+    pasted, imported again), or when the picture doesn't say its photo."""
+    if tex is None or tex.photo is not None and _among(tex.photo, photos):
+        return False
+    if chosen.overlap_area(bounds) <= 0.0:
+        return True
+    file = (tex.photo or "").partition("|")[2]
+    return tex.photo is not None and not (file and _among(file, {chosen.photo.partition("|")[2]}))
+
+
 def refresh_geotiff_textures(
     project,
     bids=None,
@@ -1084,6 +1167,9 @@ def refresh_geotiff_textures(
     max_px: int = DEFAULT_MAX_PX,
 ) -> int:
     """Keep all tracked GeoTIFF-following building surfaces aligned 1:1 with the GeoTIFF/map underneath.
+
+    A surface whose own photo is gone keeps the picture it has until a photo lies under all of it again; as long as its
+    photo is there it shows what is under it, plain past the photo's edge.
 
     Fast & cached: idle calls with unchanged GeoTIFF models and unchanged building XY bounds cost ~0 ms.
     Never creates undo checkpoints and never clobbers wall textures or per-face overrides.
@@ -1139,6 +1225,7 @@ def refresh_geotiff_textures(
 
     samples_only = [s for _fp, s in entries]
     fp_by_sample = {id(s): fp for fp, s in entries}
+    photos = {s.photo for s in samples_only}
 
     updated = 0
     for bid in target_bids:
@@ -1166,6 +1253,8 @@ def refresh_geotiff_textures(
             if not force and existing is not None and tex_cache.get(cache_key) == (chosen_fp, bounds_key, id(existing)):
                 continue
             dirty_surfs.append(surf)
+        if dirty_surfs and not _covers(chosen, bounds):  # another photo, under a part of it or elsewhere, is not for it
+            dirty_surfs = [s for s in dirty_surfs if not _photo_gone(b_slot.get(s), photos, chosen, bounds)]
         if not dirty_surfs:
             continue
 
@@ -1180,7 +1269,7 @@ def refresh_geotiff_textures(
             if chosen.source_key in mapphoto.NAMES
             else (chosen.label or "Projected map")
         )
-        tex = SurfaceTexture(rolled, float(w), float(h), tex_name)
+        tex = SurfaceTexture(rolled, float(w), float(h), tex_name, photo=chosen.photo)
         slot = project.building_textures.setdefault(bid, {})
         for surf in dirty_surfs:
             slot[surf] = tex

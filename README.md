@@ -1196,7 +1196,8 @@ around them, in a drawing turned on the map too.
   `MR`) does it all at once: every roof (the selected buildings, else all) gets the photo, and with *Lay the map on
   the ground too* a flat picture of the map is laid under the site (25 m round it, on its own *Map photo* layer, 1 cm
   over the lowest floor so it shows above the view's ground and grid), like SketchUp's Add Location snapshot. One
-  undo step; doing it again replaces the old map.
+  undo step; doing it again replaces the old map. A roof outside the new map keeps the photo it has, and so does a
+  roof whose map or TIF is deleted or hidden.
 * **Smart about the tiles**: the most detailed map zoom (to 19, about 0.3 m a pixel) whose tiles over the site
   number at most 160, so a big site takes a less detailed zoom instead of thousands of tiles. Tiles come through the
   map's disk cache (a place seen once works offline) and only when you ask. The photo fetched last is kept, and the

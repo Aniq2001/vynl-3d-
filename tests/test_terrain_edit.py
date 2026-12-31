@@ -123,6 +123,7 @@ def win(qapp, tmp_path, monkeypatch):
     w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w.synchronous = True
     w._map_opener = _Service()  # never the network
+    w.show_ground.setChecked(True)  # off at the start: these tests look at it
     yield w
     w._may_close = lambda *a: True
     w.close()

@@ -13,6 +13,7 @@ def win(qapp):
     w = gui.MainWindow()
     w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w.synchronous = True
+    w.show_ground.setChecked(True)  # off at the start: these tests look at it
     yield w
     w._may_close = lambda *a: True
     w.close()

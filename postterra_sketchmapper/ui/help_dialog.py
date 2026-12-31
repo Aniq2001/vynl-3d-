@@ -661,7 +661,7 @@ SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
             ("Tab", "Cycle Tool Variant", "Cycle Roof presets, Cut shapes, or rotated Rectangle mode"),
             ("Enter", "Finish / Apply", "Finish Polygon / Roof Wing drawing or submit typed VCB measurement"),
             ("Esc", "Cancel / Back", "Cancel current drag or drawing; press again to return to Select"),
-            ("F7 / F8 / F9", "CAD Drafting Toggles", "Toggle GRID (F7), ORTHO (F8), and Fine SNAP (F9, 0.01 m–1 m, default 0.05 m)"),
+            ("F7 / F8 / F9", "CAD Drafting Toggles", "Toggle GRID (F7: the ground and its grid, off at the start), ORTHO (F8), and Fine SNAP (F9, 0.01 m–1 m, default 0.05 m)"),
         ],
     ),
     (

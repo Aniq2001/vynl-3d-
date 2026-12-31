@@ -119,6 +119,7 @@ def test_of_two_paints_the_later_one_is_seen_and_the_order_goes_when_the_paint_d
 def test_a_plain_floor_still_hides_the_ground_under_it(scene):
     win, _house, _block = scene  # noqa: F811
     win.render_ground()
+    win.show_ground.setChecked(True)  # off at the start
     ground = win.plotter.actors["ground"]
     ground.prop.color = "red"
     floor = [at(x, y, 0) for x in np.linspace(7, 11, 12) for y in np.linspace(-5, -1.5, 8)]

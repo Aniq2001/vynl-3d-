@@ -43,6 +43,7 @@ def win(qapp, tmp_path, monkeypatch):
     w.synchronous = True
     w._map_opener = _FakeMapService()
     w.set_map_wanted(True, save=False)
+    w.show_ground.setChecked(True)  # off at the start: these tests look at it
     yield w
     w._may_close = lambda *a: True
     w.close()

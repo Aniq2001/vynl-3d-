@@ -32,6 +32,7 @@ import numpy as np
 
 from .. import cad
 from .. import rectdraw as rd
+from .scene_axes import SceneAxes
 from .widgets import Segmented
 
 RECT_CHIPS = ("rect", "rrect", "drawaxes")
@@ -120,7 +121,7 @@ def _dashes(a, b, z, n=26):
     return out
 
 
-class RectAxes:
+class RectAxes(SceneAxes):
     """Mixed into MainWindow (see the module docstring)."""
 
     def _init_rect_axes(self):
@@ -289,24 +290,6 @@ class RectAxes:
         if self.axes_turned():
             return self.draw_axes()
         return None
-
-    def _render_draw_axes(self, z: float) -> None:
-        """gui.render_ground: RGB 3D axes lines out of the drawing axes origin while axes are turned/placed."""
-        for name in ("draw_axes_red", "draw_axes_green", "draw_axes_blue"):
-            self.plotter.remove_actor(name, render=False)
-        if not self.axes_turned():
-            return
-        o, red, green, blue = self.draw_axes_3d()
-        if not self.axes_tilted() and abs(float(o[2])) < 1e-6:
-            base = np.array([o[0], o[1], z + 0.03], float)
-        else:
-            base = o + blue * 0.02
-        for name, d, colour in (("draw_axes_red", red, GUIDE_COLOURS["x"]),
-                                ("draw_axes_green", green, GUIDE_COLOURS["y"]),
-                                ("draw_axes_blue", blue, GUIDE_COLOURS["z"])):
-            line = np.array([base, base + d * 10.0])
-            self.plotter.add_mesh(_lines([line]), color=colour, line_width=3, pickable=False, name=name,
-                                  reset_camera=False, lighting=False, render=False)
 
     def _grid_lines(self, cx, cy, size, step):
         """gui.render_ground: the ground grid's lines, turned with the axes."""

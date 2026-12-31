@@ -2057,8 +2057,9 @@ class TrayPanels:
     def _tray_display(self, lay):
         v = lay
         axes = QtWidgets.QCheckBox("Axes (corner)")
-        axes.setChecked(True)
+        axes.setChecked(bool(self.plotter.renderer.axes_enabled))
         axes.toggled.connect(self._show_axes)
+        v.addWidget(_mirror_check(QtWidgets.QCheckBox("Axes"), self.show_axes_act))
         v.addWidget(axes)
         v.addWidget(_mirror_check(QtWidgets.QCheckBox("Ground and grid"), self.show_ground))
         v.addWidget(_mirror_check(QtWidgets.QCheckBox("Edges"), self.show_outlines))

@@ -337,6 +337,7 @@ class LooksPart:
         self.plotter.set_background(vs.bg, top=vs.bg_top)
         for v in self.extra_views:
             self._renderer_colours(v.renderer, plan=self._is_plan(v))
+        self._render_draw_axes()  # brighter on a dark background (ui/scene_axes.py)
         self._supro_apply_fog()
         if self.project.lighting_preset != "Daylight":
             self.sync_scene_lighting(render=False)

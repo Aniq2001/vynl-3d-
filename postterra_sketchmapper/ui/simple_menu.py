@@ -48,7 +48,7 @@ LAYOUT = (
         "Check solid", "Fix solid")),
     ("View", "eye", (
         "> Face style", "Shaded with textures", "Shaded", "Monochrome", "Hidden line", "Wireframe", "X-ray",
-        "> Show", "Ground and grid", "Toggle edges=Edges", "Back Edges", "Hidden Objects", "Hide Rest of Model",
+        "> Show", "Axes", "Ground and grid", "Toggle edges=Edges", "Back Edges", "Hidden Objects", "Hide Rest of Model",
         "Hide Similar Components", "Dimensions", "Sun study",
         "> Guide thickness", "Guide thickness/Thin", "Guide thickness/Medium", "Guide thickness/Thick",
         "> Sections", "Show the cut", "Show the section plane", "Show Section Fill", "Cut with the section box",

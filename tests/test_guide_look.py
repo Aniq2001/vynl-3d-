@@ -295,7 +295,9 @@ def test_guides_stay_visible_when_the_theme_turns_dark(win):
     win.project.add_guide((0.0, 1.0), (1.0, 0.0), 0.0)
     win.render_guides()
     assert _is(win.plotter.actors["guides"], BLACK)
-    win.set_theme("dark")
+    win.set_theme("dark")  # dark panels, a white scene
+    assert _is(win.plotter.actors["guides"], BLACK)
+    win.set_theme("contrast")
     assert _is(win.plotter.actors["guides"], gl.GUIDE_DARK_INK)
     win.set_theme("light")
     assert _is(win.plotter.actors["guides"], BLACK)

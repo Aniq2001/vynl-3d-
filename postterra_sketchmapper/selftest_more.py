@@ -2006,6 +2006,7 @@ def check_the_paint_bucket_takes_the_map_photo(win, files):
         assert b.id not in prj.building_face_textures and "roof" in prj.building_textures[a.id]
 
         # Roofs from the map: every roof and the map on the ground, one undo step
+        win.show_ground.setChecked(True)  # (off at the start)
         win.set_map_paint_ground(True)
         n_models = len(prj.models)
         win.run_command("maproofs")
@@ -3040,6 +3041,7 @@ def check_the_map_opens_by_itself_under_the_design(win, files):
         assert actor is not None and actor.GetVisibility(), "the map did not come back when the plate went"
         win.map_act.setChecked(False)
         assert win.plotter.actors.get(MAP_NAME) is None and not win.map_credit.GetVisibility()
+        win.show_ground.setChecked(True)  # (off at the start)
         grid = win.plotter.actors.get("grid")
         assert grid is not None and grid.GetVisibility(), "the grid did not come back"
         win.map_act.setChecked(True)

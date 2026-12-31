@@ -22,15 +22,17 @@ def test_stylesheet_uses_the_theme_colours():
 
 
 def test_3d_view_colours_follow_the_theme():
-    assert theme.view_style("dark").bg == "#1d2127" and theme.view_style("dark").bg_top == "#465061"
-    assert theme.view_style("light").bg == "#eef1f4"
+    for name in ("light", "dark"):  # a white scene, as SketchUp's, whatever the panels wear
+        assert theme.view_style(name).bg == "#ffffff" and theme.view_style(name).bg_top == "#ffffff"
+    assert theme.view_style("contrast").bg == "#000000"
 
 
 def test_light_theme_darkens_only_too_light_outline_colours():
     y = theme.readable_outline_rgb((255, 255, 0), "light")
     assert y != (255, 255, 0) and _lum(y) <= 0.6
     assert theme.readable_outline_rgb((200, 30, 30), "light") == (200, 30, 30)
-    assert theme.readable_outline_rgb((255, 255, 0), "dark") == (255, 255, 0)
+    assert theme.readable_outline_rgb((255, 255, 0), "dark") == y  # dark panels, but the same white scene
+    assert theme.readable_outline_rgb((255, 255, 0), "contrast") == (255, 255, 0)
 
 
 def test_icons_are_tinted_and_a_missing_icon_gives_a_null_icon(qapp):

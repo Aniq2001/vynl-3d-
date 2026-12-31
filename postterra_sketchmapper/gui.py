@@ -114,6 +114,7 @@ from .ui.present_explore_tools import PresentExploreTools
 from .ui.lighting_tools import LightingTools
 from .ui.freemove_tools import FreeMoveTools
 from .ui.rectaxes import RectAxes
+from .ui.scene_axes import REACH_NAME, reach_mesh  # the axis lines, and the hidden ground's reach
 from . import rectdraw
 from .ui.selectmove import SelectMove
 from .ui.face_editing import FaceEditing  # before MoreTools: clicks on faces, Push/Pull on models
@@ -414,7 +415,7 @@ def lines_mesh(polylines) -> pv.PolyData:
 
 def saved_lines_mesh(lines, theme: str = "dark", default=(0, 0, 0)) -> pv.PolyData:
     """Polylines from a CloudCompare file, closed ones closed, each in its saved colour
-    (very light colours are darkened on the light theme so they stay visible)."""
+    (very light colours are darkened on a white scene so they stay visible)."""
     polys, colors = [], []
     for ln in lines:
         pts = ln.points
@@ -902,6 +903,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         self._flash_timer.stop()
         self.plotter.remove_actor("wallflash", render=False)
         self.render_outlines()  # without the outlines and the selection marks while presenting
+        self.render_ground(render=False)  # no axis lines, and a ground under the design
         self.drop_label_pick(render=False)  # nor a picked label's colour (ui/labelpick.py)
         self.plotter.renderer.hide_axes()
         vs = self.view_style
@@ -973,6 +975,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         vs = self.view_style
         self.plotter.set_background(vs.bg, top=vs.bg_top)
         self.render_outlines()  # the outlines and the selection marks come back
+        self.render_ground(render=False)  # the axis lines too; the ground as View > Ground and grid says
         if st["axes"]:
             self.plotter.renderer.show_axes()
         self.status_chip.SetInput("")  # wrap the chip again: it was kept hidden
@@ -1738,6 +1741,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         p = self.plotter
         p.set_background(self.view_style.bg, top=self.view_style.bg_top)
         p.add_axes(viewport=(0.86, 0.0, 1.0, 0.14))  # lower right: the lower left holds the status chip
+        p.renderer.hide_axes()  # only the axis lines, as SketchUp; the Display tray's "Axes (corner)" shows it
         self._draw_as_graphics(graphics.current())  # depth peeling and FXAA, as the graphics quality says
         vtk.vtkMapper.SetResolveCoincidentTopologyToPolygonOffset()
         self.wide_lines = wide_lines.WideLines(p.ren_win)  # a line that passes the eye stays thin (wide_lines.py)
@@ -1747,6 +1751,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         p.renderer.AddObserver("StartEvent", self._sync_view_props)
         p.renderer.AddObserver("StartEvent", self._wrap_chip)
         p.renderer.AddObserver("StartEvent", self._guide_dashes_follow)  # (ui/guide_look.py; the other views' too)
+        p.renderer.AddObserver("StartEvent", self._axes_follow)  # the axis lines too (ui/scene_axes.py)
         p.renderer.AddObserver("StartEvent", self._roof_dots_follow)  # (ui/roofdots.py: none on a small roof)
         # the status chip: the active tool's hint, or what is selected, in the 3D view's lower-left corner. It is
         # shown by self.view_chip, a pill of frosted glass over the view; this text actor (not drawn) keeps what it
@@ -2679,9 +2684,13 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         panels.addAction(self.scene_dock.toggleViewAction())
         m.addAction("Toggle points", lambda: self.show_points.toggle(), "Shift+P")  # P is Push/Pull
         m.addAction("Toggle edges", lambda: self.show_outlines.toggle(), "Shift+O")  # O is Orbit
-        self.show_ground = QtGui.QAction("Ground and grid", self, checkable=True, checked=True)
+        self.show_ground = QtGui.QAction("Ground and grid", self, checkable=True, checked=False)
         self.show_ground.toggled.connect(lambda *_: self.render_ground())
         m.addAction(self.show_ground)
+        self.show_axes_act = QtGui.QAction("Axes", self, checkable=True, checked=True,
+                                           toolTip="The red, green and blue axis lines through the origin")
+        self.show_axes_act.toggled.connect(lambda *_: self.render_ground())
+        m.addAction(self.show_axes_act)
         theme_menu = m.addMenu("Theme")
         group = QtGui.QActionGroup(self)
         group.setExclusive(True)
@@ -3625,12 +3634,15 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             self.map_follow()  # the satellite map under a design that has a Location, by itself
 
     def render_ground(self, render=True):
-        """Ground plane + 5 m grid under the model (hidden while scan points are shown). Rebuilt only when its size,
-        place or colours change: most edits leave it as it is."""
+        """The axes, and with View > Ground and grid the ground plane + 5 m grid under the model (hidden while scan
+        points are shown). Rebuilt only when its size, place or colours change: most edits leave it as it is."""
         prj = self.project
         points_visible = self.points_actor is not None and self.show_points.isChecked()
-        if not self.show_ground.isChecked() or points_visible:
-            for name in ("ground", "grid", "draw_axes_red", "draw_axes_green", "draw_axes_blue"):
+        self._render_draw_axes()  # red, green and blue lines through the axes' origin (ui/scene_axes.py)
+        # a customer's view (Present) has a ground to stand on, whatever the drawing view shows
+        shown = self.show_ground.isChecked() or self.is_presenting
+        if points_visible:
+            for name in ("ground", "grid", REACH_NAME):
                 self.plotter.remove_actor(name, render=False)
             self._ground_key = None
             if render:
@@ -3660,16 +3672,22 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
             tuple(float(c) for c in axes.get("y_axis", ())),
             tuple(float(c) for c in axes.get("z_axis", ())),
         )
-        key = (cx, cy, size, z, vs.ground, vs.grid, mapped, axes_key)
+        key = (cx, cy, size, z, vs.ground, vs.grid, mapped, axes_key, shown)
         same = key == getattr(self, "_ground_key", None)
-        if same and "ground" in self.plotter.actors and (mapped or "grid" in self.plotter.actors):
+        have = self.plotter.actors
+        if same and (("ground" in have and (mapped or "grid" in have)) if shown else REACH_NAME in have):
             if render:
                 self.plotter.render()
             return
-        for name in ("ground", "grid"):
+        for name in ("ground", "grid", REACH_NAME):
             self.plotter.remove_actor(name, render=False)
         self._ground_key = key
-        self._render_draw_axes(z)  # red and green lines out of turned axes' origin (ui/rectaxes.py)
+        if not shown:  # what is drawn or dragged round the design stays in the camera's depth range all the same
+            self.plotter.add_mesh(reach_mesh(cx, cy, z, size), name=REACH_NAME, pickable=False, reset_camera=False,
+                                  lighting=False, render=False)
+            if render:
+                self.plotter.render()
+            return
         plane = pv.Plane(center=(cx, cy, z), direction=(0, 0, 1), i_size=size, j_size=size)
         ground = self.plotter.add_mesh(plane, color=vs.ground, ambient=0.35, diffuse=0.7, pickable=False,
                                        name="ground", reset_camera=False)
@@ -3966,6 +3984,7 @@ class MainWindow(ToolCursors, MoreLooks, MoreEditing, MoreDrawing, ShapeTools, F
         r.SetMaximumNumberOfPeels(6)
         r.SetUseFXAA(True)  # smooth edges, as the 3D view's
         r.AddObserver("StartEvent", self._guide_dashes_follow)  # guides dashed for this view (ui/guide_look.py)
+        r.AddObserver("StartEvent", self._axes_follow)  # the axis lines too (ui/scene_axes.py)
         r.AddObserver("StartEvent", self._roof_dots_follow)  # the dots of a roof big enough in it (ui/roofdots.py)
         return r
 

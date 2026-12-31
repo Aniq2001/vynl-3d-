@@ -4,6 +4,8 @@ import numpy as np
 import pytest
 import pyvista as pv
 
+from postterra_sketchmapper.ui.scene_axes import NAMES
+
 # a 60 x 60 m flat face on the ground with a 10 m box on it, in an OBJ (Y up)
 FLAT = """o site
 v -30 0 30
@@ -43,6 +45,7 @@ def win(qapp, tmp_path, monkeypatch):
     w = gui.MainWindow()
     w.synchronous = True
     w.map_wanted = False  # no satellite tiles from the internet here
+    w.show_ground.setChecked(True)  # off at the start: these tests look at it
     yield w
     w._may_close = lambda *a: True
     w.close()
@@ -64,7 +67,7 @@ def _view(win):
     p.renderer.RemoveAllLights()
     for light in found:
         p.renderer.AddLight(light)
-    models = [a for n, a in win.plotter.actors.items() if n not in ("ground", "grid") and a.GetVisibility()]
+    models = [a for n, a in win.plotter.actors.items() if n not in ("ground", "grid", *NAMES) and a.GetVisibility()]
     return p, win.plotter.actors["grid"], models
 
 

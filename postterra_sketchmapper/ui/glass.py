@@ -89,6 +89,16 @@ def _cover(painter: QtGui.QPainter, path: QtGui.QPainterPath, palette: dict, alp
         painter.fillPath(path, c)
 
 
+def _bright_cover(img: QtGui.QImage, source: QtCore.QRectF | None) -> int:
+    """How strongly (alpha) the panel colour of a dark theme has to cover the bright view in *img* for its light text
+    to stay readable: not at all over a dark or middling view."""
+    part = img if source is None else img.copy(source.toAlignedRect().intersected(img.rect()))
+    if part.isNull():
+        return 0
+    c = part.scaled(1, 1, Qt.IgnoreAspectRatio, Qt.SmoothTransformation).pixelColor(0, 0)
+    return round(195 * min(1.0, max(0.0, (c.lightnessF() - 0.4) / 0.5)))
+
+
 def paint_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: float, blurred: QtGui.QImage | None,
                 palette: dict, source: QtCore.QRectF | None = None) -> None:
     """Frosted glass in *rect* with rounded corners: *blurred* (what lies behind) inside, tinted and lit from the top,
@@ -117,7 +127,7 @@ def paint_glass(painter: QtGui.QPainter, rect: QtCore.QRectF, radius: float, blu
         draw(blurred)
         painter.restore()
         painter.fillPath(path, th.qcolor(palette["glass"]))
-        _cover(painter, path, palette, cover)
+        _cover(painter, path, palette, cover if light else max(cover, _bright_cover(blurred, source)))
     else:
         solid = th.qcolor(palette["panel"])
         solid.setAlpha(255 if solid_style else 232)
@@ -156,7 +166,7 @@ def glass_tint(lum: float, light: bool) -> QtGui.QColor:
     lum = min(1.0, max(0.0, float(lum)))
     if light:
         return QtGui.QColor(255, 255, 255, int(255 * (0.34 + 0.26 * (1.0 - lum))))
-    return QtGui.QColor(14, 18, 28, int(255 * (0.36 + 0.30 * lum)))
+    return QtGui.QColor(14, 18, 28, int(255 * (0.36 + 0.30 * lum + 0.20 * lum ** 3)))  # (dark glass on a white scene)
 
 
 def _sheen(height: float, light: bool) -> QtGui.QLinearGradient:

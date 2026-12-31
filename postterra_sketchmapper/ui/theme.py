@@ -75,13 +75,15 @@ class ViewStyle:
 
 
 VIEW_STYLES = {
-    "light": ViewStyle(bg="#eef1f4", bg_top="#fbfcfd", ground="#dfe6d8", grid="#c3ccba",
+    "light": ViewStyle(bg="#ffffff", bg_top="#ffffff", ground="#dfe6d8", grid="#c3ccba",
                        label_text="#2C2C2A", label_bg="#ffffff", outline="#000000", highlight="#185FA5",
                        plan_bg="#fbfbf9", plan_fill="#FAECE7", plan_line="#993C1D", plan_grid="#E8E6DE",
                        sky_top="#dfe9f3", sky_bottom="#f4f6f8"),
-    "dark": ViewStyle(bg="#1d2127", bg_top="#465061", ground="#8b9481", grid="#a6ae9c",
-                      label_text="#ffffff", label_bg="#2b2f38", outline="#000000", highlight="#378ADD",
-                      plan_bg="#191c22", plan_fill="#3a2620", plan_line="#D85A30", plan_grid="#262b33",
+    # dark panels round the same white scene, as SketchUp's; the plan too: both draw the same
+    # guides, dimensions and labels
+    "dark": ViewStyle(bg="#ffffff", bg_top="#ffffff", ground="#dfe6d8", grid="#c3ccba",
+                      label_text="#2C2C2A", label_bg="#ffffff", outline="#000000", highlight="#185FA5",
+                      plan_bg="#fbfbf9", plan_fill="#FAECE7", plan_line="#993C1D", plan_grid="#E8E6DE",
                       sky_top="#1b2230", sky_bottom="#232b3a"),
     "contrast": ViewStyle(bg="#000000", bg_top="#000000", ground="#1e1e1e", grid="#6a6a6a",
                           label_text="#ffffff", label_bg="#000000", outline="#000000", highlight="#378ADD",
@@ -186,10 +188,10 @@ def view_style(name: str) -> ViewStyle:
 
 
 def readable_outline_rgb(rgb, theme: str) -> tuple[int, int, int]:
-    """Outline colours saved in a file keep their hue; very light ones are darkened on the light theme."""
+    """Outline colours saved in a file keep their hue; very light ones are darkened where the scene is white."""
     r, g, b = (int(c) for c in rgb[:3])
     lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
-    if _name(theme) != "light" or lum <= 0.75:
+    if _name(theme) == "contrast" or lum <= 0.75:
         return (r, g, b)
     f = 0.6 / lum
     return (int(r * f), int(g * f), int(b * f))

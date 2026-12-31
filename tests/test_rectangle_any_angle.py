@@ -107,6 +107,7 @@ def win(qapp, tmp_path, monkeypatch):
     w.new_h.setValue(6.0)  # draw blocks at once, not flat shapes
     w.synchronous = True
     w.snap.setCurrentIndex(max(0, w.snap.findData(0.0)))  # no snap step unless a test sets one
+    w.show_ground.setChecked(True)  # off at the start: these tests look at it
     yield w
     w._may_close = lambda: True
     w.close()
